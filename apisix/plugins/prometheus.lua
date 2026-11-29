@@ -69,6 +69,17 @@ local metadata_schema = {
     properties = {
         disabled_labels = {
             type = "object",
+            title = "Metric labels to blank",
+            description = "Selected label values become empty strings on new observations. "
+                       .. "Each metric lists only the built-in labels that can be blanked.",
+            ["x-i18n"] = {zh = {
+                title = "需置空的指标标签",
+                description = "新采集的指标中，所选标签的值将置空。各指标仅列出允许置空的内置标签。",
+            }},
+            ["x-ui"] = {
+                layout = "selectable-properties",
+                add_property = {title = "Add metric", ["x-i18n"] = {zh = {title = "添加指标"}}},
+            },
             properties = build_disabled_labels_properties(),
             additionalProperties = false,
         },

@@ -73,14 +73,27 @@ local schema = {
 
 local metadata_schema = {
     type = "object",
+    ["x-ui"] = {order = {"host", "port", "namespace", "constant_tags", "max_pending_entries"}},
     properties = {
-        host = {type = "string", default= defaults.host},
-        port = {type = "integer", minimum = 0, default = defaults.port},
-        namespace = {type = "string", default = defaults.namespace},
+        host = {
+            type = "string", default = defaults.host,
+            title = "DogStatsD host", ["x-i18n"] = {zh = {title = "DogStatsD 主机"}},
+        },
+        port = {
+            type = "integer", minimum = 0, default = defaults.port,
+            title = "DogStatsD port", ["x-i18n"] = {zh = {title = "DogStatsD 端口"}},
+        },
+        namespace = {
+            type = "string", default = defaults.namespace,
+            title = "Metric namespace", ["x-i18n"] = {zh = {title = "指标命名空间"}},
+        },
         constant_tags = {
             type = "array",
             items = tag_schema,
-            default = defaults.constant_tags
+            default = defaults.constant_tags,
+            title = "Constant tags",
+            description = "Instance tags are appended to these shared tags.",
+            ["x-i18n"] = {zh = {title = "固定标签", description = "插件实例的标签会追加到这组共享标签。"}},
         }
     },
 }

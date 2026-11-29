@@ -20,6 +20,7 @@ local core    = require("apisix.core")
 local resource = require("apisix.admin.resource")
 local plugin = require("apisix.plugin")
 local registry = require("apisix.plugin_registry")
+local schema_i18n = require("apisix.admin.plugin_schema_i18n")
 
 local injected_mark = "injected metadata_schema"
 
@@ -117,7 +118,7 @@ local function encrypt_conf(plugin_name, conf)
 end
 
 
-return resource.new({
+local _M = resource.new({
     name = "plugin_metadata",
     kind = "plugin_metadata",
     schema = core.schema.plugin_metadata,
@@ -125,3 +126,38 @@ return resource.new({
     encrypt_conf = encrypt_conf,
     unsupported_methods = {"post", "patch"}
 })
+
+local get_metadata = _M.get
+
+
+function _M:get(id, conf, sub_path, args)
+    local status, body = get_metadata(self, id, conf, sub_path)
+    if id and args and args.include_schema == "true" then
+        local loaded = plugin.get(id) or plugin.get_stream(id)
+        local schema = loaded and loaded.metadata_schema
+        if schema and schema['$comment'] == injected_mark then
+            schema = nil
+        end
+        if status == 200 and body.node then
+            if args.include_unconfigured == "true" then
+                body.node.metadata_schema = schema_i18n.localize(schema, args.schema_i18n)
+                body.node.configured = true
+            elseif loaded then
+                body.node.metadata_schema = schema_i18n.localize(loaded.metadata_schema,
+                                                                 args.schema_i18n)
+            end
+        elseif status == 404 and args.include_unconfigured == "true" then
+            return 200, {
+                value = {},
+                configured = false,
+                available = not not loaded,
+                metadata_schema = schema_i18n.localize(schema, args.schema_i18n),
+            }
+        end
+    end
+
+    return status, body
+end
+
+
+return _M

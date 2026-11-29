@@ -37,9 +37,27 @@ local metadata_schema = {
     properties = {
         allow_origins = {
             type = "object",
+            title = "Origin rules",
+            description = "Routes reference these rules through allow_origins_by_metadata. "
+                       .. "Press Enter to add an origin, or paste a list separated by commas or newlines. "
+                       .. "Use * (all origins), ** (reflect the request origin), or null on its own. "
+                       .. "Update references in routes when renaming a rule.",
+            ["x-i18n"] = {zh = {
+                title = "Origin 规则",
+                description = "路由通过 allow_origins_by_metadata 引用规则名。"
+                           .. "按回车添加 Origin，也可用逗号或换行粘贴多项。"
+                           .. "*（所有 Origin）、**（返回请求的 Origin）和 null 需单独填写。"
+                           .. "修改规则名称后，请同步修改引用它的路由。",
+            }},
+            ["x-ui"] = {
+                add_property = {title = "Add rule", ["x-i18n"] = {zh = {title = "添加规则"}}},
+                field_name = {title = "Rule name", ["x-i18n"] = {zh = {title = "规则名称"}}},
+                value_name = {title = "Allowed origins", ["x-i18n"] = {zh = {title = "允许的 Origin"}}},
+            },
             additionalProperties = {
                 type = "string",
-                pattern = origins_pattern
+                pattern = origins_pattern,
+                ["x-ui"] = {widget = "comma-separated-tags"},
             }
         },
     },

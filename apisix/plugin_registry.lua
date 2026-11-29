@@ -150,12 +150,94 @@ function _M.compile(id, source)
 end
 
 
-local function equal(old, new, seen, schema, properties)
+local schema_maps = {
+    properties = true, patternProperties = true, definitions = true, ["$defs"] = true,
+    dependencies = true, dependentSchemas = true,
+}
+local schema_children = {
+    additionalProperties = true, additionalItems = true, contains = true, propertyNames = true,
+    ["not"] = true, ["if"] = true, ["then"] = true, ["else"] = true,
+}
+local schema_lists = {allOf = true, anyOf = true, oneOf = true, prefixItems = true}
+local schema_annotations = {
+    title = true, description = true, examples = true, ["x-ui"] = true, ["x-i18n"] = true,
+}
+local json_value_types = {
+    string = true, number = true, boolean = true, object = true, array = true, ["null"] = true,
+}
+
+
+local function child_kind(kind, key, value)
+    if kind == "schema" or kind == "plugin_schema" then
+        if kind == "plugin_schema" and key == "properties" then
+            return "plugin_properties"
+        elseif schema_maps[key] then
+            return "schema_map"
+        elseif schema_children[key] then
+            return "schema"
+        elseif schema_lists[key] or (key == "items" and type(value) == "table" and value[1]) then
+            return "schema_list"
+        elseif key == "items" then
+            return "schema"
+        end
+    elseif kind == "plugin_properties" or kind == "schema_map" or kind == "schema_list" then
+        return "schema"
+    end
+end
+
+
+local function ignore_annotation(kind, key)
+    return (kind == "plugin_schema" and key == "$comment")
+           or (kind == "plugin_properties" and key == "_meta")
+           or ((kind == "schema" or kind == "plugin_schema") and schema_annotations[key])
+end
+
+
+-- Log maps may declare all JSON value types to help editors choose a control.
+-- Such a union accepts the same values as the default additionalProperties.
+local function accepts_all_json_values(schema)
+    if schema == nil or schema == true then
+        return true
+    end
+    if type(schema) ~= "table" or type(schema.anyOf) ~= "table" or #schema.anyOf ~= 6 then
+        return false
+    end
+    for key in pairs(schema) do
+        if key ~= "anyOf" and not schema_annotations[key] then
+            return false
+        end
+    end
+    local seen = {}
+    for index = 1, 6 do
+        local branch = schema.anyOf[index]
+        if type(branch) ~= "table" or not json_value_types[branch.type] or seen[branch.type] then
+            return false
+        end
+        for key, value in pairs(branch) do
+            if key ~= "type" and not schema_annotations[key]
+                and not (branch.type == "object" and key == "additionalProperties" and value == true)
+            then
+                return false
+            end
+        end
+        seen[branch.type] = true
+    end
+    return true
+end
+
+
+local function equivalent_map_rule(kind, key, old, new)
+    return (kind == "schema" or kind == "plugin_schema") and key == "additionalProperties"
+           and accepts_all_json_values(old) and accepts_all_json_values(new)
+end
+
+
+local function equal(old, new, seen, kind)
     if old == new then
         return true
     end
     -- The loader creates a properties table even when the source only uses _meta.
-    if properties then
+    if kind == "plugin_properties" then
         if old == nil then
             old = {}
         end
@@ -166,20 +248,27 @@ local function equal(old, new, seen, schema, properties)
     if type(old) ~= "table" or type(new) ~= "table" then
         return false
     end
-    if seen[old] == new then
+    kind = kind or "value"
+    local compared = seen[kind]
+    if not compared then
+        compared = {}
+        seen[kind] = compared
+    end
+    if compared[old] == new then
         return true
     end
-    seen[old] = new
+    compared[old] = new
     for key, value in pairs(old) do
-        if not ((schema and key == "$comment") or (properties and key == "_meta"))
-            and not equal(value, new[key], seen, false, schema and key == "properties") then
+        if not ignore_annotation(kind, key)
+            and not equivalent_map_rule(kind, key, value, new[key])
+            and not equal(value, new[key], seen, child_kind(kind, key, value)) then
             return false
         end
     end
     for key, value in pairs(new) do
-        if old[key] == nil and not ((schema and key == "$comment")
-            or (properties and key == "_meta"))
-            and not equal(nil, value, seen, false, schema and key == "properties") then
+        if old[key] == nil and not ignore_annotation(kind, key)
+            and not equivalent_map_rule(kind, key, nil, value)
+            and not equal(nil, value, seen, child_kind(kind, key, value)) then
             return false
         end
     end
@@ -190,7 +279,13 @@ end
 function _M.compatible(old, new)
     for _, field in ipairs({"schema", "consumer_schema", "metadata_schema", "encrypt_fields",
                              "type", "scope", "run_policy"}) do
-        if not equal(old[field], new[field], {}, field == "schema", false) then
+        local kind
+        if field == "schema" then
+            kind = "plugin_schema"
+        elseif field == "consumer_schema" or field == "metadata_schema" then
+            kind = "schema"
+        end
+        if not equal(old[field], new[field], {}, kind) then
             return nil, "plugin compatibility check failed for " .. field
         end
     end

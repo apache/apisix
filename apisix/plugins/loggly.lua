@@ -124,32 +124,62 @@ local defaults = {
 
 local metadata_schema = {
     type = "object",
+    ["x-ui"] = {
+        order = {"host", "port", "protocol", "timeout", "log_format",
+                 "log_format_extra", "max_pending_entries"},
+    },
     properties = {
         host = {
             type = "string",
-            default = defaults.host
+            default = defaults.host,
+            title = "Loggly host",
+            description = "For HTTP or HTTPS bulk delivery, this can include the URL scheme.",
+            ["x-i18n"] = {
+                zh = {
+                    title = "Loggly 主机",
+                    description = "通过 HTTP 或 HTTPS 发送时可填写带协议的地址。",
+                },
+            },
         },
         port = {
             type = "integer",
-            default = defaults.port
+            default = defaults.port,
+            title = "Syslog port",
+            description = "Used for syslog over UDP.",
+            ["x-i18n"] = {
+                zh = {title = "Syslog 端口", description = "用于通过 UDP 发送 Syslog。"},
+            },
         },
         protocol = {
             type = "string",
             default = defaults.protocol,
             -- in case of http and https, we use bulk endpoints
-            enum = {"syslog", "http", "https"}
+            enum = {"syslog", "http", "https"},
+            title = "Delivery protocol",
+            description = "Syslog uses UDP. HTTP and HTTPS use the Loggly bulk endpoint.",
+            ["x-i18n"] = {
+                zh = {
+                    title = "投递协议",
+                    description = "Syslog 通过 UDP 发送。"
+                                .. "HTTP 和 HTTPS 使用 Loggly 批量接收接口。",
+                },
+            },
         },
         timeout = {
             type = "integer",
             minimum = 1,
-            default= defaults.timeout
+            default = defaults.timeout,
+            title = "Delivery timeout",
+            description = "Socket or HTTP client timeout in milliseconds.",
+            ["x-i18n"] = {
+                zh = {
+                    title = "投递超时",
+                    description = "套接字或 HTTP 客户端的超时时间，单位为毫秒。",
+                },
+            },
         },
-        log_format_extra = {
-            type = "object"
-        },
-        log_format = {
-            type = "object",
-        }
+        log_format_extra = log_util.metadata_log_format_extra_schema(),
+        log_format = log_util.metadata_log_format_schema(),
     }
 }
 

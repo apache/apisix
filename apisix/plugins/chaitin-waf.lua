@@ -110,28 +110,72 @@ local plugin_schema = {
 
 local metadata_schema = {
     type = "object",
+    title = "Shared SafeLine WAF settings",
+    description = "Configure the detection service nodes and defaults for plugin instances.",
+    ["x-i18n"] = {zh = {
+        title = "雷池 WAF 共享设置",
+        description = "配置检测服务节点及插件实例的默认设置。",
+    }},
+    ["x-ui"] = {order = {"nodes", "mode", "allow_degradation", "config"}},
     properties = {
         mode = {
             type = "string",
-            enum = { "off", "monitor", "block" }
+            enum = { "off", "monitor", "block" },
+            title = "Default detection mode",
+            description = "An instance mode takes precedence. The fallback is monitor. "
+                        .. "Use off to skip checks, monitor to log detections, "
+                        .. "or block to enforce the WAF's decision.",
+            ["x-i18n"] = {zh = {
+                title = "默认检测模式",
+                description = "实例设置的模式优先，均未设置时使用 monitor。"
+                           .. "off 跳过检测，monitor 记录结果，"
+                           .. "block 按 WAF 的判定拦截。",
+            }},
         },
         allow_degradation = {
             type = "boolean",
-            default = false
+            default = false,
+            title = "Allow requests if WAF integration fails",
+            description = "Let requests continue when nodes are unavailable or detection fails. "
+                        .. "An explicit instance setting takes precedence, including false.",
+            ["x-i18n"] = {zh = {
+                title = "WAF 集成故障时放行请求",
+                description = "节点不可用或检测失败时放行请求。"
+                           .. "实例的显式设置优先，包括 false。",
+            }},
         },
         nodes = {
             type = "array",
+            title = "WAF service nodes",
+            description = "Configure at least one SafeLine WAF detection service endpoint.",
+            ["x-i18n"] = {zh = {
+                title = "WAF 服务节点",
+                description = "至少配置一个雷池 WAF 检测服务端点。",
+            }},
             items = {
                 type = "object",
+                ["x-ui"] = {order = {"host", "port"}},
                 properties = {
                     host = {
                         type = "string",
-                        pattern = "^\\*?[0-9a-zA-Z-._\\[\\]:/]+$"
+                        pattern = "^\\*?[0-9a-zA-Z-._\\[\\]:/]+$",
+                        title = "Host",
+                        description = "Address of the SafeLine WAF detection service.",
+                        ["x-i18n"] = {zh = {
+                            title = "主机",
+                            description = "雷池 WAF 检测服务的地址。",
+                        }},
                     },
                     port = {
                         type = "integer",
                         minimum = 1,
-                        default = 80
+                        default = 80,
+                        title = "Port",
+                        description = "Port of the SafeLine WAF detection service.",
+                        ["x-i18n"] = {zh = {
+                            title = "端口",
+                            description = "雷池 WAF 检测服务的端口。",
+                        }},
                     },
                 },
                 required = { "host" }
@@ -140,53 +184,130 @@ local metadata_schema = {
         },
         config = {
             type = "object",
+            title = "Advanced WAF settings",
+            description = "Settings on a plugin instance override the corresponding fields here.",
+            ["x-i18n"] = {zh = {
+                title = "WAF 高级设置",
+                description = "插件实例中已设置的字段会覆盖此处对应的字段。",
+            }},
+            ["x-ui"] = {order = {
+                "connect_timeout", "send_timeout", "read_timeout",
+                "keepalive_size", "keepalive_timeout", "req_body_size",
+                "real_client_ip", "log_resp", "resp_body_size", "extra_ignored_content_types",
+            }},
             properties = {
                 connect_timeout = {
                     type = "integer",
-                    default = 1000 -- milliseconds
+                    default = 1000, -- milliseconds
+                    title = "Connection timeout",
+                    description = "Time allowed to connect to the WAF service, in milliseconds.",
+                    ["x-i18n"] = {zh = {
+                        title = "连接超时",
+                        description = "连接 WAF 服务的超时时间，单位为毫秒。",
+                    }},
                 },
                 send_timeout = {
                     type = "integer",
-                    default = 1000 -- milliseconds
+                    default = 1000, -- milliseconds
+                    title = "Send timeout",
+                    description = "Timeout for sending data to the WAF service, in milliseconds.",
+                    ["x-i18n"] = {zh = {
+                        title = "发送超时",
+                        description = "发送数据至 WAF 的超时时间，单位为毫秒。",
+                    }},
                 },
                 read_timeout = {
                     type = "integer",
-                    default = 1000 -- milliseconds
+                    default = 1000, -- milliseconds
+                    title = "Read timeout",
+                    description = "Timeout for reading from the WAF service, in milliseconds.",
+                    ["x-i18n"] = {zh = {
+                        title = "读取超时",
+                        description = "读取 WAF 数据的超时时间，单位为毫秒。",
+                    }},
                 },
                 req_body_size = {
                     type = "integer",
-                    default = 1024 -- milliseconds
+                    default = 1024,
+                    title = "Request body limit",
+                    description = "Maximum amount of the request body sent for detection, in KB.",
+                    ["x-i18n"] = {zh = {
+                        title = "请求体大小上限",
+                        description = "送检的请求体大小上限，单位为 KB。",
+                    }},
                 },
                 -- maximum concurrent idle connections to
                 -- the SafeLine WAF detection service
                 keepalive_size = {
                     type = "integer",
-                    default = 256
+                    default = 256,
+                    title = "Idle connection limit",
+                    description = "Maximum number of idle connections to the WAF service.",
+                    ["x-i18n"] = {zh = {
+                        title = "空闲连接数上限",
+                        description = "可同时保留的 WAF 服务空闲连接数上限。",
+                    }},
                 },
                 keepalive_timeout = {
                     type = "integer",
-                    default = 60000 -- milliseconds
+                    default = 60000, -- milliseconds
+                    title = "Idle connection timeout",
+                    description = "How long an idle connection can stay open, in milliseconds.",
+                    ["x-i18n"] = {zh = {
+                        title = "空闲连接超时",
+                        description = "空闲连接可保持打开的时长，单位为毫秒。",
+                    }},
                 },
                 real_client_ip = {
                     type = "boolean",
-                    default = true
+                    default = true,
+                    title = "Send resolved client IP",
+                    description = "Send the client IP resolved by APISIX. "
+                                .. "When disabled, send the directly connected peer's IP.",
+                    ["x-i18n"] = {zh = {
+                        title = "发送解析后的客户端 IP",
+                        description = "发送 APISIX 解析得到的客户端 IP。"
+                                   .. "关闭时发送直连对端的 IP。",
+                    }},
                 },
                 -- report the response to the WAF detection service
                 log_resp = {
                     type = "boolean",
-                    default = false
+                    default = false,
+                    title = "Report responses",
+                    description = "Also report responses to the WAF service for inspection.",
+                    ["x-i18n"] = {zh = {
+                        title = "上报响应",
+                        description = "同时将响应上报给 WAF 服务进行检测。",
+                    }},
                 },
                 -- amount of the response body to report, in KB,
                 -- 0 disables body buffering
                 resp_body_size = {
                     type = "integer",
                     minimum = 0,
-                    default = 4
+                    default = 4,
+                    title = "Reported response body size",
+                    description = "Amount of response body reported, in KB. When reporting is on, "
+                                .. "set to 0 to report only the status line and response headers.",
+                    ["x-i18n"] = {zh = {
+                        title = "上报的响应体大小",
+                        description = "上报的响应体大小，单位为 KB。"
+                                   .. "设为 0 时仅上报状态行和响应头。",
+                    }},
                 },
                 -- extra response content types (comma separated) to skip
                 -- on top of the built-in ignored list
                 extra_ignored_content_types = {
-                    type = "string"
+                    type = "string",
+                    title = "Additional ignored content types",
+                    description = "Comma-separated response Content-Type values to skip "
+                                .. "in addition to the built-in list when reporting responses.",
+                    ["x-i18n"] = {zh = {
+                        title = "额外忽略的内容类型",
+                        description = "以逗号分隔的响应 Content-Type 列表。"
+                                   .. "上报响应时额外跳过这些类型。",
+                    }},
                 }
             },
             default = {},

@@ -515,3 +515,29 @@ qr/this is a mark for our injected plugin schema/
     }
 --- response_body_like
 ^limit-count 1002 access\nhttp-logger 410 access,body_filter,log\n$
+
+
+=== TEST 17: optionally include Chinese plugin schema descriptions
+--- config
+    location /t {
+        content_by_lua_block {
+            local json = require("toolkit.json")
+            local t = require("lib.test_admin").test
+            local endpoint = "/apisix/admin/plugins/http-logger"
+            local function schema(path)
+                local code, _, response = t(path, ngx.HTTP_GET)
+                assert(code == 200)
+                return json.decode(response)
+            end
+            local plugin = schema(endpoint .. "?schema_i18n=zh")
+            local priority = plugin.properties._meta.properties.priority
+            ngx.say(priority.description)
+            ngx.say(priority["x-i18n"].zh.description)
+            plugin = schema(endpoint)
+            ngx.say(plugin.properties._meta.properties.priority["x-i18n"] == nil)
+        }
+    }
+--- response_body
+priority of plugins by customized order
+设置此插件实例的执行优先级。数值越大，同一阶段内越早执行。
+true

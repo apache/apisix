@@ -16,6 +16,7 @@
 --
 local require   = require
 local core = require("apisix.core")
+local schema_i18n = require("apisix.admin.plugin_schema_i18n")
 local registry = require("apisix.admin.plugin_registry")
 local check_schema = require("apisix.plugin").check_schema
 local ipairs    = ipairs
@@ -75,12 +76,17 @@ function _M.get(name)
             scope = true,
         })
 
-        if arg["subsystem"] == "stream" then
-            return 200, stream_plugins
+        local plugins = subsystem == "stream" and stream_plugins or http_plugins
+        if arg.schema_i18n == "zh" then
+            for _, metadata in pairs(plugins) do
+                metadata.schema = schema_i18n.localize(metadata.schema, "zh")
+                metadata.consumer_schema = schema_i18n.localize(metadata.consumer_schema, "zh")
+                metadata.metadata_schema = schema_i18n.localize(metadata.metadata_schema, "zh")
+            end
         end
 
-        if arg["include_phases"] == "true" then
-            for plugin_name, metadata in pairs(http_plugins) do
+        if subsystem == "http" and arg["include_phases"] == "true" then
+            for plugin_name, metadata in pairs(plugins) do
                 local plugin = plugin_get_http(plugin_name)
                 local phases = core.table.new(#http_phases, 0)
                 for _, phase in ipairs(http_phases) do
@@ -92,7 +98,7 @@ function _M.get(name)
             end
         end
 
-        return 200, http_plugins
+        return 200, plugins
     end
 
     local plugin
@@ -118,7 +124,7 @@ function _M.get(name)
         return 400, {error_msg = "not found schema"}
     end
 
-    return 200, json_schema
+    return 200, schema_i18n.localize(json_schema, arg.schema_i18n)
 end
 
 

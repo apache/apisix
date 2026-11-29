@@ -77,8 +77,20 @@ function _M:wrap_metadata_schema(schema)
         type = "integer",
         minimum = 1,
         default = DEFAULT_MAX_PENDING_ENTRIES,
+        title = "Maximum pending entries",
         description = "maximum number of entries waiting to be processed; new "
                    .. "entries are discarded while the backlog exceeds it",
+        ["x-i18n"] = {
+            en = {
+                description = "Shared by all instances of this plugin in each worker. "
+                            .. "New entries are dropped when the limit is reached.",
+            },
+            zh = {
+                title = "待处理条目上限",
+                description = "同一 worker 内的此插件实例共用该上限。"
+                            .. "达到上限时丢弃新条目。",
+            },
+        },
     }
     return schema
 end

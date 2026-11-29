@@ -26,14 +26,100 @@ local ipairs   = ipairs
 local plugin_name = "http-logger"
 local batch_processor_manager = bp_manager_mod.new("http logger", plugin_name)
 
+local log_fields = {
+    anyOf = {
+        {
+            type = "string",
+            description = "Enter fixed text or a request variable beginning with $.",
+            ["x-i18n"] = {
+                zh = {description = "填写固定文本，或以 $ 开头的请求变量。"}
+            },
+            examples = {"$uri", "$status", "$request_method"},
+        },
+        {type = "number"},
+        {type = "boolean"},
+        {type = "object", additionalProperties = true},
+        {type = "array"},
+        {type = "null"},
+    },
+}
+
+
+local log_field_name = {
+    title = "Field name",
+    ["x-i18n"] = {zh = {title = "字段名"}},
+}
+
+
+local log_format = {
+    type = "object",
+    title = "Custom log format",
+    description = "Choose which fields to write to each log entry.",
+    ["x-i18n"] = {
+        zh = {
+            title = "自定义日志格式",
+            description = "指定每条日志要输出的字段。",
+        },
+    },
+    ["x-ui"] = {field_name = log_field_name, omit_empty = true},
+    additionalProperties = log_fields,
+    examples = {{path = "$uri", status = "$status"}},
+}
+
+
+local function additional_log_fields(min_properties)
+    return {
+        type = "object",
+        title = "Additional log fields",
+        description = "Adds fields when the default log format is in use. Existing default fields "
+                      .. "keep their values when names overlap.",
+        ["x-i18n"] = {
+            zh = {
+                title = "追加日志字段",
+                description = "使用默认日志格式时追加字段。重名字段保留默认日志中的值。",
+            },
+        },
+        ["x-ui"] = {
+            field_name = log_field_name,
+            omit_empty = true,
+            inactiveWhen = {field = "log_format", minProperties = min_properties},
+        },
+        additionalProperties = log_fields,
+        examples = {{method = "$request_method"}},
+    }
+end
+
+
+local function describe_field(field, title, zh_title, description, zh_description)
+    field.title = title
+    field.description = description
+    field["x-i18n"] = {zh = {title = zh_title, description = zh_description}}
+end
+
+
+local instance_log_format = core.table.clone(log_format)
+describe_field(instance_log_format, "Custom log format", "自定义日志格式",
+    "Omit this field to inherit the shared format. A configured object replaces the shared format in full.",
+    "留空时继承插件元数据中的日志格式。填写后，整份格式用于当前实例。")
+
+
 local schema = {
     type = "object",
+    description = "Send logs from this plugin instance to an HTTP endpoint.",
+    ["x-i18n"] = {zh = {description = "把当前插件实例的日志发送到指定的 HTTP 地址。"}},
+    ["x-ui"] = {order = {
+        "uri", "auth_header", "ssl_verify", "timeout",
+        "log_format", "log_format_extra", "concat_method",
+        "include_req_body", "include_req_body_expr", "max_req_body_bytes",
+        "include_resp_body", "include_resp_body_expr", "max_resp_body_bytes",
+        "batch_max_size", "inactive_timeout", "buffer_duration", "max_retry_count", "retry_delay", "name",
+    }},
     properties = {
-        uri = core.schema.uri_def,
+        uri = core.table.clone(core.schema.uri_def),
         auth_header = {type = "string"},
         timeout = {type = "integer", minimum = 1, default = 3},
-        log_format = {type = "object"},
-        log_format_extra = {type = "object"},
+        log_format = instance_log_format,
+        log_format_extra = additional_log_fields(0),
         include_req_body = {type = "boolean", default = false},
         include_req_body_expr = {
             type = "array",
@@ -61,15 +147,70 @@ local schema = {
 }
 
 
-local metadata_schema = {
+schema = batch_processor_manager:wrap_schema(schema)
+local fields = schema.properties
+describe_field(fields.uri, "Log destination URL", "日志接收地址",
+    "The HTTP or HTTPS endpoint that receives log batches.",
+    "接收批量日志的 HTTP 或 HTTPS 地址。")
+fields.uri.examples = {"https://logs.example.com/ingest"}
+describe_field(fields.auth_header, "Authorization header", "鉴权请求头",
+    "The Authorization value sent to the log receiver.",
+    "发送给日志接收端的 Authorization 请求头值。")
+describe_field(fields.ssl_verify, "Verify receiver certificate", "校验接收端 TLS 证书",
+    "Applies when the destination URL uses HTTPS.",
+    "日志接收地址使用 HTTPS 时生效。")
+describe_field(fields.timeout, "Delivery timeout (seconds)", "投递超时（秒）",
+    "Socket timeout for sending logs to the receiver.",
+    "APISIX 向接收端投递日志时使用的网络超时。")
+describe_field(fields.log_format_extra, "Additional log fields", "追加日志字段",
+    "Adds fields to the built-in format when no custom format is active. Built-in values win on name conflicts.",
+    "使用内置日志格式时追加字段。自定义格式生效时跳过追加，重名时保留内置字段的值。")
+describe_field(fields.concat_method, "Batch encoding", "批量日志格式",
+    "Choose a JSON array (json) or one JSON object per line (new_line).",
+    "可选 JSON 数组（json）或每行一个 JSON 对象（new_line）。")
+describe_field(fields.include_req_body, "Include request body", "记录请求体")
+describe_field(fields.include_req_body_expr, "Request body conditions", "请求体记录条件",
+    "Conditions apply when request body logging is enabled.",
+    "开启记录请求体后，只有满足这些条件的请求才会记录请求体。")
+describe_field(fields.max_req_body_bytes, "Request body limit (bytes)", "请求体上限（字节）",
+    "Larger request bodies are truncated in the log.",
+    "日志中的请求体超过此大小时截断。")
+describe_field(fields.include_resp_body, "Include response body", "记录响应体")
+describe_field(fields.include_resp_body_expr, "Response body conditions", "响应体记录条件",
+    "Conditions apply when response body logging is enabled.",
+    "开启记录响应体后，只有满足这些条件的请求才会记录响应体。")
+describe_field(fields.max_resp_body_bytes, "Response body limit (bytes)", "响应体上限（字节）",
+    "Larger response bodies are truncated in the log.",
+    "日志中的响应体超过此大小时截断。")
+describe_field(fields.batch_max_size, "Maximum batch entries", "每批日志条数")
+describe_field(fields.inactive_timeout, "Idle flush timeout (seconds)", "空闲发送超时（秒）")
+describe_field(fields.buffer_duration, "Maximum buffer time (seconds)", "最长缓冲时间（秒）")
+describe_field(fields.max_retry_count, "Maximum retry count", "最大重试次数")
+describe_field(fields.retry_delay, "Retry delay (seconds)", "重试间隔（秒）")
+describe_field(fields.name, "Batch processor name", "批处理器名称")
+
+
+local metadata_schema = batch_processor_manager:wrap_metadata_schema({
     type = "object",
+    description = "Shared log settings for http-logger. A format set on a route or service "
+                  .. "takes precedence for that instance.",
+    ["x-i18n"] = {
+        zh = {description = "为使用 http-logger 的路由和服务提供共享配置。"
+                            .. "路由或服务单独设置的日志格式优先。"},
+    },
+    ["x-ui"] = {order = {"log_format", "log_format_extra", "max_pending_entries"}},
     properties = {
-        log_format_extra = {
-            type = "object"
-        },
-        log_format = {
-            type = "object"
-        },
+        log_format = log_format,
+        log_format_extra = additional_log_fields(1),
+    },
+})
+
+local max_pending_entries = metadata_schema.properties.max_pending_entries
+max_pending_entries.title = "Maximum pending log entries"
+max_pending_entries["x-i18n"] = {
+    zh = {
+        title = "待处理日志上限",
+        description = "每个 worker 可积压的日志条数。达到上限后丢弃新日志。",
     },
 }
 
@@ -78,8 +219,8 @@ local _M = {
     version = 0.1,
     priority = 410,
     name = plugin_name,
-    schema = batch_processor_manager:wrap_schema(schema),
-    metadata_schema = batch_processor_manager:wrap_metadata_schema(metadata_schema),
+    schema = schema,
+    metadata_schema = metadata_schema,
 }
 
 

@@ -72,12 +72,8 @@ local schema = {
 local metadata_schema = {
     type = "object",
     properties = {
-        log_format_extra = {
-            type = "object"
-        },
-        log_format = {
-            type = "object"
-        },
+        log_format_extra = log_util.metadata_log_format_extra_schema(),
+        log_format = log_util.metadata_log_format_schema(),
     },
 }
 

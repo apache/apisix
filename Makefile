@@ -257,6 +257,9 @@ install: runtime
 	$(ENV_INSTALL) conf/config.yaml /usr/local/apisix/conf/config.yaml
 	$(ENV_INSTALL) conf/debug.yaml /usr/local/apisix/conf/debug.yaml
 	$(ENV_INSTALL) conf/cert/* /usr/local/apisix/conf/cert/
+	$(ENV_INSTALL) -d /usr/local/apisix/docs/en/latest/plugins /usr/local/apisix/docs/zh/latest/plugins
+	$(ENV_INSTALL) -m 644 docs/en/latest/plugins/*.md /usr/local/apisix/docs/en/latest/plugins/
+	$(ENV_INSTALL) -m 644 docs/zh/latest/plugins/*.md /usr/local/apisix/docs/zh/latest/plugins/
 
 	# directories listed in alphabetical order
 	$(ENV_INSTALL) -d $(ENV_INST_LUADIR)/apisix

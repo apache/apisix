@@ -14,9 +14,9 @@
 -- See the License for the specific language governing permissions and
 -- limitations under the License.
 --
-local bit = require("bit")
 local core = require("apisix.core")
 local registry = require("apisix.plugin_registry")
+local groups_api = require("apisix.admin.plugin_registry_groups")
 local path_active = registry.active_path
 local path_draft = registry.draft_path
 local path_version = registry.version_path
@@ -52,7 +52,16 @@ local function revision(node)
 end
 
 
+local function set_timestamps(value, previous)
+    local now = ngx.time()
+    value.create_time = previous and previous.create_time or now
+    value.update_time = now
+    return value
+end
+
+
 local function write(path, value, current)
+    set_timestamps(value, current.value)
     local res, err = core.etcd.atomic_set(path, value, nil, revision(current))
     if not res then
         if err == "value changed before overwritten" then
@@ -64,7 +73,7 @@ local function write(path, value, current)
 end
 
 
-local function publish_version(draft_key, draft, key, existing, note, active_key, current, version)
+local function publish_version(draft_key, draft, key, note, active_key, current, version)
     local cli, prefix, err = core.etcd.get_etcd_cli()
     if not cli then
         return failure(503, err or "failed to connect to etcd")
@@ -74,18 +83,18 @@ local function publish_version(draft_key, draft, key, existing, note, active_key
     active_key = prefix .. active_key
     local compare = {
         {key = draft_key, target = "MOD", result = "EQUAL", mod_revision = revision(draft)},
-        {key = key, target = "MOD", result = "EQUAL", mod_revision = revision(existing)},
+        {key = key, target = "MOD", result = "EQUAL", mod_revision = "0"},
         {key = active_key, target = "MOD", result = "EQUAL", mod_revision = revision(current)},
     }
-    local updates = {{requestPut = {key = active_key, value = version}}}
-    if not existing.value then
-        updates[#updates + 1] = {requestPut = {key = key, value = {
+    local updates = {
+        {requestPut = {key = active_key, value = version}},
+        {requestPut = {key = key, value = {
             version = version.version,
             source = version.source,
             note = note,
-            created_at = ngx.time(),
-        }}}
-    end
+            created_at = version.update_time,
+        }}},
+    }
     local res, txn_err = cli:txn(compare, updates)
     if not res or res.status ~= 200 then
         return failure(503, txn_err or "failed to publish plugin version")
@@ -93,7 +102,34 @@ local function publish_version(draft_key, draft, key, existing, note, active_key
     if not res.body.succeeded then
         return failure(409, "plugin registry changed, reload before retrying")
     end
-    return 200, {revision = tostring(res.body.header.revision)}
+    return 200, {revision = tostring(res.body.header.revision), version = version.version}
+end
+
+
+local function sequence_number(version)
+    if type(version) == "string" and version:match("^[1-9]%d*$") then
+        return tonumber(version)
+    end
+end
+
+
+local function next_version(history)
+    local versions, err = read(history, true)
+    if not versions then
+        return nil, 503, err
+    end
+
+    local latest = 0
+    for _, node in ipairs(versions.nodes or {}) do
+        local number = sequence_number(node.value.version)
+        if number and number > latest then
+            latest = number
+        end
+    end
+    if latest >= 9007199254740991 then
+        return nil, 409, "plugin version sequence is exhausted"
+    end
+    return string.format("%.0f", latest + 1)
 end
 
 
@@ -122,7 +158,9 @@ function _M.include_loaded_plugins(subsystem, priorities, names)
 end
 
 
-local function describe(id, builtin, active)
+local function describe(id, builtin, active, draft)
+    active = active or {}
+    draft = draft or {}
     local subsystem, name = registry.split(id)
     local status = registry.status(id) or {}
     local effective = status.effective
@@ -136,14 +174,54 @@ local function describe(id, builtin, active)
         name = name,
         subsystem = subsystem,
         builtin = builtin == true,
-        desired = active and active.version or nil,
+        desired = active.version,
         effective = effective,
         error = status.error,
+        create_time = active.create_time and draft.create_time
+                      and math.min(active.create_time, draft.create_time)
+                      or active.create_time or draft.create_time,
+        update_time = active.update_time and draft.update_time
+                      and math.max(active.update_time, draft.update_time)
+                      or active.update_time or draft.update_time,
     }
 end
 
 
-local function catalogue()
+local function list_options(args)
+    if not args or (args.page == nil and args.page_size == nil and args.name == nil
+        and args.subsystem == nil and args.group_id == nil and args.ungrouped == nil)
+    then
+        return nil
+    end
+    local page, page_size = tonumber(args.page or "1"), tonumber(args.page_size or "20")
+    if not page or page < 1 or page % 1 ~= 0 or page > 9007199254740991 then
+        return nil, "page must be a positive integer"
+    end
+    if not page_size or page_size % 1 ~= 0 or page_size < 10 or page_size > 500 then
+        return nil, "page_size must be an integer between 10 and 500"
+    end
+    if args.subsystem ~= nil and args.subsystem ~= "http" and args.subsystem ~= "stream" then
+        return nil, "invalid plugin subsystem"
+    end
+    if args.name ~= nil and type(args.name) ~= "string" then
+        return nil, "name must be a string"
+    end
+    if args.group_id ~= nil and (type(args.group_id) ~= "string"
+        or not args.group_id:match("^[%w_-]+$") or #args.group_id > 64)
+    then
+        return nil, "invalid plugin group identifier"
+    end
+    if args.ungrouped ~= nil and (args.ungrouped ~= "true" or args.group_id ~= nil) then
+        return nil, "ungrouped must be true and cannot be combined with group_id"
+    end
+    return {
+        page = page, page_size = page_size, name = args.name and args.name:lower(),
+        subsystem = args.subsystem, group_id = args.group_id, ungrouped = args.ungrouped,
+    }
+end
+
+
+local function catalogue(options)
     local active, active_err = read(path_active, true)
     local drafts, draft_err = read(path_draft, true)
     if not active or not drafts then
@@ -151,6 +229,7 @@ local function catalogue()
     end
     local builtins = registry.builtins()
     local releases = {}
+    local saved_drafts = {}
     local ids = {}
     for id in pairs(builtins) do
         ids[id] = true
@@ -166,14 +245,59 @@ local function catalogue()
         local id = node.key:match("/([^/]+)$")
         if registry.split(id) then
             ids[id] = true
+            saved_drafts[id] = node.value
         end
     end
-    local plugins = core.table.new(0, 0)
-    for id in pairs(ids) do
-        plugins[#plugins + 1] = describe(id, builtins[id], releases[id])
+    local memberships, counts
+    if options then
+        local status, config = groups_api:get()
+        if status ~= 200 then
+            return status, config
+        end
+        memberships = {}
+        counts = {total = 0, ungrouped = 0, by_group = {}}
+        for _, group in ipairs(config.groups) do
+            counts.by_group[group.id] = 0
+            for _, id in ipairs(group.plugins) do
+                memberships[id] = group.id
+            end
+        end
     end
-    table.sort(plugins, function(a, b) return a.id < b.id end)
-    return 200, {enabled = true, plugins = plugins}
+    local matching = core.table.new(0, 0)
+    for id in pairs(ids) do
+        if not options then
+            matching[#matching + 1] = id
+        else
+            local group_id = memberships[id]
+            counts.total = counts.total + 1
+            if group_id then
+                counts.by_group[group_id] = counts.by_group[group_id] + 1
+            else
+                counts.ungrouped = counts.ungrouped + 1
+            end
+            local subsystem, name = registry.split(id)
+            if (not options.subsystem or options.subsystem == subsystem)
+                and (not options.name or name:lower():find(options.name, 1, true))
+                and (not options.group_id or options.group_id == group_id)
+                and (not options.ungrouped or not group_id)
+            then
+                matching[#matching + 1] = id
+            end
+        end
+    end
+    table.sort(matching)
+    local total = #matching
+    local first, last = 1, total
+    if options then
+        local offset = math.min(total, (options.page - 1) * options.page_size)
+        first, last = offset + 1, math.min(total, offset + options.page_size)
+    end
+    local plugins = setmetatable({}, core.json.array_mt)
+    for index = first, last do
+        local id = matching[index]
+        plugins[#plugins + 1] = describe(id, builtins[id], releases[id], saved_drafts[id])
+    end
+    return 200, {enabled = true, plugins = plugins, total = options and total, counts = counts}
 end
 
 
@@ -185,7 +309,11 @@ function _M:get(id, _, sub_path, args)
         return failure(404, "plugin registry endpoint not found")
     end
     if not id then
-        return catalogue()
+        local options, err = list_options(args)
+        if err then
+            return failure(400, err)
+        end
+        return catalogue(options)
     end
     if not registry.split(id) then
         return failure(400, "invalid plugin identifier")
@@ -213,7 +341,7 @@ function _M:get(id, _, sub_path, args)
     if not base and not draft.value and not active.value and not versions.nodes then
         return failure(404, "plugin not found")
     end
-    local detail = describe(id, base ~= nil, active.value)
+    local detail = describe(id, base ~= nil, active.value, draft.value)
     detail.bundled_source = base
     detail.draft = draft.value
     detail.draft_revision = revision(draft)
@@ -226,6 +354,14 @@ function _M:get(id, _, sub_path, args)
         }
     end
     table.sort(detail.versions, function(a, b)
+        local a_number = sequence_number(a.version)
+        local b_number = sequence_number(b.version)
+        if a_number and b_number then
+            return a_number > b_number
+        end
+        if a_number or b_number then
+            return a_number ~= nil
+        end
         if a.created_at == b.created_at then
             return a.version > b.version
         end
@@ -243,19 +379,6 @@ local function can_write()
     local admin = conf.deployment.admin
     if not admin or admin.admin_key_required == false or not admin.admin_key then
         return nil, "plugin registry requires Admin API authentication"
-    end
-    local key = conf.plugin_attr.plugin_registry.release_key
-    local provided = core.request.header(nil, "X-Plugin-Release-Key")
-    if type(key) ~= "string" or #key < 32 or type(provided) ~= "string"
-        or #key ~= #provided then
-        return nil, "plugin release key is missing or invalid"
-    end
-    local difference = 0
-    for i = 1, #key do
-        difference = bit.bor(difference, bit.bxor(key:byte(i), provided:byte(i)))
-    end
-    if difference ~= 0 then
-        return nil, "plugin release key is missing or invalid"
     end
     return true
 end
@@ -322,10 +445,15 @@ function _M:post(id, body, sub_path)
     end
     if (sub_path and sub_path ~= "") or not registry.split(id) or type(body) ~= "table"
         or type(body.active_revision) ~= "string"
-        or (body.action ~= "publish" and body.action ~= "activate")
-        or (not registry.valid_version(body.version)
-            and not (body.action == "activate" and body.version == registry.bundled)) then
-        return failure(400, "expected a valid action, plugin version and active revision")
+        or (body.action ~= "publish" and body.action ~= "activate") then
+        return failure(400, "expected a valid action and active revision")
+    end
+    if body.action == "activate" and body.version ~= registry.bundled
+        and not registry.valid_version(body.version) then
+        return failure(400, "expected a valid plugin version")
+    end
+    if body.action == "publish" and body.version ~= nil then
+        return failure(400, "plugin versions are assigned automatically on publish")
     end
     local active_key = path_active .. "/" .. id
     local current, read_err = read(active_key)
@@ -335,8 +463,7 @@ function _M:post(id, body, sub_path)
     if body.active_revision ~= revision(current) then
         return failure(409, "active version changed, reload before retrying")
     end
-    local key = path_version .. "/" .. id .. "/" .. body.version
-    local version = {version = body.version}
+    local history = path_version .. "/" .. id
     local source, draft
     local draft_key = path_draft .. "/" .. id
     if body.action == "publish" then
@@ -358,7 +485,7 @@ function _M:post(id, body, sub_path)
         end
         source = registry.builtin_source(id)
     else
-        local previous, previous_err = read(key)
+        local previous, previous_err = read(history .. "/" .. body.version)
         if not previous then
             return failure(503, previous_err)
         end
@@ -372,18 +499,16 @@ function _M:post(id, body, sub_path)
         return status, problem
     end
     if body.action == "publish" then
-        local existing, existing_err = read(key)
-        if not existing then
-            return failure(503, existing_err)
+        local number, code, sequence_err = next_version(history)
+        if not number then
+            return failure(code, sequence_err)
         end
-        if existing.value and (existing.value.source ~= source or existing.value.note ~= body.note)
-        then
-            return failure(409, "published versions are immutable")
-        end
-        version.source = source
-        return publish_version(draft_key, draft, key, existing, body.note, active_key, current,
-                               version)
+        local version = set_timestamps({version = number, source = source},
+                                       current.value or draft.value)
+        return publish_version(draft_key, draft, history .. "/" .. number, body.note, active_key,
+                               current, version)
     end
+    local version = {version = body.version}
     if body.version ~= registry.bundled then
         version.source = source
     end
