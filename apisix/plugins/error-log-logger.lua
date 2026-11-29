@@ -40,19 +40,46 @@ local kafka_prod_lrucache = core.lrucache.new({
 
 local metadata_schema = {
     type = "object",
+    description = "Choose one destination for APISIX error logs. "
+                  .. "Existing top-level host and port settings select the legacy TCP destination.",
+    ["x-i18n"] = {
+        zh = {
+            description = "为 APISIX 错误日志选择一个投递目标。"
+                          .. "已有的顶层 host 和 port 字段用于旧版 TCP 配置。",
+        },
+    },
+    ["x-ui"] = {
+        order = {"tcp", "skywalking", "clickhouse", "kafka", "level", "name", "timeout",
+                 "keepalive", "batch_max_size", "max_retry_count", "retry_delay",
+                 "buffer_duration", "inactive_timeout"},
+    },
     properties = {
         tcp = {
             type = "object",
+            title = "TCP destination",
+            ["x-i18n"] = {zh = {title = "TCP 投递目标"}},
             properties = {
                 host = schema_def.host_def,
                 port = {type = "integer", minimum = 0},
                 tls = {type = "boolean", default = false},
-                tls_server_name = {type = "string"},
+                tls_server_name = {
+                    type = "string",
+                    title = "TLS server name",
+                    description = "Server name sent in the TLS handshake when TCP TLS is enabled.",
+                    ["x-i18n"] = {
+                        zh = {
+                            title = "TLS 服务器名称",
+                            description = "启用 TLS 后在握手时发送的服务器名称。",
+                        },
+                    },
+                },
             },
             required = {"host", "port"}
         },
         skywalking = {
             type = "object",
+            title = "SkyWalking destination",
+            ["x-i18n"] = {zh = {title = "SkyWalking 投递目标"}},
             properties = {
                 endpoint_addr = {schema_def.uri, default = "http://127.0.0.1:12900/v3/logs"},
                 service_name = {type = "string", default = "APISIX"},
@@ -61,6 +88,8 @@ local metadata_schema = {
         },
         clickhouse = {
             type = "object",
+            title = "ClickHouse destination",
+            ["x-i18n"] = {zh = {title = "ClickHouse 投递目标"}},
             properties = {
                 endpoint_addr = {schema_def.uri_def, default="http://127.0.0.1:8123"},
                 user = {type = "string", default = "default"},
@@ -72,10 +101,22 @@ local metadata_schema = {
         },
         kafka = {
             type = "object",
+            title = "Kafka destination",
+            ["x-i18n"] = {zh = {title = "Kafka 投递目标"}},
             properties = {
                 brokers = {
                     type = "array",
                     minItems = 1,
+                    title = "Kafka brokers",
+                    description = "List at least one broker. Add SASL credentials for a broker "
+                                .. "that requires authentication.",
+                    ["x-i18n"] = {
+                        zh = {
+                            title = "Kafka Broker 列表",
+                            description = "至少填写一个 Broker。"
+                                        .. "可为需要认证的 Broker 配置 SASL 凭据。",
+                        },
+                    },
                     items = {
                         type = "object",
                         properties = {
@@ -137,16 +178,65 @@ local metadata_schema = {
             },
             required = {"brokers", "kafka_topic"},
         },
-        name = {type = "string", default = plugin_name},
-        level = {type = "string", default = "WARN", enum = {"STDERR", "EMERG", "ALERT", "CRIT",
-                "ERR", "ERROR", "WARN", "NOTICE", "INFO", "DEBUG"}},
-        timeout = {type = "integer", minimum = 1, default = 3},
-        keepalive = {type = "integer", minimum = 1, default = 30},
-        batch_max_size = {type = "integer", minimum = 0, default = 1000},
-        max_retry_count = {type = "integer", minimum = 0, default = 0},
-        retry_delay = {type = "integer", minimum = 0, default = 1},
-        buffer_duration = {type = "integer", minimum = 1, default = 60},
-        inactive_timeout = {type = "integer", minimum = 1, default = 3},
+        name = {
+            type = "string", default = plugin_name,
+            title = "Batch processor name",
+            ["x-i18n"] = {zh = {title = "批处理器名称"}},
+        },
+        level = {
+            type = "string", default = "WARN",
+            enum = {"STDERR", "EMERG", "ALERT", "CRIT", "ERR", "ERROR", "WARN", "NOTICE", "INFO",
+                    "DEBUG"},
+            title = "Minimum severity",
+            description = "Sends messages at this severity or higher.",
+            ["x-i18n"] = {
+                zh = {
+                    title = "最低日志级别",
+                    description = "发送此级别及更高级别的日志。",
+                },
+            },
+        },
+        timeout = {
+            type = "integer", minimum = 1, default = 3,
+            title = "Delivery timeout (seconds)",
+            ["x-i18n"] = {zh = {title = "投递超时（秒）"}},
+        },
+        keepalive = {
+            type = "integer", minimum = 1, default = 30,
+            title = "Connection keepalive (seconds)",
+            description = "Applies to TCP, SkyWalking, and ClickHouse delivery.",
+            ["x-i18n"] = {
+                zh = {
+                    title = "连接保活时长（秒）",
+                    description = "适用于 TCP、SkyWalking 和 ClickHouse 投递。",
+                },
+            },
+        },
+        batch_max_size = {
+            type = "integer", minimum = 0, default = 1000,
+            title = "Maximum batch size",
+            ["x-i18n"] = {zh = {title = "单批条目上限"}},
+        },
+        max_retry_count = {
+            type = "integer", minimum = 0, default = 0,
+            title = "Maximum retry count",
+            ["x-i18n"] = {zh = {title = "最大重试次数"}},
+        },
+        retry_delay = {
+            type = "integer", minimum = 0, default = 1,
+            title = "Retry delay (seconds)",
+            ["x-i18n"] = {zh = {title = "重试间隔（秒）"}},
+        },
+        buffer_duration = {
+            type = "integer", minimum = 1, default = 60,
+            title = "Buffer duration (seconds)",
+            ["x-i18n"] = {zh = {title = "缓冲时长（秒）"}},
+        },
+        inactive_timeout = {
+            type = "integer", minimum = 1, default = 3,
+            title = "Idle flush timeout (seconds)",
+            ["x-i18n"] = {zh = {title = "空闲发送超时（秒）"}},
+        },
     },
     oneOf = {
         {required = {"skywalking"}},

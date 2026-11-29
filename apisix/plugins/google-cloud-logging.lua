@@ -110,12 +110,12 @@ local schema = {
 local metadata_schema = {
     type = "object",
     properties = {
-        log_format_extra = {
-            type = "object"
-        },
-        log_format = {
-            type = "object"
-        },
+        log_format_extra = log_util.metadata_log_format_extra_schema(
+            " Additional fields are sent in jsonPayload.",
+            "追加字段写入 jsonPayload。"),
+        log_format = log_util.metadata_log_format_schema(
+            " Custom fields are sent in jsonPayload.",
+            "自定义字段写入 jsonPayload。"),
     },
 }
 

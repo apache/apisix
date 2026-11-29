@@ -68,7 +68,10 @@ local resources = {
     global_rules    = require("apisix.admin.global_rules"),
     stream_routes   = require("apisix.admin.stream_routes"),
     plugin_metadata = require("apisix.admin.plugin_metadata"),
+    plugin_docs     = require("apisix.admin.plugin_docs"),
     plugin_configs  = require("apisix.admin.plugin_config"),
+    plugin_registry = require("apisix.admin.plugin_registry"),
+    plugin_registry_groups = require("apisix.admin.plugin_registry_groups"),
     consumer_groups = require("apisix.admin.consumer_group"),
     secrets         = require("apisix.admin.secrets"),
     graphql_cost_decorations = require("apisix.admin.graphql_cost_decorations"),
@@ -230,7 +233,8 @@ local function run()
     end
 
     if req_body then
-        local data, err = core.json.decode(req_body)
+        local decode = resource.decode_body or core.json.decode
+        local data, err = decode(req_body)
         if err then
             core.log.error("invalid request body: ", req_body, " err: ", err)
             core.response.exit(400, {error_msg = "invalid request body: " .. err,

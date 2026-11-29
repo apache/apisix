@@ -18,20 +18,35 @@ local pcall   = pcall
 local require = require
 local core    = require("apisix.core")
 local resource = require("apisix.admin.resource")
-local plugin_encrypt_conf = require("apisix.plugin").encrypt_conf
+local plugin = require("apisix.plugin")
+local registry = require("apisix.plugin_registry")
+local schema_i18n = require("apisix.admin.plugin_schema_i18n")
 
 local injected_mark = "injected metadata_schema"
 
 
 local function validate_plugin(name)
-    local pkg_name = "apisix.plugins." .. name
-    local ok, plugin_object = pcall(require, pkg_name)
-    if ok then
-        return true, plugin_object
+    local loaded = plugin.get(name)
+    if loaded then
+        return true, loaded
     end
 
-    pkg_name = "apisix.stream.plugins." .. name
-    return pcall(require, pkg_name)
+    local files_enabled = registry.file_plugins_enabled()
+    if files_enabled then
+        local ok, plugin_object = pcall(require, "apisix.plugins." .. name)
+        if ok then
+            return true, plugin_object
+        end
+    end
+
+    loaded = plugin.get_stream(name)
+    if loaded then
+        return true, loaded
+    end
+    if files_enabled then
+        return pcall(require, "apisix.stream.plugins." .. name)
+    end
+    return false
 end
 
 
@@ -98,12 +113,12 @@ local function encrypt_conf(plugin_name, conf)
     -- check_schema, or a plugin that validates via core.schema.check would leak
     -- its metadata encrypt_fields in plaintext
     if schema['$comment'] ~= injected_mark then
-        plugin_encrypt_conf(plugin_name, conf, core.schema.TYPE_METADATA)
+        plugin.encrypt_conf(plugin_name, conf, core.schema.TYPE_METADATA)
     end
 end
 
 
-return resource.new({
+local _M = resource.new({
     name = "plugin_metadata",
     kind = "plugin_metadata",
     schema = core.schema.plugin_metadata,
@@ -111,3 +126,38 @@ return resource.new({
     encrypt_conf = encrypt_conf,
     unsupported_methods = {"post", "patch"}
 })
+
+local get_metadata = _M.get
+
+
+function _M:get(id, conf, sub_path, args)
+    local status, body = get_metadata(self, id, conf, sub_path)
+    if id and args and args.include_schema == "true" then
+        local loaded = plugin.get(id) or plugin.get_stream(id)
+        local schema = loaded and loaded.metadata_schema
+        if schema and schema['$comment'] == injected_mark then
+            schema = nil
+        end
+        if status == 200 and body.node then
+            if args.include_unconfigured == "true" then
+                body.node.metadata_schema = schema_i18n.localize(schema, args.schema_i18n)
+                body.node.configured = true
+            elseif loaded then
+                body.node.metadata_schema = schema_i18n.localize(loaded.metadata_schema,
+                                                                 args.schema_i18n)
+            end
+        elseif status == 404 and args.include_unconfigured == "true" then
+            return 200, {
+                value = {},
+                configured = false,
+                available = not not loaded,
+                metadata_schema = schema_i18n.localize(schema, args.schema_i18n),
+            }
+        end
+    end
+
+    return status, body
+end
+
+
+return _M

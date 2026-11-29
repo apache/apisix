@@ -16,6 +16,8 @@
 --
 local require   = require
 local core = require("apisix.core")
+local schema_i18n = require("apisix.admin.plugin_schema_i18n")
+local registry = require("apisix.admin.plugin_registry")
 local check_schema = require("apisix.plugin").check_schema
 local ipairs    = ipairs
 local table_sort = table.sort
@@ -26,6 +28,15 @@ local plugin_get_http = require("apisix.plugin").get
 local plugin_get_stream = require("apisix.plugin").get_stream
 local encrypt_conf = require("apisix.plugin").encrypt_conf
 local pairs = pairs
+local setmetatable = setmetatable
+local type = type
+
+-- HTTP dispatch hooks, including the conditional WebSocket and Lua response paths.
+local http_phases = {
+    "rewrite", "access", "before_proxy", "ws_handshake", "header_filter",
+    "body_filter", "delayed_body_filter", "lua_body_filter",
+    "ws_client_frame", "ws_upstream_frame", "ws_close", "log",
+}
 
 local _M = {}
 
@@ -65,11 +76,29 @@ function _M.get(name)
             scope = true,
         })
 
-        if arg["subsystem"] == "stream" then
-            return 200, stream_plugins
+        local plugins = subsystem == "stream" and stream_plugins or http_plugins
+        if arg.schema_i18n == "zh" then
+            for _, metadata in pairs(plugins) do
+                metadata.schema = schema_i18n.localize(metadata.schema, "zh")
+                metadata.consumer_schema = schema_i18n.localize(metadata.consumer_schema, "zh")
+                metadata.metadata_schema = schema_i18n.localize(metadata.metadata_schema, "zh")
+            end
         end
 
-        return 200, http_plugins
+        if subsystem == "http" and arg["include_phases"] == "true" then
+            for plugin_name, metadata in pairs(plugins) do
+                local plugin = plugin_get_http(plugin_name)
+                local phases = core.table.new(#http_phases, 0)
+                for _, phase in ipairs(http_phases) do
+                    if type(plugin[phase]) == "function" then
+                        table_insert(phases, phase)
+                    end
+                end
+                metadata.phases = setmetatable(phases, core.json.array_mt)
+            end
+        end
+
+        return 200, plugins
     end
 
     local plugin
@@ -95,7 +124,7 @@ function _M.get(name)
         return 400, {error_msg = "not found schema"}
     end
 
-    return 200, json_schema
+    return 200, schema_i18n.localize(json_schema, arg.schema_i18n)
 end
 
 
@@ -129,6 +158,8 @@ function _M.get_plugins_list(subsystem)
             end
         end
     end
+
+    registry.include_loaded_plugins(subsystem, priorities, success)
 
     local function cmp(x, y)
         return priorities[x] > priorities[y]

@@ -155,6 +155,9 @@
           },
           {
             "$ref": "#/components/parameters/PageSize"
+          },
+          {
+            "$ref": "#/components/parameters/ResourceListSort"
           }
         ],
         "responses": {
@@ -1073,6 +1076,9 @@
           },
           {
             "$ref": "#/components/parameters/PageSize"
+          },
+          {
+            "$ref": "#/components/parameters/ResourceListSort"
           }
         ],
         "responses": {
@@ -1833,6 +1839,9 @@
           },
           {
             "$ref": "#/components/parameters/PageSize"
+          },
+          {
+            "$ref": "#/components/parameters/ResourceListSort"
           }
         ],
         "responses": {
@@ -2171,6 +2180,9 @@
           },
           {
             "$ref": "#/components/parameters/PageSize"
+          },
+          {
+            "$ref": "#/components/parameters/ResourceListSort"
           }
         ],
         "responses": {
@@ -2994,6 +3006,9 @@
           },
           {
             "$ref": "#/components/parameters/PageSize"
+          },
+          {
+            "$ref": "#/components/parameters/ResourceListSort"
           }
         ],
         "responses": {
@@ -3490,6 +3505,9 @@
           },
           {
             "$ref": "#/components/parameters/PageSize"
+          },
+          {
+            "$ref": "#/components/parameters/ResourceListSort"
           }
         ],
         "responses": {
@@ -3979,6 +3997,9 @@
           },
           {
             "$ref": "#/components/parameters/PageSize"
+          },
+          {
+            "$ref": "#/components/parameters/ResourceListSort"
           }
         ],
         "responses": {
@@ -4481,6 +4502,9 @@
           },
           {
             "$ref": "#/components/parameters/PageSize"
+          },
+          {
+            "$ref": "#/components/parameters/ResourceListSort"
           }
         ],
         "responses": {
@@ -4974,6 +4998,9 @@
           },
           {
             "$ref": "#/components/parameters/PageSize"
+          },
+          {
+            "$ref": "#/components/parameters/ResourceListSort"
           }
         ],
         "responses": {
@@ -5545,6 +5572,9 @@
           },
           {
             "$ref": "#/components/parameters/PageSize"
+          },
+          {
+            "$ref": "#/components/parameters/ResourceListSort"
           }
         ],
         "responses": {
@@ -5788,6 +5818,9 @@
           },
           {
             "$ref": "#/components/parameters/PageSize"
+          },
+          {
+            "$ref": "#/components/parameters/ResourceListSort"
           }
         ],
         "responses": {
@@ -6111,6 +6144,9 @@
           },
           {
             "$ref": "#/components/parameters/PageSize"
+          },
+          {
+            "$ref": "#/components/parameters/ResourceListSort"
           }
         ],
         "responses": {
@@ -6590,6 +6626,9 @@
           },
           {
             "$ref": "#/components/parameters/PageSize"
+          },
+          {
+            "$ref": "#/components/parameters/ResourceListSort"
           }
         ],
         "responses": {
@@ -8313,6 +8352,9 @@
           },
           {
             "$ref": "#/components/parameters/PageSize"
+          },
+          {
+            "$ref": "#/components/parameters/ResourceListSort"
           }
         ],
         "responses": {
@@ -14373,6 +14415,46 @@
           "cert": {
             "$ref": "#/components/schemas/CertificateOrReference",
             "description": "Stored PEM certificate or APISIX secret/environment reference."
+          },
+          "validity_start": {
+            "description": "Unix timestamp in seconds when the first certificate in cert becomes valid. Omitted if unavailable.",
+            "type": "integer",
+            "format": "int64",
+            "readOnly": true
+          },
+          "validity_end": {
+            "description": "Unix timestamp in seconds when the first certificate in cert expires. Omitted if unavailable.",
+            "type": "integer",
+            "format": "int64",
+            "readOnly": true
+          },
+          "certs_validity": {
+            "description": "Validity periods in the same order as certs. A null entry indicates an unparseable certificate or reference.",
+            "type": "array",
+            "readOnly": true,
+            "items": {
+              "type": [
+                "object",
+                "null"
+              ],
+              "additionalProperties": false,
+              "required": [
+                "validity_start",
+                "validity_end"
+              ],
+              "properties": {
+                "validity_start": {
+                  "description": "Unix timestamp in seconds when the additional certificate becomes valid.",
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "validity_end": {
+                  "description": "Unix timestamp in seconds when the additional certificate expires.",
+                  "type": "integer",
+                  "format": "int64"
+                }
+              }
+            }
           },
           "client": {
             "required": [
@@ -20627,6 +20709,18 @@
         },
         "description": "Items per page, 10–500. Pagination is applied only when both page and page_size are numeric; otherwise the full filtered list is returned.",
         "example": 20
+      },
+      "ResourceListSort": {
+        "name": "sort",
+        "in": "query",
+        "required": false,
+        "schema": {
+          "type": "string",
+          "enum": [
+            "update_time_desc"
+          ]
+        },
+        "description": "Sort matching resources by most recent update before pagination. When update time is absent, use creation time. Break timestamp ties by the most recent etcd revision."
       },
       "IdInPath": {
         "name": "id",

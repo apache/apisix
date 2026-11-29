@@ -70,12 +70,12 @@ local schema = {
 local metadata_schema = {
     type = "object",
     properties = {
-        log_format_extra = {
-            type = "object"
-        },
-        log_format = {
-            type = "object"
-        },
+        log_format_extra = log_util.metadata_log_format_extra_schema(
+            " Instance global_tag values take precedence over fields with the same name.",
+            "重名时优先使用实例的 global_tag 值。"),
+        log_format = log_util.metadata_log_format_schema(
+            " Instance global_tag values take precedence over fields with the same name.",
+            "重名时优先使用实例的 global_tag 值。"),
     },
 }
 

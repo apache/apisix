@@ -43,9 +43,9 @@ local schema = batch_processor_manager:wrap_schema(schema)
 local metadata_schema = {
     type = "object",
     properties = {
-        log_format = {
-            type = "object"
-        }
+        log_format = log_util.metadata_log_format_schema(
+            " Stream syslog requires a custom format to send logs.",
+            "Stream syslog 需要自定义格式才能发送日志。"),
     },
 }
 

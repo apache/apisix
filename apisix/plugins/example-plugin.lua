@@ -33,9 +33,17 @@ local schema = {
 
 local metadata_schema = {
     type = "object",
+    description = "Example fields for validating plugin metadata.",
+    ["x-i18n"] = {zh = {description = "用于演示插件元数据校验的字段。"}},
     properties = {
-        ikey = {type = "number", minimum = 0},
-        skey = {type = "string"},
+        ikey = {
+            type = "number", minimum = 0,
+            title = "Sample number", ["x-i18n"] = {zh = {title = "示例数字"}},
+        },
+        skey = {
+            type = "string",
+            title = "Sample string", ["x-i18n"] = {zh = {title = "示例字符串"}},
+        },
     },
     required = {"ikey", "skey"},
 }

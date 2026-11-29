@@ -38,9 +38,36 @@ local schema = {
 
 local metadata_schema = {
     type = "object",
+    title = "Shared Casbin configuration",
+    description = "An instance uses its own model and policy when both are set. "
+                .. "It checks the file paths first, then inline text, then this shared pair.",
+    ["x-i18n"] = {zh = {
+        title = "共享 Casbin 配置",
+        description = "实例同时配置模型和策略时优先使用实例配置。"
+                   .. "查找顺序为文件路径、内联文本、此处的共享配置。",
+    }},
+    ["x-ui"] = {order = {"model", "policy"}},
     properties = {
-        model = {type = "string"},
-        policy = {type = "string"},
+        model = {
+            type = "string",
+            title = "Casbin model",
+            description = "Model configuration text that defines the authorization rules.",
+            ["x-i18n"] = {zh = {
+                title = "Casbin 模型",
+                description = "定义授权规则的模型配置文本。",
+            }},
+            ["x-ui"] = {widget = "textarea"},
+        },
+        policy = {
+            type = "string",
+            title = "Casbin policy",
+            description = "Policy text containing the permission and role assignments.",
+            ["x-i18n"] = {zh = {
+                title = "Casbin 策略",
+                description = "包含权限和角色分配的策略文本。",
+            }},
+            ["x-ui"] = {widget = "textarea"},
+        },
     },
     required = {"model", "policy"},
 }

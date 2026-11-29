@@ -213,6 +213,7 @@ Paging query is supported when getting the resource list, paging parameters incl
 | --------- | ------  | ----------- | ----------------------------- |
 | page      | 1       | [1, ...]    | Number of pages.              |
 | page_size |         | [10, 500]   | Number of resources per page. |
+| sort      |         | update_time_desc | Sort the matched resources by most recent update before pagination. |
 
 The example is as follows:
 
@@ -1369,6 +1370,12 @@ For notes on ID syntax please refer to: [ID Syntax](#quick-note-on-id-syntax)
 | PUT    | /apisix/admin/ssls/{id} | {...}        | Creates a resource with the specified id.           |
 | POST   | /apisix/admin/ssls      | {...}        | Creates a resource and assigns a random id.           |
 | DELETE | /apisix/admin/ssls/{id} | NULL         | Removes the resource with the specified id.     |
+
+### Certificate validity in GET responses
+
+The SSL list and detail responses include `validity_start` and `validity_end` in each resource's `value`. These are Unix timestamps in seconds, taken from the first certificate in the PEM stored in `cert`. The fields are omitted if the certificate cannot be parsed or is a Secret or environment variable reference.
+
+If `certs` is non-empty, `certs_validity` contains one entry per additional certificate in the same order. Each entry contains `validity_start` and `validity_end`, or is `null` if the certificate cannot be parsed or is a reference. These fields are computed when the resource is read.
 
 ### Request Body Parameters
 

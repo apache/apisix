@@ -83,29 +83,82 @@ end
 
 local metadata_schema = {
     type = "object",
+    title = "OpenTelemetry tracing settings",
+    description = "Configure trace IDs, resource attributes, the collector, and span batching.",
+    ["x-i18n"] = {zh = {
+        title = "OpenTelemetry 追踪设置",
+        description = "配置追踪 ID、资源属性、采集器和 Span 批处理。",
+    }},
+    ["x-ui"] = {order = {
+        "trace_id_source", "resource", "collector", "batch_span_processor", "set_ngx_var",
+    }},
     properties = {
         trace_id_source = {
             type = "string",
             enum = {"x-request-id", "random"},
-            description = "the source of trace id",
             default = "random",
+            title = "Trace ID source",
+            description = "For new traces, x-request-id uses the X-Request-Id header or, "
+                        .. "if absent, the NGINX request ID. The ID must have 32 hexadecimal "
+                        .. "digits and be nonzero. APISIX generates a random ID otherwise.",
+            ["x-i18n"] = {zh = {
+                title = "追踪 ID 来源",
+                description = "新建追踪时，x-request-id 优先使用 X-Request-Id，"
+                           .. "请求头缺失时使用 NGINX 请求 ID。"
+                           .. "ID 必须为 32 位十六进制数且非全零，"
+                           .. "否则 APISIX 生成随机 ID。",
+            }},
         },
         resource = {
             type = "object",
-            description = "additional resource",
+            title = "Resource attributes",
+            description = "Attributes describing the service that produced the traces.",
+            ["x-i18n"] = {zh = {
+                title = "资源属性",
+                description = "用于描述产生追踪数据的服务的属性。",
+            }},
             additionalProperties = {
                 oneOf = {{type = "boolean"}, {type = "number"}, {type = "string"}},
             },
         },
         collector = {
             type = "object",
-            description = "opentelemetry collector",
+            title = "Collector",
+            description = "Set where APISIX sends spans using OTLP over HTTP.",
+            ["x-i18n"] = {zh = {
+                title = "采集器",
+                description = "配置 Span 的 OTLP/HTTP 投递目标。",
+            }},
+            ["x-ui"] = {order = {"address", "request_timeout", "request_headers"}},
             properties = {
-                address = {type = "string", description = "host:port", default = "127.0.0.1:4318"},
-                request_timeout = {type = "integer", description = "second uint", default = 3},
+                address = {
+                    type = "string",
+                    default = "127.0.0.1:4318",
+                    title = "Collector address",
+                    description = "Collector host and port. The exporter appends /v1/traces.",
+                    ["x-i18n"] = {zh = {
+                        title = "采集器地址",
+                        description = "采集器主机和端口。导出器会附加 /v1/traces。",
+                    }},
+                },
+                request_timeout = {
+                    type = "integer",
+                    default = 3,
+                    title = "Export request timeout",
+                    description = "HTTP request timeout for the collector, in seconds.",
+                    ["x-i18n"] = {zh = {
+                        title = "导出请求超时",
+                        description = "采集器 HTTP 请求超时，单位为秒。",
+                    }},
+                },
                 request_headers = {
                     type = "object",
-                    description = "http headers",
+                    title = "Export request headers",
+                    description = "Additional HTTP headers sent with span export requests.",
+                    ["x-i18n"] = {zh = {
+                        title = "导出请求头",
+                        description = "导出 Span 时随请求发送的额外 HTTP 请求头。",
+                    }},
                     additionalProperties = {
                         oneOf = {{type = "boolean"}, {type = "number"}, {type = "string"}},
                    },
@@ -115,36 +168,76 @@ local metadata_schema = {
         },
         batch_span_processor = {
             type = "object",
-            description = "batch span processor",
+            title = "Span batching",
+            description = "Control how APISIX queues and exports spans in batches.",
+            ["x-i18n"] = {zh = {
+                title = "Span 批处理",
+                description = "控制 APISIX 如何将 Span 排队并分批导出。",
+            }},
+            ["x-ui"] = {order = {
+                "max_queue_size", "drop_on_queue_full", "max_export_batch_size",
+                "batch_timeout", "inactive_timeout",
+            }},
             properties = {
                 drop_on_queue_full = {
                     type = "boolean",
-                    description = "if true, drop span when queue is full,"
-                            .. " otherwise force process batches",
+                    title = "Drop spans when the queue is full",
+                    description = "When disabled, a full queue triggers batch processing.",
+                    ["x-i18n"] = {zh = {
+                        title = "队列满时丢弃 Span",
+                        description = "关闭时，队列满会触发批处理。",
+                    }},
                 },
                 max_queue_size = {
                     type = "integer",
-                    description = "maximum queue size to buffer spans for delayed processing",
+                    title = "Span queue limit",
+                    description = "Maximum number of spans buffered for batch processing.",
+                    ["x-i18n"] = {zh = {
+                        title = "Span 队列上限",
+                        description = "可缓冲等待批处理的 Span 数量上限。",
+                    }},
                 },
                 batch_timeout = {
                     type = "number",
-                    description = "maximum duration for constructing a batch",
+                    title = "Batch timeout",
+                    description = "Time threshold for flushing a partial batch, in seconds.",
+                    ["x-i18n"] = {zh = {
+                        title = "批次超时",
+                        description = "未满批次触发导出的等待阈值，单位为秒。",
+                    }},
                 },
                 inactive_timeout = {
                     type = "number",
-                    description = "maximum duration for processing batches",
+                    title = "Pending span check interval",
+                    description = "Interval between checks for pending spans, in seconds.",
+                    ["x-i18n"] = {zh = {
+                        title = "待处理 Span 检查间隔",
+                        description = "仍有 Span 待处理时的检查间隔，单位为秒。",
+                    }},
                 },
                 max_export_batch_size = {
                     type = "integer",
-                    description = "maximum number of spans to process in a single batch",
+                    title = "Spans per export batch",
+                    description = "Maximum number of spans processed in a single export batch.",
+                    ["x-i18n"] = {zh = {
+                        title = "每批导出的 Span 数上限",
+                        description = "单个导出批次处理的 Span 数量上限。",
+                    }},
                 }
             },
             default = {},
         },
         set_ngx_var = {
-          type = "boolean",
-          description = "set nginx variables",
-          default = false,
+            type = "boolean",
+            default = false,
+            title = "Set NGINX trace variables",
+            description = "Expose the trace ID, span ID, and traceparent as NGINX variables "
+                        .. "for use in features such as access logging.",
+            ["x-i18n"] = {zh = {
+                title = "设置 NGINX 追踪变量",
+                description = "将追踪 ID、Span ID 和 traceparent 提供为 NGINX 变量，"
+                           .. "供访问日志等功能使用。",
+            }},
         },
     },
 }

@@ -81,8 +81,23 @@ function _M.to_v3_list(body)
 end
 
 
-local function sort(l, r)
+local function sort_created(l, r)
     return l.createdIndex < r.createdIndex
+end
+
+
+local function sort_updated(l, r)
+    local left = l.value.update_time or l.value.create_time or 0
+    local right = r.value.update_time or r.value.create_time or 0
+    if left ~= right then
+        return left > right
+    end
+    local left_revision = l.modifiedIndex or 0
+    local right_revision = r.modifiedIndex or 0
+    if left_revision ~= right_revision then
+        return left_revision > right_revision
+    end
+    return l.key < r.key
 end
 
 
@@ -103,9 +118,9 @@ local function pagination(body, args)
     end
 
     local list = body.list
-
-    -- sort nodes by there createdIndex
-    table.sort(list, sort)
+    if args.sort ~= "update_time_desc" then
+        table.sort(list, sort_created)
+    end
 
     local to = args.page * args.page_size
     local from =  to - args.page_size + 1
@@ -234,6 +249,9 @@ function _M.filter(body, resource)
         -- calculate the total amount of filtered data
         processed_body.total = processed_body.list and #processed_body.list or 0
 
+        if args.sort == "update_time_desc" then
+            table.sort(processed_body.list, sort_updated)
+        end
         pagination(processed_body, args)
 
         -- remove the count field returned by etcd

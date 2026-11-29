@@ -51,30 +51,60 @@ local default_max_response_body_size_total = 10 * 1024 * 1024 -- 10MiB
 local response_body_chunk_size = 8192
 local metadata_schema = {
     type = "object",
+    title = "Batch request limits",
+    description = "These limits apply to every batch handled by this plugin.",
+    ["x-i18n"] = {zh = {
+        title = "批量请求限制",
+        description = "这些限制适用于插件处理的每一批请求。",
+    }},
+    ["x-ui"] = {order = {
+        "max_body_size", "max_pipeline_items", "max_response_body_size",
+        "max_response_body_size_total",
+    }},
     properties = {
         max_body_size = {
-            description = "max pipeline body size in bytes",
             type = "integer",
             exclusiveMinimum = 0,
             default = default_max_body_size,
+            title = "Batch request body limit",
+            description = "Maximum size of the batch request body, in bytes.",
+            ["x-i18n"] = {zh = {
+                title = "批量请求体大小上限",
+                description = "整个批量请求的请求体大小上限，单位为字节。",
+            }},
         },
         max_pipeline_items = {
-            description = "max number of requests allowed in the pipeline",
             type = "integer",
             exclusiveMinimum = 0,
             default = default_max_pipeline_items,
+            title = "Requests per batch",
+            description = "Maximum number of requests in a single batch.",
+            ["x-i18n"] = {zh = {
+                title = "每批请求数上限",
+                description = "单批允许的最大请求数量。",
+            }},
         },
         max_response_body_size = {
-            description = "max response body size in bytes for each pipeline request",
             type = "integer",
             exclusiveMinimum = 0,
             default = default_max_response_body_size,
+            title = "Individual response body limit",
+            description = "Maximum response body size for each request in the batch, in bytes.",
+            ["x-i18n"] = {zh = {
+                title = "单个响应体大小上限",
+                description = "批次内每个请求的响应体大小上限，单位为字节。",
+            }},
         },
         max_response_body_size_total = {
-            description = "max total response body size in bytes for a pipeline",
             type = "integer",
             exclusiveMinimum = 0,
             default = default_max_response_body_size_total,
+            title = "Total response body limit",
+            description = "Maximum combined size of all response bodies in the batch, in bytes.",
+            ["x-i18n"] = {zh = {
+                title = "响应体总大小上限",
+                description = "批次内所有响应体的合计大小上限，单位为字节。",
+            }},
         },
     },
 }

@@ -66,16 +66,21 @@ local schema = {
 
 local metadata_schema = {
     type = "object",
+    ["x-ui"] = {order = {"path", "log_format", "log_format_extra"}},
     properties = {
         path = {
-            type = "string"
+            type = "string",
+            title = "Log file path",
+            description = "Used when a plugin instance has no path of its own.",
+            ["x-i18n"] = {
+                zh = {
+                    title = "日志文件路径",
+                    description = "未单独设置路径的插件实例使用此路径。",
+                },
+            },
         },
-        log_format = {
-            type = "object"
-        },
-        log_format_extra = {
-            type = "object"
-        }
+        log_format = log_util.metadata_log_format_schema(),
+        log_format_extra = log_util.metadata_log_format_extra_schema(),
     }
 }
 

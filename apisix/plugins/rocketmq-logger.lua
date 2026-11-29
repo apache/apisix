@@ -78,12 +78,12 @@ local schema = {
 local metadata_schema = {
     type = "object",
     properties = {
-        log_format_extra = {
-            type = "object"
-        },
-        log_format = {
-            type = "object"
-        },
+        log_format_extra = log_util.metadata_log_format_extra_schema(
+            " With meta_format set to origin, the raw request is sent.",
+            "meta_format 设为 origin 时发送原始请求。"),
+        log_format = log_util.metadata_log_format_schema(
+            " Used for JSON output. With meta_format set to origin, the raw request is sent.",
+            "仅用于 JSON 输出。meta_format 设为 origin 时发送原始请求。"),
     },
 }
 

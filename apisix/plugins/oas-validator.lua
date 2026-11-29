@@ -111,12 +111,26 @@ local schema = {
 
 local metadata_schema = {
     type = "object",
+    title = "OpenAPI specification cache",
+    description = "Control how long each worker caches remote OpenAPI specifications.",
+    ["x-i18n"] = {zh = {
+        title = "OpenAPI 规范缓存",
+        description = "控制各 worker 缓存远程 OpenAPI 规范的时长。",
+    }},
+    ["x-ui"] = {order = {"spec_url_ttl"}},
     properties = {
         spec_url_ttl = {
-            description = "TTL in seconds for cached spec fetched from spec_url",
             type = "integer",
             minimum = 1,
             default = DEFAULT_SPEC_URL_TTL,
+            title = "Remote specification cache TTL",
+            description = "Cache lifetime in seconds for specifications fetched from spec_url. "
+                        .. "An expired copy may still be used during a background refresh.",
+            ["x-i18n"] = {zh = {
+                title = "远程规范缓存时长",
+                description = "从 spec_url 获取的规范的缓存时长，单位为秒。"
+                           .. "后台刷新期间可能继续使用已过期的副本。",
+            }},
         },
     },
 }

@@ -104,18 +104,45 @@ local metadata_defaults = {
 
 local metadata_schema = {
     type = "object",
+    title = "Rate limit response headers",
+    description = "Set the default header names for this plugin. "
+                .. "Each instance controls whether to send them via show_limit_quota_header.",
+    ["x-i18n"] = {zh = {
+        title = "限流响应头",
+        description = "设置当前插件的默认响应头名称。"
+                   .. "实例通过 show_limit_quota_header 控制是否发送。",
+    }},
+    ["x-ui"] = {order = {"limit_header", "remaining_header", "reset_header"}},
     properties = {
         limit_header = {
             type = "string",
             default = metadata_defaults.limit_header,
+            title = "Quota limit header",
+            description = "Name of the response header carrying the quota for the current window.",
+            ["x-i18n"] = {zh = {
+                title = "配额上限响应头",
+                description = "携带当前限流窗口配额上限的响应头名称。",
+            }},
         },
         remaining_header = {
             type = "string",
             default = metadata_defaults.remaining_header,
+            title = "Remaining quota header",
+            description = "Name of the response header carrying the remaining quota.",
+            ["x-i18n"] = {zh = {
+                title = "剩余配额响应头",
+                description = "携带剩余配额的响应头名称。",
+            }},
         },
         reset_header = {
             type = "string",
             default = metadata_defaults.reset_header,
+            title = "Quota reset header",
+            description = "Name of the response header with the seconds until the quota resets.",
+            ["x-i18n"] = {zh = {
+                title = "配额重置响应头",
+                description = "携带距离配额重置的剩余秒数的响应头名称。",
+            }},
         },
     },
 }

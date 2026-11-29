@@ -46,6 +46,48 @@ local lru_log_format = core.lrucache.new({
 local _M = {}
 
 
+local function metadata_log_map_schema(title, description, zh_title, zh_description)
+    return {
+        type = "object",
+        title = title,
+        description = description,
+        ["x-i18n"] = {
+            zh = {title = zh_title, description = zh_description},
+        },
+        ["x-ui"] = {
+            field_name = {
+                title = "Field name",
+                ["x-i18n"] = {zh = {title = "字段名"}},
+            },
+        },
+    }
+end
+
+
+function _M.metadata_log_format_schema(scope, zh_scope)
+    return metadata_log_map_schema(
+        "Custom log format",
+        "A nonempty map sets the shared format. An instance's custom format takes precedence."
+            .. " Values can be literals or variables such as $uri." .. (scope or ""),
+        "自定义日志格式",
+        "非空字段表用作共享格式。实例设置的格式优先。"
+            .. "字段值可填写字面量或变量，例如 $uri。" .. (zh_scope or ""))
+end
+
+
+function _M.metadata_log_format_extra_schema(scope, zh_scope)
+    local schema = metadata_log_map_schema(
+        "Additional log fields",
+        "Adds fields when the default log format is used. Existing fields keep their values. "
+            .. "An instance's additional fields take precedence." .. (scope or ""),
+        "追加日志字段",
+        "使用默认日志格式时追加字段。重名字段保留原值。"
+            .. "实例设置的追加字段优先。" .. (zh_scope or ""))
+    schema["x-ui"].inactiveWhen = {field = "log_format", minProperties = 1}
+    return schema
+end
+
+
 local function get_request_body(max_bytes)
     local req_body = req_get_body_data()
     if req_body then

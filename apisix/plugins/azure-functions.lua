@@ -27,9 +27,36 @@ local azure_authz_schema = {
 
 local metadata_schema = {
     type = "object",
+    title = "Azure Functions fallback credentials",
+    description = "APISIX uses these credentials when both Azure authentication headers "
+                .. "are absent and the plugin instance has no authorization object.",
+    ["x-i18n"] = {zh = {
+        title = "Azure Functions 备用凭证",
+        description = "两个 Azure 鉴权头均缺失，"
+                   .. "且实例未配置 authorization 时，APISIX 使用此处的凭证。",
+    }},
+    ["x-ui"] = {order = {"master_apikey", "master_clientid"}},
     properties = {
-        master_apikey = {type = "string", default = ""},
-        master_clientid = {type = "string", default = ""}
+        master_apikey = {
+            type = "string",
+            default = "",
+            title = "Master API key",
+            description = "Shared function key sent in the x-functions-key request header.",
+            ["x-i18n"] = {zh = {
+                title = "主 API 密钥",
+                description = "通过 x-functions-key 请求头发送的共享函数密钥。",
+            }},
+        },
+        master_clientid = {
+            type = "string",
+            default = "",
+            title = "Master client ID",
+            description = "Shared Azure client ID sent in the x-functions-clientid request header.",
+            ["x-i18n"] = {zh = {
+                title = "主客户端 ID",
+                description = "通过 x-functions-clientid 发送的共享 Azure 客户端 ID。",
+            }},
+        },
     },
     encrypt_fields = {"master_apikey"}
 }
