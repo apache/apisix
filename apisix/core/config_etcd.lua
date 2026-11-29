@@ -1231,7 +1231,7 @@ local function init_loaded_configuration(local_conf)
     end
 
     local registry_nodes
-    if table.try_read_attr(local_conf, "plugin_attr", "plugin_registry", "enabled") == true then
+    if not local_conf.apisix.enable_file_plugins then
         registry_nodes = {}
     end
     local res, err = readdir(etcd_cli, prefix, create_formatter(prefix, registry_nodes))

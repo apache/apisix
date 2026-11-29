@@ -504,6 +504,8 @@ components:
       $ref: ./components/parameters/Page.yaml
     PageSize:
       $ref: ./components/parameters/PageSize.yaml
+    ResourceListSort:
+      $ref: ./components/parameters/ResourceListSort.yaml
     IdInPath:
       $ref: ./components/parameters/IdInPath.yaml
     SecretType:

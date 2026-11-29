@@ -31,8 +31,8 @@ local function validate_plugin(name)
         return true, loaded
     end
 
-    local files_enabled = registry.ready() and registry.file_plugins_enabled()
-    if files_enabled and not registry.status("http~" .. name) then
+    local files_enabled = registry.file_plugins_enabled()
+    if files_enabled then
         local ok, plugin_object = pcall(require, "apisix.plugins." .. name)
         if ok then
             return true, plugin_object
@@ -43,7 +43,7 @@ local function validate_plugin(name)
     if loaded then
         return true, loaded
     end
-    if files_enabled and not registry.status("stream~" .. name) then
+    if files_enabled then
         return pcall(require, "apisix.stream.plugins." .. name)
     end
     return false

@@ -213,6 +213,7 @@ Paging query is supported when getting the resource list, paging parameters incl
 | --------- | ------  | ----------- | ----------------------------- |
 | page      | 1       | [1, ...]    | Number of pages.              |
 | page_size |         | [10, 500]   | Number of resources per page. |
+| sort      |         | update_time_desc | Sort the matched resources by most recent update before pagination. |
 
 The example is as follows:
 

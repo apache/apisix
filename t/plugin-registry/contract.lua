@@ -120,7 +120,6 @@ local admin_conf = {admin_key = {{key = 'test-admin-key', role = 'admin'}}}
 core.config = {local_conf = function()
     return {
         deployment = {config_provider = 'etcd', admin = admin_conf},
-        plugin_attr = {plugin_registry = {enabled = true}},
     }
 end}
 local now = 100
@@ -231,9 +230,30 @@ assert(page_code == 200 and page.total == 2 and #page.plugins == 0)
 assert(admin:get(nil, nil, nil, {page = '1.5'}) == 400)
 assert(admin:get(nil, nil, nil, {page_size = '501'}) == 400)
 assert(admin:get(nil, nil, nil, {group_id = 'logging', ungrouped = 'true'}) == 400)
+local get_etcd = core.etcd.get
+core.etcd.get = function(key, directory)
+    if directory and key == registry.active_path then
+        return {status = 200, body = {list = {
+            {key = key .. '/http~alpha-02', value = {update_time = 50}, modifiedIndex = 7},
+            {key = key .. '/http~alpha-21', value = {update_time = 50}, modifiedIndex = 8},
+        }}}
+    end
+    if directory and key == registry.draft_path then
+        return {status = 200, body = {list = {
+            {key = key .. '/http~alpha-20', value = {update_time = 60}, modifiedIndex = 9},
+        }}}
+    end
+    return get_etcd(key, directory)
+end
+page_code, page = admin:get(nil, nil, nil, {page = '1', page_size = '10',
+    subsystem = 'http', sort = 'update_time_desc'})
+assert(page_code == 200 and page.total == 22 and #page.plugins == 10)
+assert(page.plugins[1].id == 'http~alpha-20' and page.plugins[2].id == 'http~alpha-21'
+       and page.plugins[3].id == 'http~alpha-02')
+core.etcd.get = get_etcd
 print('plugin registry catalogue pagination and filtering passed')
 
--- Only execute configured file entrypoints after the active registry is known.
+-- Each worker uses exactly one Lua plugin source for its lifetime.
 local function check_loading(enable_files, releases, delayed)
     package.loaded['apisix.plugin'] = nil
     package.loaded['apisix.plugin_registry'] = nil
@@ -241,8 +261,7 @@ local function check_loading(enable_files, releases, delayed)
     local conf = {
         apisix = {enable_file_plugins = enable_files, enable_admin = true},
         deployment = {config_provider = 'etcd'},
-        plugin_attr = {plugin_registry = {enabled = true}},
-        plugins = {'published', 'broken', 'local-only'},
+        plugins = {'published', 'broken', 'local-only', 'bundled-marker'},
         stream_plugins = {'published', 'local-only'},
         wasm = {plugins = {{name = 'wasm-only'}}},
     }
@@ -271,7 +290,7 @@ local function check_loading(enable_files, releases, delayed)
 
     local file_loads = 0
     for _, prefix in ipairs({'apisix.plugins.', 'apisix.stream.plugins.'}) do
-        for _, name in ipairs({'published', 'broken', 'local-only'}) do
+        for _, name in ipairs({'published', 'broken', 'local-only', 'bundled-marker'}) do
             local entry = prefix .. name
             package.loaded[entry] = nil
             package.preload[entry] = function()
@@ -307,28 +326,37 @@ local function check_loading(enable_files, releases, delayed)
 
     local plugin = require('apisix.plugin')
     plugin.init_worker()
-    if delayed then
+    local file_mode = enable_files == true
+    if file_mode then
+        assert(not finish_snapshot, 'file mode must not watch etcd plugin releases')
+        assert(not require('apisix.plugin_registry').enabled(), 'file mode disables the registry')
+    elseif delayed then
         plugin.load()
-        assert(file_loads == 0, 'wait for the registry snapshot before any file fallback')
+        assert(file_loads == 0, 'a pending etcd snapshot must not load files')
         finish_snapshot()
     end
-    if #releases > 0 then
+    if file_mode then
+        assert(plugin.get('published').source == 'file')
+        assert(plugin.get_stream('published').source == 'file')
+        assert(plugin.get('broken').source == 'file')
+        assert(file_loads == 6)
+    elseif #releases > 0 then
         local published = plugin.get('published')
         assert(published and published.source == 'etcd')
         assert(plugin.get_stream('published').source == 'etcd')
         assert(not plugin.get('broken'), 'failed etcd activation must not load the same file')
-        assert(file_loads == (enable_files and 2 or 0), 'skip published Lua entrypoints')
+        assert(not plugin.get('bundled-marker'), 'a legacy bundled record must not load a file')
         plugin.load()
         assert(plugin.get('published') == published, 'reload must keep the active registry module')
-    elseif enable_files then
-        assert(file_loads == 5, 'an empty registry permits configured file loading')
     end
 
-    assert((plugin.get('local-only') ~= nil) == (enable_files == true))
-    assert((plugin.get_stream('local-only') ~= nil) == (enable_files == true))
+    conf.apisix.enable_file_plugins = not file_mode
+    plugin.load()
+    assert((plugin.get('local-only') ~= nil) == file_mode, 'a reload must keep the worker source')
+    assert((plugin.get_stream('local-only') ~= nil) == file_mode)
     assert(plugin.get('wasm-only'), 'Wasm loading is independent of the Lua file switch')
-    if not enable_files then
-        assert(file_loads == 0, 'Lua files are disabled by default')
+    if not file_mode then
+        assert(file_loads == 0, 'etcd mode must never execute a Lua file entrypoint')
     end
 end
 
@@ -337,10 +365,10 @@ local releases = {
     {id = 'http~published', version = 'v1', source = published_source},
     {id = 'stream~published', version = 'v1', source = published_source},
     {id = 'http~broken', version = 'v1', source = 'return {}'},
+    {id = 'http~bundled-marker', version = 'bundled'},
 }
 check_loading(nil, {}, false)
 check_loading(false, releases, false)
+check_loading(false, releases, true)
 check_loading(true, releases, false)
-check_loading(true, releases, true)
-check_loading(true, {}, true)
-print('plugin registry startup precedence passed')
+print('exclusive Lua plugin sources passed')

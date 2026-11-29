@@ -125,6 +125,7 @@ get:
     - $ref: ../components/parameters/LabelFilter.yaml
     - $ref: ../components/parameters/Page.yaml
     - $ref: ../components/parameters/PageSize.yaml
+    - $ref: ../components/parameters/ResourceListSort.yaml
   responses:
     "200":
       description: Successful response.

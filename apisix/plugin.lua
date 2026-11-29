@@ -297,9 +297,7 @@ end
 local function load(plugin_names, wasm_plugin_names)
     local processed = {}
     for _, name in ipairs(plugin_names) do
-        if not registry.status("http~" .. name) then
-            processed[name] = true
-        end
+        processed[name] = true
     end
     for _, attrs in ipairs(wasm_plugin_names) do
         local status = registry.status("http~" .. attrs.name)
@@ -354,9 +352,7 @@ end
 local function load_stream(plugin_names)
     local processed = {}
     for _, name in ipairs(plugin_names) do
-        if not registry.status("stream~" .. name) then
-            processed[name] = true
-        end
+        processed[name] = true
     end
 
     core.log.warn("new plugins: ", core.json.delay_encode(processed))
@@ -441,12 +437,13 @@ function _M.load(config)
         return local_plugins
     end
 
-    local ignored, http_plugin_names, stream_plugin_names = get_plugin_names(config)
+    local file_mode = registry.file_plugins_enabled()
+    local ignored, http_plugin_names, stream_plugin_names = get_plugin_names(file_mode and config)
     if ignored then
         return local_plugins
     end
 
-    if not registry.file_plugins_enabled() then
+    if not file_mode then
         http_plugin_names = {}
         stream_plugin_names = {}
     end
@@ -955,7 +952,7 @@ function _M.init_worker()
     -- see https://github.com/apache/apisix/issues/3286
     registry.init_worker(activate_registry_plugin, function()
         _M.load()
-        if not local_conf.apisix.enable_admin then
+        if registry.file_plugins_enabled() and not local_conf.apisix.enable_admin then
             init_plugins_syncer()
         end
     end)

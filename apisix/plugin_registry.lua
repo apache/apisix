@@ -20,6 +20,7 @@ local lfs = require("lfs")
 local source_dir = debug.getinfo(1, "S").source:match("^@(.*)/plugin_registry.lua$")
 local statuses = {}
 local awaiting_snapshot = false
+local plugin_source
 
 local _M = {
     active_path = constants.PLUGIN_REGISTRY_ACTIVE_PATH,
@@ -30,17 +31,26 @@ local _M = {
 }
 
 
+local function source()
+    if not plugin_source then
+        local conf = core.config.local_conf()
+        if conf then
+            -- A worker's registry watcher cannot change on a plugin reload.
+            plugin_source = conf.apisix and conf.apisix.enable_file_plugins == true and "file"
+                or conf.deployment.config_provider
+        end
+    end
+    return plugin_source
+end
+
+
 function _M.enabled()
-    local conf = core.config.local_conf()
-    local opts = conf and conf.plugin_attr and conf.plugin_attr.plugin_registry
-    return type(opts) == "table" and opts.enabled == true
-        and conf.deployment.config_provider == "etcd"
+    return source() == "etcd"
 end
 
 
 function _M.file_plugins_enabled()
-    local conf = core.config.local_conf()
-    return conf and conf.apisix and conf.apisix.enable_file_plugins == true
+    return source() == "file"
 end
 
 
@@ -311,14 +321,10 @@ function _M.activate(release, name, plugins, hash, kind, load, order, plugin_mod
         return nil, "plugin name is already in use by a Wasm plugin"
     end
 
-    local source = release.source
     if release.version == _M.bundled then
-        if not _M.file_plugins_enabled() then
-            return nil, "file-based Lua plugin loading is disabled"
-        end
-        source = _M.builtin_source(release.id)
+        return nil, "a published etcd plugin version is required"
     end
-    local candidate, err = _M.compile(release.id, source)
+    local candidate, err = _M.compile(release.id, release.source)
     if not candidate then
         return nil, err
     end

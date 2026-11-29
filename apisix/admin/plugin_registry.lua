@@ -158,38 +158,41 @@ function _M.include_loaded_plugins(subsystem, priorities, names)
 end
 
 
+local function latest_update_time(active, draft)
+    local active_time = active and (active.update_time or active.create_time)
+    local draft_time = draft and (draft.update_time or draft.create_time)
+    if active_time and draft_time then
+        return math.max(active_time, draft_time)
+    end
+    return active_time or draft_time
+end
+
+
 local function describe(id, builtin, active, draft)
     active = active or {}
     draft = draft or {}
     local subsystem, name = registry.split(id)
     local status = registry.status(id) or {}
-    local effective = status.effective
-    if not effective and builtin then
-        if loaded_plugin(subsystem, name) then
-            effective = registry.bundled
-        end
-    end
     return {
         id = id,
         name = name,
         subsystem = subsystem,
         builtin = builtin == true,
         desired = active.version,
-        effective = effective,
+        effective = status.effective,
         error = status.error,
         create_time = active.create_time and draft.create_time
                       and math.min(active.create_time, draft.create_time)
                       or active.create_time or draft.create_time,
-        update_time = active.update_time and draft.update_time
-                      and math.max(active.update_time, draft.update_time)
-                      or active.update_time or draft.update_time,
+        update_time = latest_update_time(active, draft),
     }
 end
 
 
 local function list_options(args)
     if not args or (args.page == nil and args.page_size == nil and args.name == nil
-        and args.subsystem == nil and args.group_id == nil and args.ungrouped == nil)
+        and args.subsystem == nil and args.group_id == nil and args.ungrouped == nil
+        and args.sort == nil)
     then
         return nil
     end
@@ -217,6 +220,7 @@ local function list_options(args)
     return {
         page = page, page_size = page_size, name = args.name and args.name:lower(),
         subsystem = args.subsystem, group_id = args.group_id, ungrouped = args.ungrouped,
+        latest_first = args.sort == "update_time_desc",
     }
 end
 
@@ -231,6 +235,7 @@ local function catalogue(options)
     local releases = {}
     local saved_drafts = {}
     local ids = {}
+    local revisions = {}
     for id in pairs(builtins) do
         ids[id] = true
     end
@@ -239,6 +244,7 @@ local function catalogue(options)
         if registry.split(id) then
             ids[id] = true
             releases[id] = node.value
+            revisions[id] = tonumber(node.modifiedIndex) or 0
         end
     end
     for _, node in ipairs(drafts.nodes or {}) do
@@ -246,6 +252,7 @@ local function catalogue(options)
         if registry.split(id) then
             ids[id] = true
             saved_drafts[id] = node.value
+            revisions[id] = math.max(revisions[id] or 0, tonumber(node.modifiedIndex) or 0)
         end
     end
     local memberships, counts
@@ -285,7 +292,24 @@ local function catalogue(options)
             end
         end
     end
-    table.sort(matching)
+    if options and options.latest_first then
+        local updated = {}
+        for _, id in ipairs(matching) do
+            updated[id] = latest_update_time(releases[id], saved_drafts[id]) or 0
+        end
+        table.sort(matching, function(left, right)
+            if updated[left] ~= updated[right] then
+                return updated[left] > updated[right]
+            end
+            local left_revision, right_revision = revisions[left] or 0, revisions[right] or 0
+            if left_revision ~= right_revision then
+                return left_revision > right_revision
+            end
+            return left < right
+        end)
+    else
+        table.sort(matching)
+    end
     local total = #matching
     local first, last = 1, total
     if options then
@@ -417,9 +441,6 @@ local function validate(id, candidate_source, active)
         return failure(409, "plugin name is already in use by a Wasm plugin")
     end
     local previous = active and active.source
-    if not previous and not loaded and registry.ready() and registry.file_plugins_enabled() then
-        previous = registry.builtin_source(id)
-    end
     local baseline = loaded
     if previous then
         local err
@@ -448,9 +469,13 @@ function _M:post(id, body, sub_path)
         or (body.action ~= "publish" and body.action ~= "activate") then
         return failure(400, "expected a valid action and active revision")
     end
-    if body.action == "activate" and body.version ~= registry.bundled
-        and not registry.valid_version(body.version) then
-        return failure(400, "expected a valid plugin version")
+    if body.action == "activate" then
+        if body.version == registry.bundled then
+            return failure(409, "a published etcd plugin version is required")
+        end
+        if not registry.valid_version(body.version) then
+            return failure(400, "expected a valid plugin version")
+        end
     end
     if body.action == "publish" and body.version ~= nil then
         return failure(400, "plugin versions are assigned automatically on publish")
@@ -479,11 +504,6 @@ function _M:post(id, body, sub_path)
             return failure(400, "version note exceeds 1024 bytes")
         end
         source = draft.value.source
-    elseif body.version == registry.bundled then
-        if not registry.file_plugins_enabled() then
-            return failure(409, "file-based Lua plugin loading is disabled")
-        end
-        source = registry.builtin_source(id)
     else
         local previous, previous_err = read(history .. "/" .. body.version)
         if not previous then
@@ -508,11 +528,7 @@ function _M:post(id, body, sub_path)
         return publish_version(draft_key, draft, history .. "/" .. number, body.note, active_key,
                                current, version)
     end
-    local version = {version = body.version}
-    if body.version ~= registry.bundled then
-        version.source = source
-    end
-    return write(active_key, version, current)
+    return write(active_key, {version = body.version, source = source}, current)
 end
 
 
