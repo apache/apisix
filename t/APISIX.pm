@@ -970,6 +970,15 @@ _EOC_
             set \$llm_content_risk_level         '';
             set \$request_type               'traditional_http';
 
+            set \$coraza_waf_status         '';
+            set \$coraza_waf_rule_ids       '';
+            set \$coraza_waf_anomaly_score  '';
+            set \$coraza_waf_matches        '';
+            set \$coraza_waf_body           '';
+            set \$coraza_waf_limits         '';
+            set \$coraza_waf_error          '';
+            set \$coraza_waf_tx_id          '';
+
             set \$llm_time_to_first_token        '0';
             set \$request_llm_model              '';
             set \$llm_model                      '';

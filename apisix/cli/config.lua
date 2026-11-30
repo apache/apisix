@@ -208,6 +208,7 @@ local _M = {
     "proxy-control",
     "request-id",
     "zipkin",
+    "coraza-waf",
     "ext-plugin-pre-req",
     "fault-injection",
     "mocking",
