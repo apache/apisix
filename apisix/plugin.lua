@@ -1363,7 +1363,12 @@ check_plugin_metadata = function(item)
         if local_plugins_hash[item.id] then
             decrypt_conf(item.id, item, core.schema.TYPE_METADATA)
         end
-        decrypt_marked_conf(item.id, item)
+
+        local p = local_plugins_hash[item.id] or stream_local_plugins_hash[item.id]
+        -- a plugin that validates what it decrypts keeps the marked values
+        if not (p and p.keep_marked_metadata) then
+            decrypt_marked_conf(item.id, item)
+        end
     end
 
     return ok, err
