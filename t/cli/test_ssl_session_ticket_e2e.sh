@@ -39,6 +39,8 @@ fi
 admin_key=edd1c9f034335f136f87ad84b625c8f1
 record_key=/apisix/plugin_metadata/ssl-session-ticket
 work=$(mktemp -d)
+# the workers of a node run as nobody when its master runs as root
+chmod 755 "$work"
 mkdir -p "$work/sess"
 
 node_dir() {
