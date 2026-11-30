@@ -2436,65 +2436,7 @@ waited for the inherited build: 200 detected 10821 nil
 
 
 
-=== TEST 82: a plugin reload from the unversioned state layout drops it and keeps the library
---- extra_init_by_lua
-    local coraza = require("resty.coraza")
-    local load = coraza.load
-    coraza.loads = 0
-    coraza.load = function(...)
-        coraza.loads = coraza.loads + 1
-        return load(...)
-    end
---- config
-    location /t {
-        content_by_lua_block {
-            local waf = require("lib.coraza_waf")
-            local t = require("lib.test_admin").test
-            local code, body = waf.route(1, {custom_rules = {waf.rule(10831)}})
-            assert(code < 300, body)
-            ngx.sleep(0.5)
-            waf.show("before", waf.hit("/hello"))
-            local loads = require("resty.coraza").loads
-
-            -- the state an earlier version of the module left in its layout,
-            -- holding a rule set, while this version's state is not there yet
-            local old = setmetatable({}, {__mode = "v"})
-            local function seed()
-                local directives = require("apisix.plugins.coraza-waf.directives")
-                local d = directives.build({custom_rules = {waf.rule(10832)}})
-                local rs = assert(require("resty.coraza").new(d))
-                package.loaded["apisix.plugins.coraza-waf.state"] = {
-                    prepared = setmetatable({}, {__mode = "k"}),
-                    rule_sets = {[d] = rs},
-                    serving = {},
-                }
-                old.rule_set = rs
-            end
-            seed()
-            package.loaded["apisix.plugins.coraza-waf.state.2"] = nil
-
-            code, body = t("/apisix/admin/plugins/reload", ngx.HTTP_PUT)
-            assert(code < 300, body)
-            ngx.sleep(1)
-            waf.show("after the reload", waf.hit("/hello"))
-            ngx.say("library loads: ", require("resty.coraza").loads - loads)
-            ngx.say("old state dropped: ", package.loaded["apisix.plugins.coraza-waf.state"] == nil)
-            waf.full_gc()
-            ngx.say("old rule set freed: ", old.rule_set == nil)
-        }
-    }
---- response_body
-before: 200 detected 10831 nil
-after the reload: 200 detected 10831 nil
-library loads: 0
-old state dropped: true
-old rule set freed: true
---- no_error_log
-[error]
-
-
-
-=== TEST 83: after a reload from async to sync, an update does not take a build in flight for valid rules
+=== TEST 82: after a reload from async to sync, an update does not take a build in flight for valid rules
 --- extra_yaml_config
 plugin_attr:
   coraza-waf:
@@ -2553,7 +2495,7 @@ failed to build the rule set
 
 
 
-=== TEST 84: after a reload from async to sync, an update with the same valid rules shares the build in flight
+=== TEST 83: after a reload from async to sync, an update with the same valid rules shares the build in flight
 --- extra_yaml_config
 plugin_attr:
   coraza-waf:
@@ -2607,3 +2549,96 @@ route 2: 200 detected 10842 nil
 rule sets: 1
 --- no_error_log
 [error]
+
+
+
+=== TEST 84: coraza-waf on a consumer is rejected
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+            local code, body = t('/apisix/admin/consumers', ngx.HTTP_PUT,
+                [[{"username":"jack","plugins":{"key-auth":{"key":"auth-one"},"coraza-waf":{}}}]])
+            ngx.status = code
+            ngx.print(body)
+        }
+    }
+--- error_code: 400
+--- response_body
+{"error_msg":"invalid plugins configuration: failed to check the configuration of plugin coraza-waf err: coraza-waf is not supported on consumers"}
+
+
+
+=== TEST 85: coraza-waf on a consumer group, the route has key-auth only
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+            local json = require("toolkit.json")
+            local waf = require("lib.coraza_waf")
+            local code, body = t('/apisix/admin/consumer_groups/waf', ngx.HTTP_PUT, json.encode({
+                plugins = {
+                    ["coraza-waf"] = {
+                        custom_rules = {waf.rule(10861)},
+                        on_inspection_error = "reject",
+                    },
+                },
+            }))
+            assert(code < 300, body)
+            code, body = t('/apisix/admin/consumers', ngx.HTTP_PUT,
+                [[{"username":"jack","group_id":"waf","plugins":{"key-auth":{"key":"auth-one"}}}]])
+            assert(code < 300, body)
+            local route = {
+                uri = "/hello",
+                plugins = waf.plugins(nil, {key_auth = true}),
+                upstream = {type = "roundrobin", nodes = {["127.0.0.1:1980"] = 1}},
+            }
+            code, body = t('/apisix/admin/routes/1', ngx.HTTP_PUT, json.encode(route))
+            if code >= 300 then
+                ngx.status = code
+            end
+            ngx.say(body)
+        }
+    }
+--- response_body
+passed
+
+
+
+=== TEST 86: a request of the group gets consumer_scope and on_inspection_error
+--- request
+GET /hello
+--- more_headers
+apikey: auth-one
+X-Test: v1
+--- error_code: 503
+--- response_headers
+X-WAF-status: error
+X-WAF-error: consumer_scope
+X-WAF-rule_ids:
+--- error_log
+coraza-waf: consumer_scope: coraza-waf is not supported on consumer groups
+
+
+
+=== TEST 87: with coraza-waf on the route as well, the route's configuration inspects the request
+--- config
+    location /t {
+        content_by_lua_block {
+            local waf = require("lib.coraza_waf")
+            local code, body = waf.route(1, {custom_rules = {waf.rule(10881)}},
+                                         {key_auth = true})
+            assert(code < 300, body)
+            ngx.sleep(0.5)
+            local res = waf.hit("/hello", {headers = {apikey = "auth-one", ["X-Test"] = "v1"}})
+            waf.show("route and group", res)
+            local t = require("lib.test_admin").test
+            t("/apisix/admin/routes/1", ngx.HTTP_DELETE)
+            t("/apisix/admin/consumers/jack", ngx.HTTP_DELETE)
+            t("/apisix/admin/consumer_groups/waf", ngx.HTTP_DELETE)
+        }
+    }
+--- response_body
+route and group: 200 detected 10881 nil
+--- no_error_log
+consumer_scope

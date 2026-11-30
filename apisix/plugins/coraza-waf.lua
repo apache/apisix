@@ -71,9 +71,7 @@ local REASONS = {
 --                     so configurations with the same directives (merged
 --                     copies of a service or plugin_config included) share
 --                     one here
--- The key carries the version of this layout: a reload into code with
--- another layout starts from empty caches, the library stays loaded.
-local STATE_KEY = "apisix.plugins.coraza-waf.state.2"
+local STATE_KEY = "apisix.plugins.coraza-waf.state"
 local state = package.loaded[STATE_KEY]
 if not state then
     state = {
@@ -83,8 +81,6 @@ if not state then
     package.loaded[STATE_KEY] = state
 end
 local prepared, rule_sets = state.prepared, state.rule_sets
--- the state of the unversioned layout, which would keep its rule sets alive
-package.loaded["apisix.plugins.coraza-waf.state"] = nil
 -- a reload retries a library that failed to load: a failed require leaves
 -- a sentinel in package.loaded, which would fail every later require
 state.load_err = nil
@@ -268,12 +264,8 @@ end
 -- processes. resty.coraza is required here, so that the plugin and its
 -- schema do not need it. A load error is kept and not retried.
 local function load()
-    -- a library loaded before a reload into another state layout stays
-    -- loaded
-    local coraza = state.coraza or package.loaded["resty.coraza"]
-    if type(coraza) == "table" and coraza.loaded() then
-        state.coraza = coraza
-        return coraza
+    if state.coraza then
+        return state.coraza
     end
     if state.load_err then
         return nil, state.load_err
@@ -283,6 +275,7 @@ local function load()
     end
 
     local ok, err = pcall(require, "resty.coraza")
+    local coraza
     if ok then
         coraza = err
         ok, err = coraza.load()
@@ -414,6 +407,10 @@ end
 
 
 function _M.check_schema(conf, schema_type)
+    if schema_type == core.schema.TYPE_CONSUMER then
+        return false, "coraza-waf is not supported on consumers"
+    end
+
     -- the validator fills nested defaults only into objects that exist
     if conf.crs == nil then
         conf.crs = {}
@@ -459,8 +456,7 @@ function _M.check_schema(conf, schema_type)
     -- build, and the requests get configure_failed. A missing library or a
     -- build that does not start does not fail the check either: the requests
     -- get the inspection error.
-    if schema_type ~= core.schema.TYPE_CONSUMER and not conf._from_consumer
-       and BUILD_PHASES[get_phase()] and process.type() == "worker" then
+    if BUILD_PHASES[get_phase()] and process.type() == "worker" then
         local f = prepare(conf).failure
         if f then
             if f.reason == "configure_failed" and not async then
@@ -575,9 +571,10 @@ end
 
 
 function _M.rewrite(conf, ctx)
-    if conf._from_consumer then
+    -- set while the plugins a consumer group adds run, after authentication
+    if ctx.plugins_before_consumer_merge then
         return inspection_error(conf, ctx, "consumer_scope",
-                                "coraza-waf is not supported on consumers")
+                                "coraza-waf is not supported on consumer groups")
     end
 
     local p = prepare(conf)

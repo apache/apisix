@@ -143,7 +143,7 @@ end
 -- pattern and to its rule set, from the state of the plugin.
 function _M.prepared(pattern)
     local refs = setmetatable({}, { __mode = "v" })
-    for conf, p in pairs(package.loaded["apisix.plugins.coraza-waf.state.2"].prepared) do
+    for conf, p in pairs(package.loaded["apisix.plugins.coraza-waf.state"].prepared) do
         if p.directives:find(pattern, 1, true) then
             refs.conf, refs.rule_set = conf, p.rule_set
         end

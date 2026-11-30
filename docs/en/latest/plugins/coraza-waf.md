@@ -71,7 +71,7 @@ The Plugin needs the `lua-resty-coraza-waf` rock, a dependency of APISIX on Linu
 | build_wait_timeout | number | False | 5 | (0, 600] | With `on_build_pending` `wait`: how long a request waits for the rule set, in seconds. |
 | on_inspection_error | string | False | `pass` | `pass`, `reject` | What a request does when it cannot be inspected completely. `pass` lets it through. `reject` responds with `503`. |
 
-On a Consumer, the Plugin does not inspect requests: they get `$coraza_waf_error` set to `consumer_scope`.
+The Plugin is not supported on Consumers or Consumer Groups, whose Plugins run after authentication, so requests that fail authentication would not be inspected. The Admin API rejects it on a Consumer. On a Consumer Group, it does not inspect requests: they get `$coraza_waf_error` set to `consumer_scope` and follow `on_inspection_error`. When the Route or Service has the Plugin as well, its configuration inspects the request before authentication.
 
 ## Plugin attributes
 
@@ -112,7 +112,7 @@ The Plugin sets the following variables for each request it inspects. They are d
 | `coraza_waf_matches` | The matched rules as a JSON array, with the ID, severity, message, tags and version of each rule, and the matched data when `log_matched_data` is true. |
 | `coraza_waf_body` | What happened to the request body: `none` (no body, or `request_body.inspect` is false), `inspected`, `truncated` (the first `max_size` bytes were inspected), `skipped_type` (the media type is not in `content_types`), `skipped_encoding` (the body is compressed), `skipped_oversize` (the body is larger than `max_size` and its media type cannot be cut, such as JSON, XML or multipart), or `error`. |
 | `coraza_waf_limits` | The inputs that were inspected only in part, comma separated: `headers` (more than `max_request_headers_readable`), `args` (more than `max_args`), `budget` (`inspection_budget_ms` ran out). |
-| `coraza_waf_error` | Why the request was not inspected completely: `module_unavailable`, `configure_failed`, `not_ready`, `runtime_error`, `budget_exhausted` or `consumer_scope`. `interruption_suppressed` when a rule would have blocked the request, such as the CRS anomaly score reaching the threshold or a `deny` in `custom_rules`, which detection-only mode does not do. |
+| `coraza_waf_error` | Why the request was not inspected completely: `module_unavailable`, `configure_failed`, `not_ready`, `runtime_error`, `budget_exhausted` or `consumer_scope` (configured on a Consumer Group). `interruption_suppressed` when a rule would have blocked the request, such as the CRS anomaly score reaching the threshold or a `deny` in `custom_rules`, which detection-only mode does not do. |
 | `coraza_waf_tx_id` | The Coraza transaction ID: `$apisix_request_id` when the `request-id` Plugin sets it, otherwise `$request_id`. |
 
 A malformed or repeated `Content-Type` header is not trusted to skip the body: such a body is inspected whatever `content_types` says.

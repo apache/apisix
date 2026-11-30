@@ -71,7 +71,7 @@ description: coraza-waf 插件在 APISIX 内用 Coraza WAF 引擎和 OWASP Core 
 | build_wait_timeout | number | 否 | 5 | (0, 600] | `on_build_pending` 为 `wait` 时，请求等待规则集的时间，单位为秒。 |
 | on_inspection_error | string | 否 | `pass` | `pass`、`reject` | 请求无法完整检测时的处理方式。`pass` 放行；`reject` 返回 `503`。 |
 
-在消费者上配置时，插件不检测请求，`$coraza_waf_error` 为 `consumer_scope`。
+插件不支持配置在消费者或消费者组上：它们的插件在认证之后才执行，未通过认证的请求不会被检测。Admin API 拒绝消费者上的配置。配置在消费者组上时，插件不检测请求，`$coraza_waf_error` 为 `consumer_scope`，并按 `on_inspection_error` 处理。如果路由或服务上也配置了该插件，则由它们的配置在认证之前检测请求。
 
 ## 插件属性
 
@@ -112,7 +112,7 @@ Admin API 会检查 schema 和 `custom_rules`，但不会编译规则。存在�
 | `coraza_waf_matches` | 命中的规则，格式为 JSON 数组，包含每条规则的 ID、严重级别、消息、标签和版本；`log_matched_data` 为 true 时还包含匹配到的数据。 |
 | `coraza_waf_body` | 请求体的处理结果：`none`（没有请求体，或 `request_body.inspect` 为 false）、`inspected`、`truncated`（检测了前 `max_size` 字节）、`skipped_type`（媒体类型不在 `content_types` 中）、`skipped_encoding`（请求体经过压缩）、`skipped_oversize`（请求体超过 `max_size`，且其媒体类型不能截断，例如 JSON、XML 或 multipart），或 `error`。 |
 | `coraza_waf_limits` | 只检测了一部分的输入，以逗号分隔：`headers`（超过 `max_request_headers_readable`）、`args`（超过 `max_args`）、`budget`（`inspection_budget_ms` 用完）。 |
-| `coraza_waf_error` | 请求没有被完整检测的原因：`module_unavailable`、`configure_failed`、`not_ready`、`runtime_error`、`budget_exhausted` 或 `consumer_scope`。当规则本应拦截请求时为 `interruption_suppressed`，例如 CRS 异常分数达到阈值，或 `custom_rules` 中的 `deny`，只检测模式不会执行拦截。 |
+| `coraza_waf_error` | 请求没有被完整检测的原因：`module_unavailable`、`configure_failed`、`not_ready`、`runtime_error`、`budget_exhausted` 或 `consumer_scope`（配置在消费者组上）。当规则本应拦截请求时为 `interruption_suppressed`，例如 CRS 异常分数达到阈值，或 `custom_rules` 中的 `deny`，只检测模式不会执行拦截。 |
 | `coraza_waf_tx_id` | Coraza 事务 ID：`request-id` 插件设置了 `$apisix_request_id` 时使用它，否则使用 `$request_id`。 |
 
 格式错误或重复的 `Content-Type` 请求头不能用来跳过请求体：这样的请求体无论 `content_types` 如何配置都会被检测。
