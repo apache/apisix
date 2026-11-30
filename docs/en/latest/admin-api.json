@@ -9970,7 +9970,27 @@
         "x-source": "apisix/schema_def.lua"
       },
       "UpstreamRead": {
-        "additionalProperties": false,
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/UpstreamReadCommon"
+          }
+        ],
+        "properties": {
+          "http_version": {
+            "$ref": "#/components/schemas/UpstreamHTTPVersion"
+          }
+        },
+        "dependentSchemas": {
+          "http_version": {
+            "$ref": "#/components/schemas/UpstreamHTTPVersionScheme"
+          }
+        },
+        "unevaluatedProperties": false,
+        "type": "object",
+        "x-source": "apisix/schema_def.lua",
+        "description": "Stored upstream configuration returned by the Admin API."
+      },
+      "UpstreamReadCommon": {
         "properties": {
           "tls": {
             "$ref": "#/components/schemas/UpstreamTLSRead"
@@ -10350,9 +10370,6 @@
               "wss": "Frame-aware WebSocket proxying over TLS; uses the shared CA trust store, not `tls.ca_certs`."
             }
           },
-          "http_version": {
-            "$ref": "#/components/schemas/UpstreamHTTPVersion"
-          },
           "upstream_host": {
             "pattern": "^\\*$|^\\*?[0-9a-zA-Z-._\\[\\]:]+$",
             "type": "string"
@@ -10526,11 +10543,6 @@
             "readOnly": true
           }
         },
-        "dependentSchemas": {
-          "http_version": {
-            "$ref": "#/components/schemas/UpstreamHTTPVersionScheme"
-          }
-        },
         "oneOf": [
           {
             "required": [
@@ -10545,8 +10557,7 @@
           }
         ],
         "type": "object",
-        "x-source": "apisix/schema_def.lua",
-        "description": "Stored upstream configuration returned by the Admin API."
+        "x-source": "apisix/schema_def.lua"
       },
       "Plugins": {
         "type": "object",
@@ -13491,9 +13502,6 @@
           "upstream": {
             "additionalProperties": false,
             "properties": {
-              "http_version": {
-                "$ref": "#/components/schemas/UpstreamHTTPVersion"
-              },
               "tls": {
                 "properties": {
                   "ca_certs": {
@@ -14072,11 +14080,6 @@
                 "type": "integer"
               }
             },
-            "dependentSchemas": {
-              "http_version": {
-                "$ref": "#/components/schemas/UpstreamHTTPVersionScheme"
-              }
-            },
             "oneOf": [
               {
                 "required": [
@@ -14313,7 +14316,12 @@
             "description": "forward the TLS stream to the upstream untouched instead of terminating it here; only consulted on a mixed listen, one with both tls and tls_passthrough set"
           },
           "upstream": {
-            "$ref": "#/components/schemas/UpstreamRead"
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/UpstreamReadCommon"
+              }
+            ],
+            "unevaluatedProperties": false
           },
           "update_time": {
             "type": "integer",
