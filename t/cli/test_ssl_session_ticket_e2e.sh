@@ -241,6 +241,7 @@ sys.exit(0 if ok else 1)' "$status" "$want" "$rev" "$old" 2> /dev/null
     done
     set -x
     echo "failed: node $i is not $want: $status"
+    tail -n 50 "$(node_dir "$i")/logs/error.log" 2> /dev/null || true
     exit 1
 }
 
