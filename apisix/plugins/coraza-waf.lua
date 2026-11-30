@@ -26,6 +26,7 @@
 -- built follow on_build_pending.
 local core = require("apisix.core")
 local plugin = require("apisix.plugin")
+local consumer_group = require("apisix.consumer_group")
 local process = require("ngx.process")
 local directives = require("apisix.plugins.coraza-waf.directives")
 local request = require("apisix.plugins.coraza-waf.request")
@@ -570,9 +571,21 @@ local function unready(conf, ctx, p)
 end
 
 
+-- The plugins of a consumer group run after authentication, with the
+-- configuration table of the group.
+local function from_consumer_group(conf, ctx)
+    local group_id = ctx.consumer and ctx.consumer.group_id
+    if not group_id then
+        return false
+    end
+    local group = consumer_group.get(group_id)
+    local plugins = group and group.value.plugins
+    return plugins ~= nil and plugins[plugin_name] == conf
+end
+
+
 function _M.rewrite(conf, ctx)
-    -- set while the plugins a consumer group adds run, after authentication
-    if ctx.plugins_before_consumer_merge then
+    if from_consumer_group(conf, ctx) then
         return inspection_error(conf, ctx, "consumer_scope",
                                 "coraza-waf is not supported on consumer groups")
     end
