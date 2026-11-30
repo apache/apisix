@@ -139,12 +139,18 @@ make run
 wait_for_tcp 127.0.0.1 9090
 wait_for_tcp 127.0.0.1 9091
 
-if ! wait_for_status '"warnings":\["encryption_disabled"\]'; then
+if ! wait_for_status '"warnings":\["default_keyring"\]'; then
     echo "failed: no status next to the prometheus exporter"
     exit 1
 fi
 
-code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:9091/apisix/prometheus/metrics)
+# the exporter serves the metrics once the privileged agent cached them
+deadline=$(( $(date +%s) + 10 ))
+while [ "$(date +%s)" -lt "$deadline" ]; do
+    code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:9091/apisix/prometheus/metrics)
+    [ "$code" = "200" ] && break
+    sleep 1
+done
 if [ "$code" != "200" ]; then
     echo "failed: unexpected status $code of the prometheus exporter"
     exit 1
