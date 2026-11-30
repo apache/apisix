@@ -54,8 +54,12 @@ apisix:
     - "127.0.0.1"
   data_encryption:
     enable_encrypt_fields: true
+    # a private key encrypts the session ticket keys, the default ones still
+    # decrypt the SSL objects of the previous tests
     keyring:
       - kL6oUAWX1wOJ4QTKiSaEkoHnCs7gb3xR
+      - qeddd145sfvddff3
+      - edd1c9f0985e76a2
 plugin_attr:
   ssl-session-ticket:
     enabled: true

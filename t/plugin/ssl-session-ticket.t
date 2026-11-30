@@ -616,7 +616,7 @@ deployment:
                     end
                     return s.state == "empty"
                 end)
-                ngx.say(step, ": ", snap.state, " ", n and snap.keys[1] == h.key(n) or "")
+                ngx.say(step, ": ", snap.state, n and " " .. tostring(snap.keys[1] == h.key(n)) or "")
             end
 
             local function put(n)
@@ -655,10 +655,10 @@ deployment:
 loaded: ready true
 HTTP only: ready true
 Stream only: ready true
-none after Stream only: empty 
+none after Stream only: empty
 both: ready true
-none: empty 
-still none: empty 
+none: empty
+still none: empty
 loaded again: ready true
 --- error_log
 the ssl-session-ticket plugin is unloaded, the TLS session ticket keys are revoked
@@ -802,7 +802,7 @@ deployment:
                     end
                     return s.state == "empty"
                 end)
-                ngx.say(step, ": ", snap.state, " ", n and snap.keys[1] == h.key(n) or "")
+                ngx.say(step, ": ", snap.state, n and " " .. tostring(snap.keys[1] == h.key(n)) or "")
             end
 
             local function put(n)
@@ -823,7 +823,7 @@ deployment:
     }
 --- response_body
 loaded: ready true
-Stream only: empty 
+Stream only: empty
 HTTP only: ready true
 --- error_log
 the ssl-session-ticket plugin is unloaded, the TLS session ticket keys are revoked
