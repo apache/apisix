@@ -390,7 +390,7 @@ Each worker caches up to 1024 lookups and 1024 store errors. To change that, def
 #### Logout behavior and limitations
 
 - **Logout revokes every cookie of the same login.** Each save of the session, such as a token renewal or rolling refresh, gives it a new session ID; logout revokes them all, including cookies refreshed before or after the logout. A new login is not affected.
-- **Cookies issued before lineage IDs existed are revoked one by one.** A cookie saved by a `lua-resty-session` version without lineage IDs, and still valid after an upgrade, is revoked by its own session ID only; its older copies expire at their timeout.
+- **Enabling revocation ends the existing sessions.** A cookie saved while revocation was disabled cannot be revoked, so it is rejected and the user logs in again.
 - **In `open` mode (the default), a logout can succeed without revoking anything.** If Redis is unavailable during logout, the cookie is cleared but no marker is written, so a copied cookie stays valid until it times out. Use `closed` if you rely on revocation: the failed write is reported and the session is kept.
 - **Revocation markers live only in Redis.** If Redis loses its data, revoked cookies are accepted again until they expire. Use persistence if logouts must survive a restart.
 - In `closed` mode, requests with a cookie session get `503` while Redis is unavailable.

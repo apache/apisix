@@ -330,8 +330,6 @@ done
     location /t {
         content_by_lua_block {
             local http = require("resty.http")
-            local redis = require("resty.redis")
-            local base64 = require("ngx.base64")
             local keycloak = require("lib.keycloak")
             local test_admin = require("lib.test_admin").test
 
@@ -454,23 +452,11 @@ done
 
             local refreshed = res.status
 
-            -- with lineage revocation both cookies are rejected either way, so check
-            -- that logout marked the presented session id (the 32 bytes after the
-            -- type and flags of the header): after a refresh it would be the new one
-            local value = ("; " .. cookie):match(";%s*session=([^;]+)")
-            local sid = base64.decode_base64url(value:sub(1, 48)):sub(4, 35)
-            local red = redis:new()
-            red:set_timeout(1000)
-            assert(red:connect("127.0.0.1", 6379))
-            local marked = assert(red:exists("oidc:revocation:rolling::session:"
-                                             .. base64.encode_base64url(sid)))
-
-            ngx.say("replayed=", replayed, " refreshed=", refreshed,
-                    " presented_marked=", tostring(marked == 1))
+            ngx.say("replayed=", replayed, " refreshed=", refreshed)
         }
     }
 --- response_body
-replayed=302 refreshed=302 presented_marked=true
+replayed=302 refreshed=302
 
 
 
@@ -747,7 +733,7 @@ OIDC session revocation store unavailable
             ngx.say("first=", first_status, " cleared=", tostring(cookie_cleared),
                     " marks_after_failure=", marks_after_failure,
                     " retry=", retry_status,
-                    " marks_after_retry_ok=", tostring(marks() >= 2),
+                    " marks_after_retry_ok=", tostring(marks() >= 1),
                     " cookie=", statuses[1], " refreshed=", statuses[2])
         }
     }
@@ -758,52 +744,17 @@ failed to destroy session
 
 
 
-=== TEST 7: a logout that wrote the lineage mark but not the session id mark can be retried
---- timeout: 60
+=== TEST 7: a cookie saved before revocation was enabled is rejected once it is
+--- timeout: 30
 --- config
     location /t {
         content_by_lua_block {
             local http = require("resty.http")
-            local redis = require("resty.redis")
-            local base64 = require("ngx.base64")
             local keycloak = require("lib.keycloak")
             local test_admin = require("lib.test_admin").test
 
-            -- resty.redis does not know the ACL commands, add them
-            redis.add_commands("acl")
-            local red = redis:new()
-            red:set_timeout(1000)
-            assert(red:connect("127.0.0.1", 6379))
-            local function acl(...)
-                return assert(red:acl(...))
-            end
-
-            -- keys are "<prefix>:<cookie name>:<base64url of the mark key>"; lineage
-            -- keys start with "bGluZWFnZT" ("lineage:"), then "o" or "p" depending
-            -- on the first character of the lineage ID
-            local prefix = "oidc:revocation:partial:"
-            local lineage_keys = prefix .. ":session:bGluZWFnZT[op]*"
-            acl("DELUSER", "partial")
-            -- run the scenario in a function, so the user is deleted even when an
-            -- assertion fails
-            local ok, err = pcall(function()
-                -- this user reads everything but may only write lineage marks
-                assert(acl("SETUSER", "partial", "on", ">partialpw", "+@all", "%R~*",
-                           "%W~" .. lineage_keys) == "OK")
-
-                -- the pattern allows lineage marks whatever the first character of
-                -- the ID, and still denies session id marks
-                local function mark_key(id)
-                    return prefix .. ":session:" .. base64.encode_base64url("lineage:" .. id)
-                end
-                for _, id in ipairs({ "Abc", "zbc", "0bc", "9bc", "-bc", "_bc" }) do
-                    assert(acl("DRYRUN", "partial", "SET", mark_key(id), "1") == "OK",
-                           "lineage mark of an ID starting with " .. id:sub(1, 1) .. " is denied")
-                end
-                assert(acl("DRYRUN", "partial", "SET", prefix .. ":session:c2lkLW1hcms", "1")
-                           ~= "OK", "session id marks must be denied")
-
-                local code, body = test_admin("/apisix/admin/routes/1",
+            local function put_route(revocation)
+                return test_admin("/apisix/admin/routes/1",
                     ngx.HTTP_PUT,
                     [[{
                         "plugins": {
@@ -817,19 +768,7 @@ failed to destroy session
                                 "ssl_verify": false,
                                 "session": {
                                     "secret": "jwcE5v3pM9VhqLxmxFOH9uZaLo8u7KQK",
-                                    "storage": "cookie",
-                                    "rolling_timeout": 20,
-                                    "revocation": "redis",
-                                    "revocation_fail_mode": "closed",
-                                    "revocation_cache_ttl": 0,
-                                    "revocation_error_cache_ttl": 0,
-                                    "redis": {
-                                        "host": "127.0.0.1",
-                                        "port": 6379,
-                                        "username": "partial",
-                                        "password": "partialpw",
-                                        "prefix": "]] .. prefix .. [["
-                                    }
+                                    "storage": "cookie"]] .. revocation .. [[
                                 }
                             }
                         },
@@ -842,107 +781,56 @@ failed to destroy session
                         "uri": "/*"
                     }]]
                 )
-                if code >= 300 then
-                    ngx.status = code
-                    ngx.say(body)
-                    return
-                end
+            end
 
-                ngx.sleep(0.1)
+            local code, body = put_route("")
+            if code >= 300 then
+                ngx.status = code
+                ngx.say(body)
+                return
+            end
+            ngx.sleep(0.1)
 
-                local function marks(pattern)
-                    return #assert(red:keys(pattern))
-                end
-
-                local function fail(...)
-                    ngx.status = 500
-                    ngx.say(...)
-                end
-
-                local uri = "http://127.0.0.1:" .. ngx.var.server_port .. "/uri"
-                local res, err = keycloak.login_keycloak(
-                    uri, "teacher@gmail.com", "123456")
-                if err then
-                    return fail(err)
-                end
-
-                local cookie = keycloak.concatenate_cookies(res.headers["Set-Cookie"])
-                local httpc = http.new()
-
-                -- past 75% of rolling_timeout, where a request refreshes the
-                -- session and hands out a cookie with a new session id
-                ngx.sleep(16)
-                res, err = httpc:request_uri(uri, {
-                    method = "GET",
-                    headers = { Cookie = cookie },
-                })
-                if not res or res.status ~= 200 then
-                    return fail("refreshing request failed: ", res and res.status or err)
-                end
-                local refreshed_cookie = keycloak.concatenate_cookies(res.headers["Set-Cookie"])
-                assert(cookie ~= refreshed_cookie)
-
-                for _, login_cookie in ipairs({ cookie, refreshed_cookie }) do
-                    res, err = httpc:request_uri(uri, {
-                        method = "GET",
-                        headers = { Cookie = login_cookie },
-                    })
-                    if not res or res.status ~= 200 then
-                        return fail("cookie rejected before logout: ", res and res.status or err)
-                    end
-                end
-
-                -- the first logout writes the lineage mark and is refused the other one
-                local logout_uri = "http://127.0.0.1:" .. ngx.var.server_port .. "/logout"
-                res, err = httpc:request_uri(logout_uri, {
-                    method = "GET",
-                    headers = { Cookie = cookie },
-                })
-                if not res then
-                    return fail(err)
-                end
-                local first_status = res.status
-                local cookie_cleared = res.headers["Set-Cookie"] ~= nil
-                local lineage_marks = marks(lineage_keys)
-                local sid_marks = marks(prefix .. "*") - lineage_marks
-
-                -- writes are allowed again; the browser sends the logout once more
-                assert(acl("SETUSER", "partial", "%W~*") == "OK")
-                res, err = httpc:request_uri(logout_uri, {
-                    method = "GET",
-                    headers = { Cookie = cookie },
-                })
-                if not res then
-                    return fail(err)
-                end
-                local retry_status = res.status
-
-                -- both cookies would still be valid if the retry had not revoked them
-                local statuses = {}
-                for _, login_cookie in ipairs({ cookie, refreshed_cookie }) do
-                    res, err = httpc:request_uri(uri, {
-                        method = "GET",
-                        headers = { Cookie = login_cookie },
-                    })
-                    if not res then
-                        return fail(err)
-                    end
-                    statuses[#statuses + 1] = res.status
-                end
-
-                ngx.say("first=", first_status, " cleared=", tostring(cookie_cleared),
-                        " lineage_marks=", lineage_marks, " sid_marks=", sid_marks,
-                        " retry=", retry_status,
-                        " cookie=", statuses[1], " refreshed=", statuses[2])
-            end)
-            acl("DELUSER", "partial")
-            if not ok then
+            local uri = "http://127.0.0.1:" .. ngx.var.server_port .. "/uri"
+            local res, err = keycloak.login_keycloak(
+                uri, "teacher@gmail.com", "123456")
+            if err then
                 ngx.status = 500
                 ngx.say(err)
+                return
             end
+
+            local cookie = keycloak.concatenate_cookies(res.headers["Set-Cookie"])
+            local httpc = http.new()
+
+            local function status()
+                local resp, request_err = httpc:request_uri(uri, {
+                    method = "GET",
+                    headers = { Cookie = cookie },
+                })
+                return resp and resp.status or request_err
+            end
+
+            local before = status()
+
+            -- the cookie has no lineage ID, so it cannot be revoked
+            code, body = put_route([[,
+                                    "revocation": "redis",
+                                    "revocation_fail_mode": "closed",
+                                    "redis": {
+                                        "host": "127.0.0.1",
+                                        "port": 6379,
+                                        "prefix": "oidc:revocation:enabled-later:"
+                                    }]])
+            if code >= 300 then
+                ngx.status = code
+                ngx.say(body)
+                return
+            end
+            ngx.sleep(0.1)
+
+            ngx.say("before=", before, " after=", status())
         }
     }
 --- response_body
-first=503 cleared=false lineage_marks=1 sid_marks=0 retry=302 cookie=302 refreshed=302
---- error_log
-failed to destroy session
+before=200 after=302
