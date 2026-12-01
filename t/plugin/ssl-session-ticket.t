@@ -417,7 +417,7 @@ plugin_attr:
             ngx.say("leak: ", h.leaks(body, 8))
             local _, after = h.record()
             ngx.say("record unchanged: ", before == after)
-            local _, status = h.req("/v1/tls_session_ticket", ngx.HTTP_GET)
+            local _, status = h.req("/v1/ssl_session_ticket", ngx.HTTP_GET)
             ngx.say(json.encode(json.decode(status).warnings))
         }
     }
@@ -456,7 +456,7 @@ plugin_attr:
             ngx.say(code, " ", json.decode(body).error_msg)
             local _, after = h.record()
             ngx.say("record unchanged: ", before == after)
-            local _, status = h.req("/v1/tls_session_ticket", ngx.HTTP_GET)
+            local _, status = h.req("/v1/ssl_session_ticket", ngx.HTTP_GET)
             ngx.say(json.encode(json.decode(status).warnings))
         }
     }
@@ -494,7 +494,7 @@ plugin_attr:
             ngx.say("stored in clear: ", h.leaks(value, 8, 9))
             local snap = h.wait_state(function(s) return s.state == "ready" end)
             ngx.say(snap.state, " ", #snap.keys)
-            local _, body = h.req("/v1/tls_session_ticket", ngx.HTTP_GET)
+            local _, body = h.req("/v1/ssl_session_ticket", ngx.HTTP_GET)
             ngx.say(json.encode(json.decode(body).warnings))
             -- leave a clean state for the next tests
             ngx.say((h.req(h.uri, ngx.HTTP_DELETE)))

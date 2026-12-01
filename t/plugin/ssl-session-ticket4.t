@@ -384,7 +384,7 @@ plugin_attr:
             ngx.say(code, " ", body)
 
             gen.run(ngx.time())
-            local _, status = h.req("/v1/tls_session_ticket", ngx.HTTP_GET)
+            local _, status = h.req("/v1/ssl_session_ticket", ngx.HTTP_GET)
             local g = json.decode(status).generator
             ngx.say(g.executes, " ", g.state, " ", g.error)
             ngx.say(select(2, h.record()))
@@ -396,7 +396,7 @@ plugin_attr:
             ngx.say(code)
 
             gen.run(ngx.time())
-            _, status = h.req("/v1/tls_session_ticket", ngx.HTTP_GET)
+            _, status = h.req("/v1/ssl_session_ticket", ngx.HTTP_GET)
             g = json.decode(status).generator
             ngx.say(g.executes, " ", g.state, " ", g.error)
             core.etcd.delete("/ssl_session_ticket/policy/other-node")
@@ -432,7 +432,7 @@ plugin_attr:
             end, 15)
             ngx.say(snap.state, " ", #snap.keys, " ", snap.origin.source)
             local st = h.wait_generator(function(s) return s.state == "ok" end)
-            local _, body = h.req("/v1/tls_session_ticket", ngx.HTTP_GET)
+            local _, body = h.req("/v1/ssl_session_ticket", ngx.HTTP_GET)
             local g = json.decode(body).generator
             ngx.say(g.executes, " ", g.state, " ",
                     g.last_generated_at:match("^%d+%-%d+%-%d+T%d+:%d+:%d+Z$") ~= nil, " ",

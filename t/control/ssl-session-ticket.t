@@ -89,7 +89,7 @@ __DATA__
             local json = require("toolkit.json")
             h.wait_state(function(s) return s.state ~= "pending" end)
             h.wait_status()
-            local code, body = h.req("/v1/tls_session_ticket", ngx.HTTP_GET)
+            local code, body = h.req("/v1/ssl_session_ticket", ngx.HTTP_GET)
             body = json.decode(body)
             ngx.say(code, " ", body.status, " ", body.reason, " ", body.key_count, " ",
                     body.fully_applied, " ", body.source, " ", body.source_version)
@@ -131,7 +131,7 @@ plugin_attr:
             h.wait_state(function(s) return s.origin and s.origin.revision == rev end)
             h.wait_status()
 
-            local code, body = h.req("/v1/tls_session_ticket", ngx.HTTP_GET)
+            local code, body = h.req("/v1/ssl_session_ticket", ngx.HTTP_GET)
             ngx.say("leak: ", h.leaks(body, 1, 2, 3))
             body = json.decode(body)
             ngx.say(code, " ", body.status, " ", body.reason, " ", body.enabled)
@@ -201,7 +201,7 @@ deployment:
             local _, rev = h.record()
             h.wait_state(function(s) return s.origin and s.origin.revision == rev end)
             h.wait_status()
-            local _, body = h.req("/v1/tls_session_ticket", ngx.HTTP_GET)
+            local _, body = h.req("/v1/ssl_session_ticket", ngx.HTTP_GET)
             body = json.decode(body)
             ngx.say(body.enabled, " ", body.key_count, " ", body.status, " ", body.reason, " ",
                     body.effective_key_count)
@@ -225,10 +225,10 @@ false 0 off local_switch_off 0
             local before = h.wait_state(function(s)
                 return s.origin and s.origin.revision == rev
             end)
-            local dict = ngx.shared["tls-session-ticket"]
+            local dict = ngx.shared["ssl-session-ticket"]
             local ctl = dict:get("ctl")
             for _ = 1, 20 do
-                h.req("/v1/tls_session_ticket", ngx.HTTP_GET)
+                h.req("/v1/ssl_session_ticket", ngx.HTTP_GET)
             end
             local after = state.read()
             ngx.say(dict:get("ctl") == ctl, " ", after.version == before.version,
@@ -247,7 +247,7 @@ true true true
         content_by_lua_block {
             local h = require("lib.ssl_session_ticket")
             for _, method in ipairs({ngx.HTTP_POST, ngx.HTTP_PUT, ngx.HTTP_DELETE}) do
-                ngx.say((h.req("/v1/tls_session_ticket", method)))
+                ngx.say((h.req("/v1/ssl_session_ticket", method)))
             end
         }
     }
@@ -271,7 +271,7 @@ stream_plugins:
             local json = require("toolkit.json")
             ngx.sleep(1.5)
             h.wait_status()
-            local code, body = h.req("/v1/tls_session_ticket", ngx.HTTP_GET)
+            local code, body = h.req("/v1/ssl_session_ticket", ngx.HTTP_GET)
             body = json.decode(body)
             ngx.say(code, " ", body.status, " ", body.reason, " ", body.key_count, " ",
                     body.source)

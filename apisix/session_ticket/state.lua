@@ -19,7 +19,7 @@
 --
 -- Source adapters (today the `ssl-session-ticket` plugin) publish complete
 -- snapshots here; the SSL layer and the Control API only read them. The state
--- lives in the `tls-session-ticket` dictionary of the main-level `lua {}`
+-- lives in the `ssl-session-ticket` dictionary of the main-level `lua {}`
 -- block, which apisix-nginx-module injects into both the HTTP and the Stream
 -- subsystems, so all the Lua VMs of a node share it. Without that block the
 -- dictionary is missing and the feature is unavailable: there is no fallback
@@ -67,7 +67,7 @@ local decode_base64 = ngx.decode_base64
 
 
 local _M = {
-    DICT_NAME = "tls-session-ticket",
+    DICT_NAME = "ssl-session-ticket",
     -- size of one key: name(16) | HMAC-SHA256(32) | AES-256-CBC(32)
     KEY_SIZE = 80,
     KEY_NAME_SIZE = 16,

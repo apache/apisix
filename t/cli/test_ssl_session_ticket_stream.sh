@@ -34,7 +34,7 @@ wait_for_status() {
     local deadline=$(( $(date +%s) + 20 ))
     { set +x; } 2>/dev/null
     while [ "$(date +%s)" -lt "$deadline" ]; do
-        status="$(curl -s --max-time 2 http://127.0.0.1:9090/v1/tls_session_ticket || true)"
+        status="$(curl -s --max-time 2 http://127.0.0.1:9090/v1/ssl_session_ticket || true)"
         if echo "$status" | grep -qE "$pattern"; then
             set -x
             return 0
@@ -61,17 +61,17 @@ apisix:
 nginx_config:
     meta:
         lua_shared_dict:
-            tls-session-ticket: 2m
+            ssl-session-ticket: 2m
 ' > conf/config.yaml
 
 make init
 
-if ! grep -E 'lua_shared_dict tls-session-ticket 2m;' conf/nginx.conf > /dev/null; then
-    echo "failed: the tls-session-ticket dict is not in the main-level lua block"
+if ! grep -E 'lua_shared_dict ssl-session-ticket 2m;' conf/nginx.conf > /dev/null; then
+    echo "failed: the ssl-session-ticket dict is not in the main-level lua block"
     exit 1
 fi
 
-if ! grep -E 'location = /v1/tls_session_ticket' conf/nginx.conf > /dev/null; then
+if ! grep -E 'location = /v1/ssl_session_ticket' conf/nginx.conf > /dev/null; then
     echo "failed: no control server in a stream-only deployment"
     exit 1
 fi
@@ -105,9 +105,9 @@ if [ "$code" != "404" ]; then
     exit 1
 fi
 
-code=$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:9090/v1/tls_session_ticket)
+code=$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:9090/v1/ssl_session_ticket)
 if [ "$code" != "404" ]; then
-    echo "failed: unexpected status $code of POST /v1/tls_session_ticket"
+    echo "failed: unexpected status $code of POST /v1/ssl_session_ticket"
     exit 1
 fi
 

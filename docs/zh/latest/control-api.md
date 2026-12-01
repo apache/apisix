@@ -295,12 +295,12 @@ APISIX 中一些插件添加了自己的 control API。如果你对他们感兴�
 
 这两个接口都会把 [ssl-session-ticket](./plugins/ssl-session-ticket.md) 元数据中的密钥替换为 `<redacted>`。
 
-### GET /v1/tls_session_ticket
+### GET /v1/ssl_session_ticket
 
 报告本节点业务 TLS 监听所用的 TLS session ticket 密钥，参见 [ssl-session-ticket](./plugins/ssl-session-ticket.md)。无论插件是否启用，该接口都存在。它只读取本节点的状态，不做任何修改，并且总是返回 `200`：请查看 `status` 与 `reason`。它从不返回密钥、密钥名或任何由密钥派生的内容。
 
 ```shell
-curl http://127.0.0.1:9090/v1/tls_session_ticket
+curl http://127.0.0.1:9090/v1/ssl_session_ticket
 ```
 
 ```json

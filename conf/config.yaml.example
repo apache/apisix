@@ -262,7 +262,7 @@ nginx_config:                     # Config for render the template to generate n
                                   # NOTE: Restart APISIX to take effect.
       standalone-config: 10m
       upstream-healthcheck: 10m
-      tls-session-ticket: 1m      # The business TLS session ticket keys and the progress of
+      ssl-session-ticket: 1m      # The business TLS session ticket keys and the progress of
                                   # every process applying them; about 8k per process.
 
   stream:

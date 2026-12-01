@@ -229,7 +229,7 @@ function _M.wait_status(f, timeout)
     local deadline = ngx.now() + (timeout or 5)
     local st
     repeat
-        local _, body = _M.req("/v1/tls_session_ticket", ngx.HTTP_GET)
+        local _, body = _M.req("/v1/ssl_session_ticket", ngx.HTTP_GET)
         st = require("toolkit.json").decode(body)
         if st and f(st) then
             return st

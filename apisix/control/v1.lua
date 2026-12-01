@@ -533,7 +533,7 @@ function _M.dump_plugin_metadata()
     return 200, metadata_value(name, metadata)
 end
 
-function _M.get_tls_session_ticket()
+function _M.get_ssl_session_ticket()
     return session_ticket_status.get()
 end
 
@@ -632,11 +632,11 @@ return {
         uris = {"/plugin_metadata/*"},
         handler = _M.dump_plugin_metadata,
     },
-    -- /v1/tls_session_ticket
+    -- /v1/ssl_session_ticket
     {
         methods = {"GET"},
-        uris = {"/tls_session_ticket"},
-        handler = _M.get_tls_session_ticket,
+        uris = {"/ssl_session_ticket"},
+        handler = _M.get_ssl_session_ticket,
     },
     -- /v1/plugins/reload
     {

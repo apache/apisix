@@ -32,7 +32,7 @@ make init
 
 # besides the stream block, only a minimal http block serving the Control API
 count=$(grep -c "lua_package_path" conf/nginx.conf)
-if [ "$count" -ne 2 ] || ! grep "location = /v1/tls_session_ticket" conf/nginx.conf > /dev/null; then
+if [ "$count" -ne 2 ] || ! grep "location = /v1/ssl_session_ticket" conf/nginx.conf > /dev/null; then
     echo "failed: failed to enable stream proxy only by default"
     exit 1
 fi

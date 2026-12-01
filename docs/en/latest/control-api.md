@@ -534,12 +534,12 @@ Dumps the metadata with the specified `plugin_name`:
 
 Both dumps replace the keys of the [ssl-session-ticket](./plugins/ssl-session-ticket.md) metadata with `<redacted>`.
 
-### GET /v1/tls_session_ticket
+### GET /v1/ssl_session_ticket
 
 Reports the TLS session ticket keys of the business TLS listeners on this node, see [ssl-session-ticket](./plugins/ssl-session-ticket.md). The endpoint is there whether the Plugin is enabled or not. It only reads the state of the node, changes nothing, and always responds `200`: check `status` and `reason`. It never returns the keys, their names, or anything derived from them.
 
 ```shell
-curl http://127.0.0.1:9090/v1/tls_session_ticket
+curl http://127.0.0.1:9090/v1/ssl_session_ticket
 ```
 
 ```json

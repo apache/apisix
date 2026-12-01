@@ -81,7 +81,7 @@ lua {
     lua_shared_dict nacos 64m;
     lua_shared_dict upstream-healthcheck {* meta.lua_shared_dict["upstream-healthcheck"] *};
     # business TLS session ticket keys, shared by the HTTP and the Stream subsystems
-    lua_shared_dict tls-session-ticket {* meta.lua_shared_dict["tls-session-ticket"] *};
+    lua_shared_dict ssl-session-ticket {* meta.lua_shared_dict["ssl-session-ticket"] *};
 }
 
 {% if (enabled_stream_plugins["prometheus"] or enable_control) and not enable_http then %}
@@ -146,7 +146,7 @@ http {
 
         access_log off;
 
-        location = /v1/tls_session_ticket {
+        location = /v1/ssl_session_ticket {
             content_by_lua_block {
                 require("apisix.session_ticket.status").http_handler()
             }

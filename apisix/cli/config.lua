@@ -118,7 +118,7 @@ local _M = {
         -- so 1m holds the records of about 110 processes (worker
         -- processes plus the privileged agent); a record that does not fit
         -- is reported by the Control API and never evicts the snapshot
-        ["tls-session-ticket"] = "1m",
+        ["ssl-session-ticket"] = "1m",
       }
     },
     stream = {

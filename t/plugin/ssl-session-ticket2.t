@@ -245,7 +245,7 @@ published 3 ready 1 40
             local h = require("lib.ssl_session_ticket")
             local state = require("apisix.session_ticket.state")
             local json = require("toolkit.json")
-            local dict = ngx.shared["tls-session-ticket"]
+            local dict = ngx.shared["ssl-session-ticket"]
             h.wait_workers()
 
             ngx.say((h.publish({state = "ready", record = true, source = "external",
@@ -268,7 +268,7 @@ published 3 ready 1 40
 
             local snap = state.read()
             ngx.say(snap.gate, " ", snap.state, " ", #snap.keys, " ", snap.error)
-            local _, body = h.req("/v1/tls_session_ticket", ngx.HTTP_GET)
+            local _, body = h.req("/v1/ssl_session_ticket", ngx.HTTP_GET)
             body = json.decode(body)
             ngx.say(body.status, " ", body.reason, " ", body.key_count, " ",
                     body.last_apply_error)
@@ -306,7 +306,7 @@ ready ready 200 true
             local h = require("lib.ssl_session_ticket")
             local state = require("apisix.session_ticket.state")
             local json = require("toolkit.json")
-            local dict = ngx.shared["tls-session-ticket"]
+            local dict = ngx.shared["ssl-session-ticket"]
             h.wait_workers()
 
             ngx.say((h.publish({state = "ready", record = true, source = "external",
@@ -326,7 +326,7 @@ ready ready 200 true
             ngx.say(state.read())
             ngx.say(h.publish({state = "ready", record = true, source = "external",
                                revision = 61, keys = h.raws(1)}))
-            local _, body = h.req("/v1/tls_session_ticket", ngx.HTTP_GET)
+            local _, body = h.req("/v1/ssl_session_ticket", ngx.HTTP_GET)
             body = json.decode(body)
             ngx.say(body.status, " ", body.reason, " ", body.key_count, " ",
                     body.last_apply_error)
@@ -340,9 +340,9 @@ ready ready 200 true
     }
 --- response_body
 published
-nilfailed to pre-create the control records of shared dict 'tls-session-ticket'
+nilfailed to pre-create the control records of shared dict 'ssl-session-ticket'
 nilcontrol record unavailable
-nilfailed to pre-create the control records of shared dict 'tls-session-ticket'
+nilfailed to pre-create the control records of shared dict 'ssl-session-ticket'
 degraded invalid_state 0 control record unavailable
 true
 none pending 0
@@ -357,7 +357,7 @@ none pending 0
             local h = require("lib.ssl_session_ticket")
             local state = require("apisix.session_ticket.state")
             local json = require("toolkit.json")
-            local dict = ngx.shared["tls-session-ticket"]
+            local dict = ngx.shared["ssl-session-ticket"]
             h.wait_workers()
 
             ngx.say((h.publish({state = "ready", record = true, source = "external",
@@ -405,7 +405,7 @@ none pending 0
             local again = state.read()
             ngx.say(again.version == snap.version, " ", again.state, " ", #again.keys)
 
-            local _, body = h.req("/v1/tls_session_ticket", ngx.HTTP_GET)
+            local _, body = h.req("/v1/ssl_session_ticket", ngx.HTTP_GET)
             body = json.decode(body)
             ngx.say(body.status, " ", body.reason, " ", body.last_apply_error)
 
@@ -443,7 +443,7 @@ true
             local h = require("lib.ssl_session_ticket")
             local state = require("apisix.session_ticket.state")
             local json = require("toolkit.json")
-            local dict = ngx.shared["tls-session-ticket"]
+            local dict = ngx.shared["ssl-session-ticket"]
             h.wait_workers()
 
             ngx.say((h.publish({state = "ready", record = true, source = "external",
@@ -456,7 +456,7 @@ true
                                  .. ctl:sub(20))
             ngx.say(state.read())
 
-            local _, body = h.req("/v1/tls_session_ticket", ngx.HTTP_GET)
+            local _, body = h.req("/v1/ssl_session_ticket", ngx.HTTP_GET)
             body = json.decode(body)
             ngx.say(body.status, " ", body.reason, " ", body.key_count, " ",
                     body.version, " ", body.last_apply_error)
@@ -686,7 +686,7 @@ plugin_attr:
             local _, rev = h.record()
             local snap = h.wait_state(function(s) return s.origin and s.origin.revision == rev end)
             ngx.say(snap.state, " ", #snap.keys, " ", snap.error)
-            local _, body = h.req("/v1/tls_session_ticket", ngx.HTTP_GET)
+            local _, body = h.req("/v1/ssl_session_ticket", ngx.HTTP_GET)
             body = json.decode(body)
             ngx.say(body.status, " ", body.reason, " ", body.source_version == tostring(rev),
                     " ", body.last_apply_error)

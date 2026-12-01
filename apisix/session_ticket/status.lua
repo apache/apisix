@@ -16,7 +16,7 @@
 --
 
 --- Read-only status of the business TLS session ticket keys on this node,
--- served by the Control API as `GET /v1/tls_session_ticket`.
+-- served by the Control API as `GET /v1/ssl_session_ticket`.
 --
 -- It only reads the neutral state with a bounded number of reads: it loads no
 -- plugin, calls nothing of the SSL layer, does no I/O and changes nothing. It

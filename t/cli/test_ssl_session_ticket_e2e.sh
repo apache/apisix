@@ -223,7 +223,7 @@ wait_status() {
     local deadline=$(( $(date +%s) + 60 ))
     { set +x; } 2>/dev/null
     while [ "$(date +%s)" -lt "$deadline" ]; do
-        status="$(curl -s --max-time 2 "http://127.0.0.1:$(control_port $i)/v1/tls_session_ticket" \
+        status="$(curl -s --max-time 2 "http://127.0.0.1:$(control_port $i)/v1/ssl_session_ticket" \
                   || true)"
         # the fields of the node, not those of its subsystems
         if python3 -c '
@@ -268,7 +268,7 @@ expect_eq() {
         echo "failed: $3: '$1', not '$2'"
         for n in 0 1 2; do
             echo "node $n: $(curl -s --max-time 2 \
-                "http://127.0.0.1:$(control_port $n)/v1/tls_session_ticket" || true)"
+                "http://127.0.0.1:$(control_port $n)/v1/ssl_session_ticket" || true)"
             tail -n 30 "$(node_dir "$n")/logs/error.log" 2> /dev/null || true
         done
         exit 1
