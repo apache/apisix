@@ -18,11 +18,13 @@
 local type              = type
 local pairs             = pairs
 local tonumber          = tonumber
+local setmetatable      = setmetatable
 local ngx               = ngx
 local re_find           = ngx.re.find
 local fetch_local_conf  = require("apisix.core.config_local").local_conf
 local try_read_attr     = require("apisix.core.table").try_read_attr
 local deepcopy          = require("apisix.core.table").deepcopy
+local array_mt          = require("apisix.core.json").array_mt
 local log               = require("apisix.core.log")
 local request           = require("apisix.core.request")
 local response          = require("apisix.core.response")
@@ -110,7 +112,9 @@ local function pagination(body, args)
     local to = args.page * args.page_size
     local from =  to - args.page_size + 1
 
-    local res = table.new(20, 0)
+    -- keep the array metatable, otherwise an empty page is encoded as a JSON
+    -- object (`{}`) instead of an array (`[]`) by cjson
+    local res = setmetatable(table.new(20, 0), array_mt)
 
     for i = from, to do
         if list[i] then

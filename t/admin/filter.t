@@ -1053,3 +1053,39 @@ passed
         }
     }
 --- error_code: 200
+
+
+
+=== TEST 20: empty paginated page returns list as a JSON array
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+            local json = require("toolkit.json")
+
+            -- a page past the last page of a non-empty resource
+            local code, _, raw = t('/apisix/admin/routes?page=100&page_size=10', ngx.HTTP_GET)
+            assert(code == 200, "expected HTTP 200, got " .. code)
+            assert(raw:find('"list":[]', 1, true),
+                   "expected an empty JSON array, got: " .. raw)
+
+            local res = json.decode(raw)
+            assert(#res.list == 0, "expected no routes, got " .. #res.list)
+            assert(res.total == 11, "expected total 11, got " .. tostring(res.total))
+
+            -- a resource with no entries at all
+            code, _, raw = t('/apisix/admin/consumers?page=1&page_size=10', ngx.HTTP_GET)
+            assert(code == 200, "expected HTTP 200, got " .. code)
+            assert(raw:find('"list":[]', 1, true),
+                   "expected an empty JSON array, got: " .. raw)
+
+            res = json.decode(raw)
+            assert(#res.list == 0, "expected no consumers, got " .. #res.list)
+            assert(res.total == 0, "expected total 0, got " .. tostring(res.total))
+
+            ngx.status = code
+            ngx.say("passed")
+        }
+    }
+--- response_body
+passed
