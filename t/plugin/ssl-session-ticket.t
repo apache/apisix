@@ -1038,7 +1038,7 @@ apisix.data_encryption.enable_encrypt_fields is false, the TLS session ticket ke
         content_by_lua_block {
             local h = require("lib.ssl_session_ticket")
             local core = require("apisix.core")
-            assert(h.put_keys(1) == 200)
+            assert(h.put_record(1))
             -- a prefix of the key of the record
             local res = assert(core.etcd.get("/plugin_metadata/ssl-session"))
             local body = core.json.encode(res.body)
