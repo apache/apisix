@@ -81,8 +81,8 @@ worker 会在一秒内应用新的密钥集合，并在每个新连接到达 Cli
 
 本地开关 `apisix.ssl.ssl_session_tickets` 决定本节点的业务监听是否使用共享密钥，未设置为 false 时即为 true。开关为 false，或者没有可用的密钥（插件未启用，密钥被停用、为空或无法加载）时，业务监听不签发无状态 ticket：
 
-* TLS 1.2 下，客户端只能通过节点的会话缓存恢复会话。HTTPS 监听有会话缓存（`shared:SSL:20m`，10 分钟），Stream 监听没有。
-* TLS 1.3 下，HTTPS 监听仍会发送其会话缓存的有状态 ticket，它只能在同一节点上恢复。
+* TLS 1.2 下，客户端只能通过节点的会话缓存恢复会话。HTTPS 监听（`shared:SSL:20m`，10 分钟）和 Stream 监听（`shared:STREAM_SSL:20m`，5 分钟）都有会话缓存。
+* TLS 1.3 下，监听仍会发送其会话缓存的有状态 ticket，它只能在同一节点上恢复。
 
 该接管需要 `apisix-nginx-module` 提供这一能力的 APISIX Runtime。使用较早的 APISIX Runtime 时，监听保持之前版本的行为：密钥照常发布，但 TLS 监听不使用它们，Control API 报告 `module_not_active`。
 
@@ -93,6 +93,7 @@ worker 会在一秒内应用新的密钥集合，并在每个新连接到达 Cli
 * 没有密钥时，用密码学安全的随机数生成第一把密钥。
 * 距上次生成已过 `rotation_interval` 秒时，在最前面加入一把新密钥（此后由它签发 ticket），并移除超出 `max_keys` 的最旧的密钥。按默认值，一把密钥签发 ticket 1 小时，之后再解密 18 小时。
 * 上次生成的时间与密钥一同保存：重启节点不会重新计时；长时间停机后恢复的节点只轮转一次，不会为错过的每个周期各轮转一次。
+* 密钥超过 `max_keys` × `rotation_interval` 秒（默认 19 小时）未轮转时过期，例如各节点的策略不一致期间：所有节点停用这组密钥，业务监听不再签发也不再接受无状态 ticket，Control API 报告其不可用，直到下一次轮转。
 * 调低 `max_keys` 会立即移除超出的密钥。
 
 节点以读到的 revision 用 etcd 事务写入密钥：多个节点同时到期时，只有一个节点写入，其他节点读取它写入的密钥。节点生成或加密密钥失败，或者无法加密存储密钥（参见[安全](#安全)）时，不写入任何内容，正在使用的密钥保持不变。
@@ -271,7 +272,7 @@ standalone 配置中的密钥是明文，APISIX 不会加密它们，请保护�
 使用接管 session ticket 密钥的 APISIX Runtime 时：
 
 * `apisix.ssl.ssl_session_tickets` 对业务 HTTPS 监听的含义改变了。以前 `true` 打开 NGINX 原生的 session ticket，使用每个节点各自的随机密钥；现在它表示允许使用共享密钥，没有共享密钥时这些监听不签发无状态 ticket。未设置时现在等同于 true：没有发布密钥时，HTTPS 监听与以前的默认值一样不签发无状态 ticket。
-* Stream TLS 监听以前使用 NGINX 原生的 session ticket，每个 worker 进程各自使用随机密钥；现在只用共享密钥签发 ticket，没有密钥时 Stream TLS 会话不能恢复。
+* Stream TLS 监听以前使用 NGINX 原生的 session ticket，每个 worker 进程各自使用随机密钥；现在只用共享密钥签发 ticket，并带有会话缓存（`shared:STREAM_SSL:20m`）：没有密钥时，Stream TLS 会话只能在创建它的节点上恢复。
 * Admin API 不受影响：仍然只在 `apisix.ssl.ssl_session_tickets` 显式为 true 时使用 NGINX 原生的 session ticket。
 * 以前打开了 session ticket 的配置不会自动恢复 ticket：请启用插件并提供密钥，参见[使用示例](#使用示例)。
 

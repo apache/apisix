@@ -84,6 +84,20 @@ local function new_key(names)
 end
 
 
+-- A set that is not rotated any more, for example while the nodes do not
+-- share the same policy, expires when a set rotated in time would no longer
+-- hold any of its keys.
+local function generated_origin(gen, generated_at, fingerprint)
+    return {
+        source = "generated",
+        disabled = false,
+        generated_at = generated_at,
+        expires_at = generated_at + gen.max_keys * gen.rotation_interval,
+        policy = fingerprint,
+    }
+end
+
+
 local function key_names(keys)
     local names = {}
     for _, key in ipairs(keys) do
@@ -141,8 +155,7 @@ local function next_record(policy, cur, now, fingerprint)
 
         return {
             keys = {key},
-            origin = {source = "generated", disabled = false, generated_at = now,
-                      policy = fingerprint},
+            origin = generated_origin(gen, now, fingerprint),
         }, cur and "switched" or "initialized"
     end
 
@@ -150,8 +163,7 @@ local function next_record(policy, cur, now, fingerprint)
     if cur.disabled then
         return {
             keys = cur.keys,
-            origin = {source = "generated", disabled = false, generated_at = generated_at,
-                      policy = fingerprint},
+            origin = generated_origin(gen, generated_at, fingerprint),
         }, "enabled"
     end
 
@@ -170,8 +182,7 @@ local function next_record(policy, cur, now, fingerprint)
 
         return {
             keys = keys,
-            origin = {source = "generated", disabled = false, generated_at = now,
-                      policy = fingerprint},
+            origin = generated_origin(gen, now, fingerprint),
         }, "rotated"
     end
 
@@ -183,8 +194,7 @@ local function next_record(policy, cur, now, fingerprint)
 
         return {
             keys = keys,
-            origin = {source = "generated", disabled = false, generated_at = generated_at,
-                      policy = fingerprint},
+            origin = generated_origin(gen, generated_at, fingerprint),
         }, "truncated"
     end
 

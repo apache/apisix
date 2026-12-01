@@ -133,6 +133,14 @@ check() {
         echo "failed: $markers listeners take over the keys"
         exit 1
     fi
+
+    # the Stream TLS listeners that take over keep a session cache
+    local caches
+    caches=$(grep -c "ssl_session_cache shared:STREAM_SSL:20m;" conf/nginx.conf || true)
+    if [ "$caches" != $(( takeover * 2 )) ]; then
+        echo "failed: $caches Stream TLS listeners have a session cache"
+        exit 1
+    fi
 }
 
 if ssl_session_ticket_takeover; then

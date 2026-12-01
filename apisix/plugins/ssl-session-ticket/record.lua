@@ -22,9 +22,10 @@
 --     {
 --         "keys": ["<key>", ...],
 --         "origin": {
---             "source": "external",
+--             "source": "generated",
 --             "disabled": false,
 --             "generated_at": 1793072518,
+--             "expires_at": 1793140918,
 --             "policy": "3f2a9c1e"
 --         }
 --     }
@@ -88,6 +89,7 @@ local origin_schema = {
         source = {type = "string", enum = {"generated", "external"}},
         disabled = {type = "boolean"},
         generated_at = {type = "integer", minimum = 0},
+        expires_at = {type = "integer", minimum = 0},
         policy = {type = "string", maxLength = 64},
     },
     required = {"source", "disabled"},

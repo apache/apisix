@@ -81,8 +81,8 @@ A worker applies a new set of keys within a second, then aligns each new connect
 
 The local switch `apisix.ssl.ssl_session_tickets` decides whether the business listeners of a node use the shared keys. It is true unless it is set to false. When it is false, or when there is no key to use (the Plugin is not enabled, the keys are disabled, empty or cannot be loaded), the business listeners issue no stateless ticket:
 
-* With TLS 1.2, a client then only resumes a session through the session cache of the node, which the HTTPS listeners have (`shared:SSL:20m`, 10 minutes) and the Stream listeners do not.
-* With TLS 1.3, an HTTPS listener still sends the stateful tickets of its session cache, which only resume on the same node.
+* With TLS 1.2, a client then only resumes a session through the session cache of the node, which the HTTPS listeners (`shared:SSL:20m`, 10 minutes) and the Stream listeners (`shared:STREAM_SSL:20m`, 5 minutes) have.
+* With TLS 1.3, a listener still sends the stateful tickets of its session cache, which only resume on the same node.
 
 This takeover needs an APISIX Runtime whose `apisix-nginx-module` provides it. With an older APISIX Runtime, the listeners keep the behavior of the previous versions: the keys are published, but the TLS listeners do not use them and the Control API reports `module_not_active`.
 
@@ -93,6 +93,7 @@ With `enabled: true` and `key_source: generated`, the privileged agent of every 
 * Without keys, it generates the first one, from a cryptographically secure random generator.
 * When `rotation_interval` seconds have passed since the keys were last generated, it adds a new key in front, which issues the tickets from then on, and removes the oldest keys beyond `max_keys`. With the defaults, a key issues tickets for an hour and then decrypts them for 18 more hours.
 * The time of the last generation is saved with the keys: restarting a node does not restart the period, and a node that comes back after a long stop rotates the keys once, not once per missed period.
+* Keys that are not rotated for `max_keys` × `rotation_interval` seconds (19 hours with the defaults), for example while the nodes do not share the same policy, expire: every node stops using them, the business listeners issue and accept no stateless ticket, and the Control API reports them as unavailable until the next rotation.
 * Lowering `max_keys` removes the keys beyond it at once.
 
 The nodes write the keys with an etcd transaction against the revision they have read: when several nodes are due at the same time, only one of them writes and the others read its keys. If a node fails to generate or to encrypt a key, or cannot store the keys encrypted, see [Security](#security), it writes nothing and the keys in use stay as they are.
@@ -270,7 +271,7 @@ A node that cannot reach etcd keeps the keys it has, without any time limit: not
 With an APISIX Runtime that takes over the session ticket keys:
 
 * `apisix.ssl.ssl_session_tickets` changes meaning for the business HTTPS listeners. `true` used to turn on the native session tickets of NGINX, with random keys of each node; it now allows the shared keys, and without them these listeners issue no stateless ticket. Unset, it now means true: with no published keys, the HTTPS listeners still issue no stateless ticket, as with the previous default.
-* The Stream TLS listeners used the native session tickets of NGINX, with random keys of each worker process. They now only issue tickets with the shared keys: without keys, Stream TLS sessions are not resumed.
+* The Stream TLS listeners used the native session tickets of NGINX, with random keys of each worker process. They now only issue tickets with the shared keys, and keep a session cache (`shared:STREAM_SSL:20m`): without keys, a Stream TLS session only resumes on the node that created it.
 * The Admin API is not affected: it still uses the native session tickets of NGINX only when `apisix.ssl.ssl_session_tickets` is explicitly true.
 * A configuration that had the session tickets on does not get them back by itself: enable the Plugin and provide keys, see [Example Usage](#example-usage).
 

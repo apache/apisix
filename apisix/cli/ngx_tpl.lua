@@ -289,6 +289,8 @@ stream {
         # session tickets only with the shared keys, see the ssl-session-ticket plugin
         ssl_session_tickets off;
         apisix_ssl_session_ticket_takeover on;
+        # without shared keys, a session still resumes on the same node
+        ssl_session_cache shared:STREAM_SSL:20m;
         {% end %}
 
         ssl_client_hello_by_lua_block {
@@ -326,6 +328,8 @@ stream {
         # session tickets only with the shared keys, see the ssl-session-ticket plugin
         ssl_session_tickets off;
         apisix_ssl_session_ticket_takeover on;
+        # without shared keys, a session still resumes on the same node
+        ssl_session_cache shared:STREAM_SSL:20m;
         {% end %}
 
         ssl_client_hello_by_lua_block {

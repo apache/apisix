@@ -328,6 +328,15 @@ wait_status 1 off
 rm -f "$work/sess/none"
 expect_eq "$(handshake "$(https_port 0)" 1.2 "$work/sess/none")" New "a handshake without any key"
 expect_eq "$(ticket_key "$work/sess/none")" "" "ticket without any key"
+# a Stream TLS session still resumes on the same node, from the session cache
+for port in tls_port mixed_port; do
+    for version in 1.2 1.3; do
+        s="$work/sess/none-$port-$version"
+        expect_eq "$(handshake "$($port 0)" "$version" "$s")" New "$port $version without any key"
+        expect_eq "$(handshake "$($port 0)" "$version" "$s.2" "$s")" Reused \
+                  "$port $version session of the same node without any key"
+    done
+done
 
 admin PUT plugin_metadata/ssl-session-ticket "{\"keys\": $(keys_json 1 2)}"
 rev=$(revision)

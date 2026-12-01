@@ -899,3 +899,45 @@ started: empty
 decrypted in place: true
 ready true nil
 --- timeout: 30
+
+
+
+=== TEST 25: generated keys that are not rotated any more expire, without the record changing
+--- yaml_config
+apisix:
+  id: ssl-session-ticket-test
+  node_listen: 1984
+  enable_admin: false
+deployment:
+  role: data_plane
+  role_data_plane:
+    config_provider: etcd
+  etcd:
+    host:
+      - "http://127.0.0.1:2379"
+    prefix: /apisix
+--- config
+    location /t {
+        content_by_lua_block {
+            local h = require("lib.ssl_session_ticket")
+            local core = require("apisix.core")
+            local record = require("apisix.plugins.ssl-session-ticket.record")
+            local now = ngx.time()
+            core.etcd.set(h.etcd_key, record.build(h.raws(1), {
+                source = "generated", disabled = false,
+                generated_at = now - 3600, expires_at = now + 3,
+            }))
+            h.show("rotated in time", 1)
+            local snap = h.wait_state(function(s)
+                return s.state == "unavailable"
+            end, 10)
+            ngx.say("expired: ", snap.state, " ", snap.error)
+            h.delete_record()
+        }
+    }
+--- response_body
+rotated in time: ready true
+expired: unavailable the generated keys are not rotated any more, they have expired
+--- error_log
+is unavailable: the generated keys are not rotated any more, they have expired
+--- timeout: 20
