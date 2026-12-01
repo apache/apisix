@@ -174,6 +174,11 @@ local function sync_failed(msg, err)
 end
 
 
+local function is_current_file(version)
+    return core.config.file_version() == version
+end
+
+
 local function sync()
     if retired or ngx.worker.exiting() then
         -- a process of an older configuration must not write back
@@ -199,15 +204,19 @@ local function sync()
             revision = tonumber(item.modifiedIndex) or observed
         end
 
-    else
+    elseif core.config.file_version and core.config.file_version() then
         -- standalone orders a record as it orders a deletion, never by the
-        -- modifiedIndex the record may carry; a file restored from a backup
-        -- brings its older modification time back, so the versions are
-        -- ordered as they are loaded
+        -- modifiedIndex the record may carry. A file restored from a backup
+        -- brings its older modification time back, so the versions of a file
+        -- are ordered as the node loads them.
         if observed ~= loaded_version then
-            local order, err = state.load_order(observed)
-            if not order then
+            local order, err = state.load_order(observed, is_current_file)
+            if order == nil then
                 sync_failed("failed to order the configuration version " .. observed, err)
+                return
+            end
+            if not order then
+                -- this process has not loaded the current file yet
                 return
             end
             loaded_version = observed
@@ -306,18 +315,7 @@ end
 
 -- No source confirms the keys any more: turn them off.
 local function revoke()
-    local ctl = state.read_control()
-    if not ctl or ctl.gate ~= "ready" then
-        -- nothing is in use
-        return true
-    end
-
-    local res, err = state.publish({
-        state = "empty",
-        record = false,
-        revision = ctl.revision,
-        generation = state.process_generation(),
-    })
+    local res, err = state.revoke(state.process_generation())
     if not res then
         core.log.error("failed to revoke the TLS session ticket keys: ", err)
         return false

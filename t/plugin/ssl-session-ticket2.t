@@ -817,3 +817,75 @@ true
 published
 ready true
 stale
+
+
+
+=== TEST 18: the versions of a file are numbered in the order the node holds them
+A process that has not loaded the current version yet gets no number, so the
+version it still has can not take the place of a newer one.
+--- config
+    location /t {
+        content_by_lua_block {
+            local state = require("apisix.session_ticket.state")
+            local current
+            local function is_current(v)
+                return v == current
+            end
+            local function order(v)
+                local n, err = state.load_order(v, is_current)
+                return n == false and "false" or n or err
+            end
+
+            current = 1000
+            local first = order(1000)
+            ngx.say("loaded again: ", order(1000) == first)
+            current = 2000
+            local second = order(2000)
+            ngx.say("newer: ", second > first)
+            ngx.say("lagging: ", order(1000))
+            -- restored from a backup, with its older modification time
+            current = 1000
+            ngx.say("restored: ", order(1000) > second)
+            ngx.say("lagging after the restore: ", order(2000))
+        }
+    }
+--- response_body
+loaded again: true
+newer: true
+lagging: false
+restored: true
+lagging after the restore: false
+
+
+
+=== TEST 19: a revocation turns off the keys published while it waited for the lock
+--- config
+    location /t {
+        content_by_lua_block {
+            local h = require("lib.ssl_session_ticket")
+            local state = require("apisix.session_ticket.state")
+            local dict = ngx.shared[state.DICT_NAME]
+
+            local base = (state.read_control() or {}).revision or 0
+            ngx.say((h.publish({state = "ready", record = true, source = "external",
+                               revision = base + 100, keys = h.raws(1)})))
+
+            dict:delete("lock")
+            assert(dict:safe_add("lock", "held", 5))
+            -- runs until it waits for the lock
+            local th = ngx.thread.spawn(state.revoke, state.process_generation())
+            dict:delete("lock")
+            -- takes the lock first, without yielding
+            ngx.say((h.publish({state = "ready", record = true, source = "external",
+                               revision = base + 200, keys = h.raws(2)})))
+            local _, res, err = ngx.thread.wait(th)
+            ngx.say(res or err)
+            local snap = state.read()
+            ngx.say(snap.state, " ", #snap.keys)
+        }
+    }
+--- response_body
+published
+published
+published
+empty 0

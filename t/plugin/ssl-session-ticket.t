@@ -867,13 +867,24 @@ deployment:
             -- the node runs
             h.show("started")
             h.load_plugins(false, false)
-            core.etcd.set(h.etcd_key, {
+            local res = assert(core.etcd.set(h.etcd_key, {
                 id = "ssl-session-ticket",
                 keys = {de.MARKER .. de.aes_cbc_encrypt(old, h.b64(n))},
                 origin = {source = "external", disabled = false},
-            })
-            -- the config watcher receives it
-            ngx.sleep(1.5)
+            }))
+            -- the config watcher of this process has received it
+            local revision = tonumber(res.headers["X-Etcd-Index"])
+            local plugin = require("apisix.plugin")
+            local item
+            local deadline = ngx.now() + 5
+            repeat
+                ngx.sleep(0.1)
+                ngx.update_time()
+                item = plugin.plugin_metadata("ssl-session-ticket")
+            until item and item.modifiedIndex == revision or ngx.now() > deadline
+            ngx.say("decrypted in place: ", not de.has_marker(item.value.keys[1]))
+            -- so have the other processes
+            ngx.sleep(0.5)
             h.load_plugins(true, false)
             local snap = h.wait_state(function(s)
                 return s.state == "ready" or s.state == "unavailable"
@@ -885,5 +896,6 @@ deployment:
     }
 --- response_body
 started: empty
+decrypted in place: true
 ready true nil
 --- timeout: 30

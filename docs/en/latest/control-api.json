@@ -1369,7 +1369,7 @@
                         "string",
                         "null"
                       ],
-                      "description": "Revision of the metadata of the keys: the etcd revision, or in standalone mode the order in which the node loaded the configuration."
+                      "description": "Revision of the metadata of the keys: the etcd revision, the configuration version in the API-driven standalone mode, or the order in which the node loaded the configuration file."
                     },
                     "updated_at": {
                       "type": [

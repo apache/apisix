@@ -587,10 +587,15 @@ function _M.publish(cand)
 end
 
 
-local function do_load_order(dict, version)
+local function do_load_order(dict, version, is_current)
     local order = dict:get(LOAD_ORDER_KEY) or 0
     if dict:get(LOAD_VERSION_KEY) == version then
         return order
+    end
+
+    if not is_current(version) then
+        -- the process has not loaded the current configuration yet
+        return false
     end
 
     order = order + 1
@@ -609,15 +614,53 @@ end
 --- Number a configuration version in the order the node loads it.
 --
 -- For a version that may go backwards, such as the modification time of a
--- standalone file restored from a backup: a version that differs from the
--- previous one is newer. Every process asks once per version it loads, so the
--- processes that load the same version get the same number.
+-- standalone file restored from a backup. Only the version the configuration
+-- holds now gets a new number, checked under the lock, so the numbers follow
+-- the order of the configuration: a process that still has an older version
+-- gets false, and the processes that load the same version get the same number.
 --
 -- @param version the configuration version
--- @treturn number|nil the revision to publish it with
+-- @tparam function is_current tells whether the configuration holds `version`
+-- now; it must not yield
+-- @treturn number|false|nil the revision to publish it with, false when
+-- `version` is not the current one
 -- @treturn string|nil the error
-function _M.load_order(version)
-    return with_lock(do_load_order, version)
+function _M.load_order(version, is_current)
+    return with_lock(do_load_order, version, is_current)
+end
+
+
+local function do_revoke(dict, generation, published_at)
+    local ctl = decode_ctl(dict:get(CTL_KEY))
+    if not ctl then
+        return nil, "invalid control record"
+    end
+
+    if ctl.gate ~= GATE_READY then
+        -- nothing is in use
+        return "none"
+    end
+
+    return do_publish(dict, {
+        state = "empty",
+        record = false,
+        revision = ctl.revision,
+        generation = generation,
+    }, published_at)
+end
+
+
+--- Turn the keys off, whatever revision the current target has.
+--
+-- The current target is read under the writer lock, so a target published
+-- while the caller waited for the lock is revoked too.
+--
+-- @tparam number|nil generation the config generation of the caller
+-- @treturn string|nil "published", "duplicate", "stale" (a newer config
+-- generation owns the state) or "none" (no keys are in use)
+-- @treturn string|nil the error
+function _M.revoke(generation)
+    return with_lock(do_revoke, generation, now())
 end
 
 
