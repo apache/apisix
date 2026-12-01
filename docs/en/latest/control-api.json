@@ -1369,7 +1369,7 @@
                         "string",
                         "null"
                       ],
-                      "description": "Revision of the metadata of the keys: the etcd revision, or the configuration version in standalone mode."
+                      "description": "Revision of the metadata of the keys: the etcd revision, or in standalone mode the order in which the node loaded the configuration."
                     },
                     "updated_at": {
                       "type": [
@@ -1386,241 +1386,17 @@
                       "description": "Seconds since this node published the target."
                     },
                     "workers": {
-                      "type": "object",
-                      "required": [
-                        "total",
-                        "applied",
-                        "pending",
-                        "failed"
-                      ],
-                      "properties": {
-                        "total": {
-                          "type": "integer",
-                          "minimum": 0
-                        },
-                        "applied": {
-                          "type": "integer",
-                          "minimum": 0
-                        },
-                        "pending": {
-                          "type": "integer",
-                          "minimum": 0
-                        },
-                        "failed": {
-                          "type": "integer",
-                          "minimum": 0
-                        }
-                      },
+                      "$ref": "#/components/schemas/TlsSessionTicketWorkers",
                       "description": "Worker processes of the node, each counted once, the ones still shutting down included."
                     },
                     "subsystems": {
                       "type": "object",
                       "properties": {
                         "http": {
-                          "type": "object",
-                          "required": [
-                            "applicable",
-                            "status",
-                            "reason",
-                            "contexts",
-                            "workers",
-                            "draining"
-                          ],
-                          "properties": {
-                            "applicable": {
-                              "type": "boolean",
-                              "description": "Whether the subsystem has business TLS contexts."
-                            },
-                            "status": {
-                              "type": "string",
-                              "enum": [
-                                "ok",
-                                "off",
-                                "degraded"
-                              ]
-                            },
-                            "reason": {
-                              "oneOf": [
-                                {
-                                  "type": "null"
-                                },
-                                {
-                                  "type": "string",
-                                  "enum": [
-                                    "invalid_state",
-                                    "module_not_active",
-                                    "apply_failed",
-                                    "worker_lag",
-                                    "local_switch_off",
-                                    "disabled_by_policy",
-                                    "empty_keys"
-                                  ]
-                                }
-                              ]
-                            },
-                            "contexts": {
-                              "type": "integer",
-                              "minimum": 0,
-                              "description": "Number of business TLS contexts of a worker."
-                            },
-                            "workers": {
-                              "type": "object",
-                              "required": [
-                                "total",
-                                "applied",
-                                "pending",
-                                "failed"
-                              ],
-                              "properties": {
-                                "total": {
-                                  "type": "integer",
-                                  "minimum": 0
-                                },
-                                "applied": {
-                                  "type": "integer",
-                                  "minimum": 0
-                                },
-                                "pending": {
-                                  "type": "integer",
-                                  "minimum": 0
-                                },
-                                "failed": {
-                                  "type": "integer",
-                                  "minimum": 0
-                                }
-                              }
-                            },
-                            "draining": {
-                              "type": "object",
-                              "required": [
-                                "total",
-                                "applied",
-                                "pending",
-                                "failed"
-                              ],
-                              "properties": {
-                                "total": {
-                                  "type": "integer",
-                                  "minimum": 0
-                                },
-                                "applied": {
-                                  "type": "integer",
-                                  "minimum": 0
-                                },
-                                "pending": {
-                                  "type": "integer",
-                                  "minimum": 0
-                                },
-                                "failed": {
-                                  "type": "integer",
-                                  "minimum": 0
-                                }
-                              }
-                            }
-                          }
+                          "$ref": "#/components/schemas/TlsSessionTicketSubsystem"
                         },
                         "stream": {
-                          "type": "object",
-                          "required": [
-                            "applicable",
-                            "status",
-                            "reason",
-                            "contexts",
-                            "workers",
-                            "draining"
-                          ],
-                          "properties": {
-                            "applicable": {
-                              "type": "boolean",
-                              "description": "Whether the subsystem has business TLS contexts."
-                            },
-                            "status": {
-                              "type": "string",
-                              "enum": [
-                                "ok",
-                                "off",
-                                "degraded"
-                              ]
-                            },
-                            "reason": {
-                              "oneOf": [
-                                {
-                                  "type": "null"
-                                },
-                                {
-                                  "type": "string",
-                                  "enum": [
-                                    "invalid_state",
-                                    "module_not_active",
-                                    "apply_failed",
-                                    "worker_lag",
-                                    "local_switch_off",
-                                    "disabled_by_policy",
-                                    "empty_keys"
-                                  ]
-                                }
-                              ]
-                            },
-                            "contexts": {
-                              "type": "integer",
-                              "minimum": 0,
-                              "description": "Number of business TLS contexts of a worker."
-                            },
-                            "workers": {
-                              "type": "object",
-                              "required": [
-                                "total",
-                                "applied",
-                                "pending",
-                                "failed"
-                              ],
-                              "properties": {
-                                "total": {
-                                  "type": "integer",
-                                  "minimum": 0
-                                },
-                                "applied": {
-                                  "type": "integer",
-                                  "minimum": 0
-                                },
-                                "pending": {
-                                  "type": "integer",
-                                  "minimum": 0
-                                },
-                                "failed": {
-                                  "type": "integer",
-                                  "minimum": 0
-                                }
-                              }
-                            },
-                            "draining": {
-                              "type": "object",
-                              "required": [
-                                "total",
-                                "applied",
-                                "pending",
-                                "failed"
-                              ],
-                              "properties": {
-                                "total": {
-                                  "type": "integer",
-                                  "minimum": 0
-                                },
-                                "applied": {
-                                  "type": "integer",
-                                  "minimum": 0
-                                },
-                                "pending": {
-                                  "type": "integer",
-                                  "minimum": 0
-                                },
-                                "failed": {
-                                  "type": "integer",
-                                  "minimum": 0
-                                }
-                              }
-                            }
-                          }
+                          "$ref": "#/components/schemas/TlsSessionTicketSubsystem"
                         }
                       },
                       "description": "Per subsystem. A subsystem that is not enabled is `off` and not applicable."
@@ -2022,6 +1798,88 @@
               "type": "object",
               "additionalProperties": true
             }
+          }
+        }
+      },
+      "TlsSessionTicketSubsystem": {
+        "type": "object",
+        "required": [
+          "applicable",
+          "status",
+          "reason",
+          "contexts",
+          "workers",
+          "draining"
+        ],
+        "properties": {
+          "applicable": {
+            "type": "boolean",
+            "description": "Whether the subsystem has business TLS contexts."
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "off",
+              "degraded"
+            ]
+          },
+          "reason": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "string",
+                "enum": [
+                  "invalid_state",
+                  "module_not_active",
+                  "apply_failed",
+                  "worker_lag",
+                  "local_switch_off",
+                  "disabled_by_policy",
+                  "empty_keys"
+                ]
+              }
+            ]
+          },
+          "contexts": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Number of business TLS contexts of a worker."
+          },
+          "workers": {
+            "$ref": "#/components/schemas/TlsSessionTicketWorkers"
+          },
+          "draining": {
+            "$ref": "#/components/schemas/TlsSessionTicketWorkers"
+          }
+        }
+      },
+      "TlsSessionTicketWorkers": {
+        "type": "object",
+        "required": [
+          "total",
+          "applied",
+          "pending",
+          "failed"
+        ],
+        "properties": {
+          "total": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "applied": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "pending": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "failed": {
+            "type": "integer",
+            "minimum": 0
           }
         }
       }
