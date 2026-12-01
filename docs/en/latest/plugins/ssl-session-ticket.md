@@ -247,7 +247,7 @@ plugin_metadata:
 #END
 ```
 
-The keys are external keys and the local `enabled` attribute decides whether they are used. The configuration version orders the changes. A record with `origin.source: generated` is not valid in standalone mode.
+The keys are external keys and the local `enabled` attribute decides whether they are used. The changes are applied in the order the node loads them, so a configuration file restored from a backup is used even though its modification time is older. A record with `origin.source: generated` is not valid in standalone mode.
 
 The keys are in clear text in a standalone configuration, and APISIX does not encrypt them. Protect the configuration file. In the API-driven standalone mode, `GET /apisix/admin/configs` returns the configuration as it was given, the keys included, like the other secrets of that configuration.
 

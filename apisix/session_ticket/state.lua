@@ -41,6 +41,8 @@
 --  * `w:<subsystem>:<lane>:<slot>`: bounded per-process records of the
 --    consumers, see put_worker_record.
 --  * `wmax`, `wfail_at`, `wfail_code`: bookkeeping of those records.
+--  * `load_version`, `load_order`: the last configuration version numbered by
+--    load_order and its number.
 --
 -- @module apisix.session_ticket.state
 
@@ -95,6 +97,8 @@ local SNAP_KEY = "snap"
 local WMAX_KEY = "wmax"
 local WFAIL_AT_KEY = "wfail_at"
 local WFAIL_CODE_KEY = "wfail_code"
+local LOAD_VERSION_KEY = "load_version"
+local LOAD_ORDER_KEY = "load_order"
 
 -- the lock expires after this long, so that a process that died in the
 -- (non-yielding) critical section does not leave it behind
@@ -580,6 +584,40 @@ function _M.publish(cand)
     end
 
     return with_lock(do_publish, cand, now())
+end
+
+
+local function do_load_order(dict, version)
+    local order = dict:get(LOAD_ORDER_KEY) or 0
+    if dict:get(LOAD_VERSION_KEY) == version then
+        return order
+    end
+
+    order = order + 1
+    local ok, err = dict:safe_set(LOAD_ORDER_KEY, order)
+    if ok then
+        ok, err = dict:safe_set(LOAD_VERSION_KEY, version)
+    end
+    if not ok then
+        return nil, err
+    end
+
+    return order
+end
+
+
+--- Number a configuration version in the order the node loads it.
+--
+-- For a version that may go backwards, such as the modification time of a
+-- standalone file restored from a backup: a version that differs from the
+-- previous one is newer. Every process asks once per version it loads, so the
+-- processes that load the same version get the same number.
+--
+-- @param version the configuration version
+-- @treturn number|nil the revision to publish it with
+-- @treturn string|nil the error
+function _M.load_order(version)
+    return with_lock(do_load_order, version)
 end
 
 

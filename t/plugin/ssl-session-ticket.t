@@ -28,26 +28,7 @@ add_block_preprocessor(sub {
         $block->set_value("request", "GET /t");
     }
 
-    # the same node id in every test, as a restarted node keeps it: the policy
-    # registered by the previous test is then replaced, not left in conflict
-    if (!defined $block->yaml_config) {
-        $block->set_value("yaml_config", <<_EOC_);
-apisix:
-  id: ssl-session-ticket-test
-  node_listen: 1984
-  proxy_mode: http&stream
-  stream_proxy:
-    tcp:
-      - 9100
-  enable_resolv_search_opt: false
-deployment:
-  role: traditional
-  role_traditional:
-    config_provider: etcd
-  admin:
-    admin_key: null
-_EOC_
-    }
+    t::lib::SslSessionTicket::node_yaml_config($block);
 
     if (!defined $block->extra_yaml_config) {
         $block->set_value("extra_yaml_config", <<_EOC_);
@@ -584,69 +565,30 @@ deployment:
         content_by_lua_block {
             local h = require("lib.ssl_session_ticket")
             local core = require("apisix.core")
-            local plugin = require("apisix.plugin")
-            local record = require("apisix.plugins.ssl-session-ticket.record")
-            local NAME = "ssl-session-ticket"
 
-            -- the plugin lists, as the control plane writes them, reloaded by
-            -- every process
-            local function load(http, stream)
-                local list = {}
-                if http then
-                    table.insert(list, {name = NAME})
-                end
-                if stream then
-                    table.insert(list, {name = NAME, stream = true})
-                end
-                local times = plugin.stream_load_times
-                core.etcd.set("/plugins", setmetatable(list, core.json.array_mt))
-                local deadline = ngx.now() + 5
-                repeat
-                    ngx.sleep(0.1)
-                    ngx.update_time()
-                until plugin.stream_load_times > times or ngx.now() > deadline
-                -- the other processes too
-                ngx.sleep(0.5)
-            end
-
-            local function show(step, n)
-                local snap = h.wait_state(function(s)
-                    if n then
-                        return s.state == "ready" and s.keys[1] == h.key(n)
-                    end
-                    return s.state == "empty"
-                end)
-                ngx.say(step, ": ", snap.state, n and " " .. tostring(snap.keys[1] == h.key(n)) or "")
-            end
-
-            local function put(n)
-                local rec = record.build(h.raws(n), {source = "external", disabled = false})
-                core.etcd.set(h.etcd_key, rec)
-            end
-
-            put(1)
-            show("loaded", 1)
-            load(true, false)
-            put(2)
-            show("HTTP only", 2)
-            load(false, true)
-            put(3)
-            show("Stream only", 3)
+            h.put_record(1)
+            h.show("loaded", 1)
+            h.load_plugins(true, false)
+            h.put_record(2)
+            h.show("HTTP only", 2)
+            h.load_plugins(false, true)
+            h.put_record(3)
+            h.show("Stream only", 3)
             -- the HTTP subsystem does not run it: the Stream one revokes
-            load(false, false)
-            show("none after Stream only")
-            load(true, true)
-            put(4)
-            show("both", 4)
-            load(false, false)
-            show("none")
+            h.load_plugins(false, false)
+            h.show("none after Stream only")
+            h.load_plugins(true, true)
+            h.put_record(4)
+            h.show("both", 4)
+            h.load_plugins(false, false)
+            h.show("none")
 
             -- a record written meanwhile is not used, it is once loaded again
-            put(5)
+            h.put_record(5)
             ngx.sleep(1.5)
-            show("still none")
-            load(true, true)
-            show("loaded again", 5)
+            h.show("still none")
+            h.load_plugins(true, true)
+            h.show("loaded again", 5)
             h.delete_record()
             core.etcd.delete("/plugins")
         }
@@ -773,50 +715,14 @@ deployment:
         content_by_lua_block {
             local h = require("lib.ssl_session_ticket")
             local core = require("apisix.core")
-            local plugin = require("apisix.plugin")
-            local record = require("apisix.plugins.ssl-session-ticket.record")
-            local NAME = "ssl-session-ticket"
 
-            local function load(http, stream)
-                local list = {}
-                if http then
-                    table.insert(list, {name = NAME})
-                end
-                if stream then
-                    table.insert(list, {name = NAME, stream = true})
-                end
-                local times = plugin.stream_load_times
-                core.etcd.set("/plugins", setmetatable(list, core.json.array_mt))
-                local deadline = ngx.now() + 5
-                repeat
-                    ngx.sleep(0.1)
-                    ngx.update_time()
-                until plugin.stream_load_times > times or ngx.now() > deadline
-                ngx.sleep(0.5)
-            end
-
-            local function show(step, n)
-                local snap = h.wait_state(function(s)
-                    if n then
-                        return s.state == "ready" and s.keys[1] == h.key(n)
-                    end
-                    return s.state == "empty"
-                end)
-                ngx.say(step, ": ", snap.state, n and " " .. tostring(snap.keys[1] == h.key(n)) or "")
-            end
-
-            local function put(n)
-                local rec = record.build(h.raws(n), {source = "external", disabled = false})
-                core.etcd.set(h.etcd_key, rec)
-            end
-
-            put(1)
-            show("loaded", 1)
-            load(false, true)
-            show("Stream only")
-            load(true, false)
-            put(2)
-            show("HTTP only", 2)
+            h.put_record(1)
+            h.show("loaded", 1)
+            h.load_plugins(false, true)
+            h.show("Stream only")
+            h.load_plugins(true, false)
+            h.put_record(2)
+            h.show("HTTP only", 2)
             h.delete_record()
             core.etcd.delete("/plugins")
         }
@@ -827,4 +733,157 @@ Stream only: empty
 HTTP only: ready true
 --- error_log
 the ssl-session-ticket plugin is unloaded, the TLS session ticket keys are revoked
+--- timeout: 30
+
+
+
+=== TEST 22: loading the plugin again uses the unchanged record again
+The Stream plugin list loads the plugin through a wrapper, so unloading it
+leaves the plugin module loaded.
+--- yaml_config
+apisix:
+  id: ssl-session-ticket-test
+  node_listen: 1984
+  proxy_mode: http&stream
+  stream_proxy:
+    tcp:
+      - 9100
+  enable_resolv_search_opt: false
+  # the plugin lists are then watched in /plugins
+  enable_admin: false
+deployment:
+  role: traditional
+  role_traditional:
+    config_provider: etcd
+--- stream_conf_enable
+--- config
+    location /t {
+        content_by_lua_block {
+            local h = require("lib.ssl_session_ticket")
+            local core = require("apisix.core")
+
+            h.put_record(1)
+            h.show("loaded", 1)
+            h.load_plugins(false, true)
+            h.put_record(2)
+            h.show("Stream only", 2)
+            -- every process has read it
+            ngx.sleep(1.5)
+            h.load_plugins(false, false)
+            h.show("none")
+            h.load_plugins(false, true)
+            h.show("Stream only again", 2)
+            h.delete_record()
+            core.etcd.delete("/plugins")
+        }
+    }
+--- response_body
+loaded: ready true
+Stream only: ready true
+none: empty
+Stream only again: ready true
+--- timeout: 30
+
+
+
+=== TEST 23: unloading the plugin revokes the keys once the lock of a dead process expires
+--- yaml_config
+apisix:
+  id: ssl-session-ticket-test
+  node_listen: 1984
+  enable_resolv_search_opt: false
+  # the plugin lists are then watched in /plugins
+  enable_admin: false
+deployment:
+  role: traditional
+  role_traditional:
+    config_provider: etcd
+--- config
+    location /t {
+        content_by_lua_block {
+            local h = require("lib.ssl_session_ticket")
+            local core = require("apisix.core")
+            local state = require("apisix.session_ticket.state")
+            local dict = ngx.shared[state.DICT_NAME]
+
+            h.put_record(1)
+            h.show("loaded", 1)
+            -- longer than a process waits for the lock
+            dict:delete("lock")
+            assert(dict:safe_add("lock", "dead", 3))
+            h.load_plugins(false, false)
+            h.show("none", nil, 10)
+            h.delete_record()
+            core.etcd.delete("/plugins")
+        }
+    }
+--- response_body
+loaded: ready true
+none: empty
+--- error_log
+failed to revoke the TLS session ticket keys: failed to lock shared dict
+the ssl-session-ticket plugin is unloaded, the TLS session ticket keys are revoked
+--- timeout: 30
+
+
+
+=== TEST 24: a record received before the plugin is loaded is decrypted by the plugin
+The config watcher decrypts it in place with the first key of the keyring that
+gives a valid padding.
+--- yaml_config
+apisix:
+  id: ssl-session-ticket-test
+  node_listen: 1984
+  enable_resolv_search_opt: false
+  # the plugin lists are then watched in /plugins
+  enable_admin: false
+  data_encryption:
+    enable_encrypt_fields: true
+    keyring:
+      - 0123456789abcdef
+      - fedcba9876543210
+deployment:
+  role: traditional
+  role_traditional:
+    config_provider: etcd
+--- config
+    location /t {
+        content_by_lua_block {
+            local h = require("lib.ssl_session_ticket")
+            local core = require("apisix.core")
+            local de = require("apisix.core.data_encryption")
+            local new = de.init_iv_tbl({"0123456789abcdef"})
+            local old = de.init_iv_tbl({"fedcba9876543210"})
+            -- a key that, encrypted with the old key, decrypts with the new one
+            -- too, into something else
+            local n
+            for i = 1, 9999 do
+                if de.aes_cbc_decrypt(new, de.aes_cbc_encrypt(old, h.b64(i))) then
+                    n = i
+                    break
+                end
+            end
+
+            -- the node runs
+            h.show("started")
+            h.load_plugins(false, false)
+            core.etcd.set(h.etcd_key, {
+                id = "ssl-session-ticket",
+                keys = {de.MARKER .. de.aes_cbc_encrypt(old, h.b64(n))},
+                origin = {source = "external", disabled = false},
+            })
+            -- the config watcher receives it
+            ngx.sleep(1.5)
+            h.load_plugins(true, false)
+            local snap = h.wait_state(function(s)
+                return s.state == "ready" or s.state == "unavailable"
+            end)
+            ngx.say(snap.state, " ", snap.keys[1] == h.key(n), " ", snap.error)
+            h.delete_record()
+            core.etcd.delete("/plugins")
+        }
+    }
+--- response_body
+started: empty
+ready true nil
 --- timeout: 30

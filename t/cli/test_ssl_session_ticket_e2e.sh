@@ -66,7 +66,6 @@ for i in 1 2; do
     rm -f "$dir/conf/apisix.uid"
     ln -s "$PWD/deps" "$dir/deps"
 done
-rm -f conf/apisix.uid
 
 stop_node() {
     (cd "$(node_dir $1)" && ./bin/apisix stop) > /dev/null 2>&1 || true

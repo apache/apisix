@@ -339,7 +339,7 @@ curl http://127.0.0.1:9090/v1/tls_session_ticket
 | effective_key_count | 本节点所有业务 TLS context 收敛后实际使用的密钥数量；未收敛时为 `null`。 |
 | fully_applied       | 本节点所有业务 TLS context（包括仍在退出中的 worker 的 context）是否都已使用当前目标。 |
 | version             | 本节点发布的目标的本地版本，不要跨节点比较。 |
-| source、source_version | 密钥的来源及其元数据的 revision（etcd revision，standalone 模式下为配置版本），同一 etcd 集群内的节点可以据此比较。没有可读的密钥时为 `null`。 |
+| source、source_version | 密钥的来源及其元数据的 revision（etcd revision；standalone 模式下为节点加载配置的顺序），同一 etcd 集群内的节点可以据此比较。没有可读的密钥时为 `null`。 |
 | updated_at、updated_at_sec_ago | 本节点发布该目标的时间（UTC）及距今的秒数，不作为健康指标。 |
 | workers             | 本节点的 worker 进程，无论服务几个子系统，每个进程只计一次，仍在退出中的进程也计入：其所有业务 TLS context 都使用当前目标时为 `applied`，其中一个失败时为 `failed`，否则为 `pending`。 |
 | subsystems          | 按子系统（`http`、`stream`）分项：`applicable`（是否有业务 TLS context）、`status` 与 `reason`、`contexts`（一个 worker 的业务 TLS context 数量）、`workers`（当前配置的 worker 进程，包括尚未报告的进程）以及 `draining`（仍在运行的旧配置的 worker 进程）。未启用的子系统为 `off` 且不适用。 |

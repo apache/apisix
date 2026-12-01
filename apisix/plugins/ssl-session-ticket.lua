@@ -40,6 +40,7 @@ local timer_name = "plugin#" .. plugin_name
 local generator_timer_name = "plugin#" .. plugin_name .. "#generator"
 -- how often an unchanged publishing failure is logged again
 local FAILURE_LOG_INTERVAL = 60
+local REVOKE_RETRY_INTERVAL = 1
 
 
 local schema = {
@@ -154,8 +155,23 @@ local last_revision
 local last_ok = false
 local last_err
 local last_err_at = 0
+-- standalone: the configuration version last loaded and its load order
+local loaded_version
+local loaded_order
 -- unloaded by a reload of the plugin list
 local retired = false
+
+
+-- the same failure is logged at most once per FAILURE_LOG_INTERVAL
+local function sync_failed(msg, err)
+    last_ok = false
+    local now = ngx.now()
+    if err ~= last_err or now - last_err_at >= FAILURE_LOG_INTERVAL then
+        core.log.error(msg, ": ", err)
+        last_err = err
+        last_err_at = now
+    end
+end
 
 
 local function sync()
@@ -177,11 +193,27 @@ local function sync()
 
     local item = metadatas:get(plugin_name)
     local value = item and item.value
-    -- standalone orders a record by the configuration version, as it orders a
-    -- deletion, never by the modifiedIndex the record may carry
     local revision = observed
-    if value and core.config.type == "etcd" then
-        revision = tonumber(item.modifiedIndex) or observed
+    if core.config.type == "etcd" then
+        if value then
+            revision = tonumber(item.modifiedIndex) or observed
+        end
+
+    else
+        -- standalone orders a record as it orders a deletion, never by the
+        -- modifiedIndex the record may carry; a file restored from a backup
+        -- brings its older modification time back, so the versions are
+        -- ordered as they are loaded
+        if observed ~= loaded_version then
+            local order, err = state.load_order(observed)
+            if not order then
+                sync_failed("failed to order the configuration version " .. observed, err)
+                return
+            end
+            loaded_version = observed
+            loaded_order = order
+        end
+        revision = loaded_order
     end
 
     if last_ok and value == last_value and revision == last_revision then
@@ -197,14 +229,8 @@ local function sync()
 
     local res, err = state.publish(cand)
     if not res then
-        last_ok = false
-        local now = ngx.now()
-        if err ~= last_err or now - last_err_at >= FAILURE_LOG_INTERVAL then
-            core.log.error("failed to publish the TLS session ticket keys of revision ",
-                           revision, ": ", err)
-            last_err = err
-            last_err_at = now
-        end
+        sync_failed("failed to publish the TLS session ticket keys of revision " .. revision,
+                    err)
         return
     end
 
@@ -238,6 +264,9 @@ local HTTP_RUNS = plugin_name .. "-http-runs"
 
 function _M.init()
     retired = false
+    -- a revocation may have replaced what this module published before it was
+    -- unloaded, while the module itself stayed loaded
+    last_ok = false
     if ngx.config.subsystem == "http" then
         state.set_status(HTTP_RUNS, state.process_generation() or 0)
     end
@@ -280,7 +309,7 @@ local function revoke()
     local ctl = state.read_control()
     if not ctl or ctl.gate ~= "ready" then
         -- nothing is in use
-        return
+        return true
     end
 
     local res, err = state.publish({
@@ -291,13 +320,14 @@ local function revoke()
     })
     if not res then
         core.log.error("failed to revoke the TLS session ticket keys: ", err)
-        return
+        return false
     end
 
     if res == "published" then
         core.log.warn("the ", plugin_name, " plugin is unloaded, the TLS session ticket ",
                       "keys are revoked")
     end
+    return true
 end
 
 
@@ -326,8 +356,16 @@ local function after_unload(premature)
         state.set_status(HTTP_RUNS, false)
     end
 
-    if not other_subsystem_runs() then
-        revoke()
+    if other_subsystem_runs() or revoke() then
+        return
+    end
+
+    -- the keys stay in use until a revocation succeeds or the plugin is loaded
+    -- again
+    local ok, err = ngx.timer.at(REVOKE_RETRY_INTERVAL, after_unload)
+    if not ok then
+        core.log.error("failed to create the timer revoking the TLS session ticket keys: ",
+                       err)
     end
 end
 

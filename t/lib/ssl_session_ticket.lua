@@ -160,6 +160,52 @@ function _M.delete_record()
 end
 
 
+-- write the n-th key alone as an external record
+function _M.put_record(n)
+    local record = require("apisix.plugins.ssl-session-ticket.record")
+    return core.etcd.set(_M.etcd_key, record.build(_M.raws(n), {source = "external",
+                                                                disabled = false}))
+end
+
+
+-- write the plugin lists in /plugins, as with `enable_admin: false`, and wait
+-- until every process reloaded them
+function _M.load_plugins(http, stream)
+    local plugin = require("apisix.plugin")
+    local list = {}
+    if http then
+        table.insert(list, {name = "ssl-session-ticket"})
+    end
+    if stream then
+        table.insert(list, {name = "ssl-session-ticket", stream = true})
+    end
+    local times = plugin.stream_load_times
+    core.etcd.set("/plugins", setmetatable(list, core.json.array_mt))
+    local deadline = ngx.now() + 5
+    repeat
+        ngx.sleep(0.1)
+        ngx.update_time()
+    until plugin.stream_load_times > times or ngx.now() > deadline
+    if plugin.stream_load_times == times then
+        error("the plugin lists are not reloaded")
+    end
+    -- the other processes too
+    ngx.sleep(0.5)
+end
+
+
+-- print the state once it is ready with the n-th key first, or empty without n
+function _M.show(step, n, timeout)
+    local snap = _M.wait_state(function(s)
+        if n then
+            return s.state == "ready" and s.keys[1] == _M.key(n)
+        end
+        return s.state == "empty"
+    end, timeout)
+    ngx.say(step, ": ", snap.state, n and " " .. tostring(snap.keys[1] == _M.key(n)) or "")
+end
+
+
 -- wait until the state satisfies f, returns the last state read
 function _M.wait_state(f, timeout)
     local deadline = ngx.now() + (timeout or 5)

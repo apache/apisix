@@ -217,3 +217,42 @@ ready [k1]
 empty []
 ready [k2]
 empty []
+
+
+
+=== TEST 7: a configuration file restored from a backup is used, also with its older modification time
+--- apisix_yaml
+plugin_metadata:
+  - id: ssl-session-ticket
+    keys:
+      - dGlja2V0LW5hbWUtMDAwMUJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI=
+#END
+--- config
+    location /t {
+        content_by_lua_block {
+            local h = require("lib.ssl_session_ticket")
+            local lfs = require("lfs")
+            local path = require("apisix.core.profile"):yaml_path("apisix")
+
+            local function write(n, mtime)
+                local f = assert(io.open(path, "w"))
+                f:write("plugin_metadata:\n  - id: ssl-session-ticket\n    keys:\n      - ",
+                        h.b64(n), "\n#END\n")
+                f:close()
+                assert(lfs.touch(path, mtime, mtime))
+            end
+
+            local t = ngx.time()
+            h.show("loaded", 1)
+            write(2, t + 100)
+            h.show("changed", 2)
+            -- the backup of the first configuration, with its modification time
+            write(1, t - 100)
+            h.show("restored", 1)
+        }
+    }
+--- response_body
+loaded: ready true
+changed: ready true
+restored: ready true
+--- timeout: 20

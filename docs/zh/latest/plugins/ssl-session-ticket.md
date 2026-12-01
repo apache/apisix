@@ -248,7 +248,7 @@ plugin_metadata:
 #END
 ```
 
-这些密钥视为外部密钥，是否使用由本地的 `enabled` 属性决定，修改按配置版本排序。standalone 模式下 `origin.source` 为 `generated` 的记录无效。
+这些密钥视为外部密钥，是否使用由本地的 `enabled` 属性决定，修改按节点加载配置的顺序生效，因此从备份恢复、修改时间较早的配置文件同样会生效。standalone 模式下 `origin.source` 为 `generated` 的记录无效。
 
 standalone 配置中的密钥是明文，APISIX 不会加密它们，请保护好配置文件。在 API 驱动的 standalone 模式下，`GET /apisix/admin/configs` 按提交时的原样返回配置，其中包括密钥，与该配置中的其他敏感信息一样。
 

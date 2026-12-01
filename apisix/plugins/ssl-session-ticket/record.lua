@@ -32,9 +32,9 @@
 -- Each key is the base64 of 80 random bytes. A record is only written with
 -- every key encrypted with the `apisix.data_encryption` keyring and carrying
 -- the `$ENC$v1$` marker: without data encryption enabled and a private
--- keyring, nothing is written. A stored key is read encrypted (marked), or
--- already decrypted when the config watcher received the record while the
--- plugin was not loaded. The first key issues tickets, all of them decrypt.
+-- keyring, nothing is written. A stored key is read encrypted (marked), also
+-- when the config watcher received the record while the plugin was not loaded
+-- and decrypted it in place. The first key issues tickets, all of them decrypt.
 -- `origin` is only written by APISIX itself (the Admin API and the built-in
 -- generator); a record of a standalone configuration may leave it out.
 --
@@ -212,8 +212,12 @@ local function decode_keys(list, stored)
         end
 
         local raw
-        if stored and data_encryption.has_marker(item) then
-            raw = decrypt_key(item)
+        -- the config watcher decrypts a key itself while the plugin is not
+        -- loaded, and keeps the marked one
+        local marked = stored and (plugin.marked_origin(list, i)
+                                   or data_encryption.has_marker(item) and item)
+        if marked then
+            raw = decrypt_key(marked)
             if not raw then
                 return nil, key_error(i, "can not be decrypted with the data_encryption keyring")
             end
