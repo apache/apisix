@@ -257,6 +257,8 @@ end
 
 
 local function not_found(res)
+    -- a range read may have found other keys: they are not returned
+    res.body.kvs = nil
     res.body.message = "Key not found"
     res.reason = "Not found"
     res.status = 404

@@ -86,6 +86,8 @@ worker 会在一秒内应用新的密钥集合，并在每个新连接到达 Cli
 
 该接管需要 `apisix-nginx-module` 提供这一能力的 APISIX Runtime。使用较早的 APISIX Runtime 时，监听保持之前版本的行为：密钥照常发布，但 TLS 监听不使用它们，Control API 报告 `module_not_active`。
 
+如果 `nginx_config` 的配置片段设置了原生的 `ssl_session_ticket_key`（HTTPS 监听对应 `http_configuration_snippet` 或 `http_server_configuration_snippet`，Stream TLS 监听对应 `stream_configuration_snippet`），该子系统的监听保留 NGINX 原生的 session ticket，使用该密钥文件，不使用共享密钥。`apisix init` 会输出警告。
+
 ## 内置生成
 
 `enabled: true` 且 `key_source: generated` 时，每个执行本地策略的节点的特权进程每隔几秒检查一次密钥：

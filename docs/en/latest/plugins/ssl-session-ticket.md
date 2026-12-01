@@ -86,6 +86,8 @@ The local switch `apisix.ssl.ssl_session_tickets` decides whether the business l
 
 This takeover needs an APISIX Runtime whose `apisix-nginx-module` provides it. With an older APISIX Runtime, the listeners keep the behavior of the previous versions: the keys are published, but the TLS listeners do not use them and the Control API reports `module_not_active`.
 
+When a snippet of `nginx_config` sets the native `ssl_session_ticket_key` (`http_configuration_snippet` or `http_server_configuration_snippet` for the HTTPS listeners, `stream_configuration_snippet` for the Stream TLS listeners), the listeners of that subsystem keep the native session tickets of NGINX with that key file and do not use the shared keys. `apisix init` prints a warning about it.
+
 ## Generated Keys
 
 With `enabled: true` and `key_source: generated`, the privileged agent of every node applying the local policy checks the keys every few seconds:

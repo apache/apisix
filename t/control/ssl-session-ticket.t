@@ -401,3 +401,32 @@ ciphertext: false
 ["<redacted>","<redacted>","<redacted>"]
 ciphertext: false
 --- timeout: 15
+
+
+
+=== TEST 10: a generator that does not report any more is not reported as working
+--- config
+    location /t {
+        content_by_lua_block {
+            local h = require("lib.ssl_session_ticket")
+            local json = require("toolkit.json")
+            local state = require("apisix.session_ticket.state")
+            local generator = require("apisix.plugins.ssl-session-ticket.generator")
+            local function show(step)
+                local _, body = h.req("/v1/ssl_session_ticket", ngx.HTTP_GET)
+                local g = json.decode(body).generator
+                ngx.say(step, ": ", g.executes, " ", g.state, " ", type(g.error) == "string")
+            end
+
+            -- its last report, a minute ago
+            state.set_status(generator.status_name, {executes = true, state = "ok",
+                                                     at = ngx.time() - 60})
+            show("silent")
+            -- the plugin is unloaded
+            generator.stopped()
+            show("stopped")
+        }
+    }
+--- response_body
+silent: true failed true
+stopped: false idle false

@@ -42,6 +42,8 @@ local get_method = ngx.req.get_method
 
 -- the status that the built-in generator saves in the state
 local GENERATOR = "generator"
+-- the generator reports every few seconds
+local GENERATOR_SILENT = 30
 
 -- the public example keyring of conf/config.yaml.example and the defaults
 local DEFAULT_KEYRING = {
@@ -161,13 +163,22 @@ local function generator_status(local_conf, subsystems)
                 error = core.json.null}
     end
 
-    return {
+    local res = {
         executes = st.executes == true,
         state = st.state,
         last_generated_at = type(st.last_generated_at) == "number"
                             and iso_time(st.last_generated_at) or core.json.null,
         error = type(st.error) == "string" and st.error or core.json.null,
     }
+
+    -- the rounds stopped without a word, e.g. the process was killed
+    local silent = type(st.at) == "number" and ngx.time() - st.at
+    if res.executes and silent and silent > GENERATOR_SILENT then
+        res.state = "failed"
+        res.error = "no report from the generator for " .. silent .. " seconds"
+    end
+
+    return res
 end
 
 

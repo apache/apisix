@@ -941,3 +941,141 @@ expired: unavailable the generated keys are not rotated any more, they have expi
 --- error_log
 is unavailable: the generated keys are not rotated any more, they have expired
 --- timeout: 20
+
+
+
+=== TEST 26: the same keys are written again once the keyring encrypts with another key
+--- extra_yaml_config
+apisix:
+  id: ssl-session-ticket-test
+  data_encryption:
+    enable_encrypt_fields: true
+    keyring:
+      - 0123456789abcdef
+      - fedcba9876543210
+plugin_attr:
+  ssl-session-ticket:
+    enabled: true
+    key_source: external
+--- config
+    location /t {
+        content_by_lua_block {
+            local h = require("lib.ssl_session_ticket")
+            local core = require("apisix.core")
+            local de = require("apisix.core.data_encryption")
+            local record = require("apisix.plugins.ssl-session-ticket.record")
+            local new = de.init_iv_tbl({"0123456789abcdef"})
+            local old = de.init_iv_tbl({"fedcba9876543210"})
+            local function current(value)
+                return de.aes_cbc_decrypt(new, value.keys[1]:sub(#de.MARKER + 1)) == h.b64(1)
+            end
+
+            -- stored before the keyring had its new first key
+            core.etcd.set(h.etcd_key, {
+                id = "ssl-session-ticket",
+                keys = {de.MARKER .. de.aes_cbc_encrypt(old, h.b64(1))},
+                origin = {source = "external", disabled = false,
+                          policy = record.policy_fingerprint(record.policy())},
+            })
+            local value, rev = h.record()
+            ngx.say("current key: ", current(value))
+            ngx.say((h.put_keys(1)))
+            local value2, rev2 = h.record()
+            ngx.say("written: ", rev2 > rev, ", current key: ", current(value2))
+            ngx.say((h.put_keys(1)))
+            local _, rev3 = h.record()
+            ngx.say("written again: ", rev3 > rev2)
+            h.delete_record()
+        }
+    }
+--- response_body
+current key: false
+200
+written: true, current key: true
+200
+written again: false
+
+
+
+=== TEST 27: an unchanged set is refused too when the keys can not be stored
+--- extra_yaml_config
+apisix:
+  id: ssl-session-ticket-test
+  data_encryption:
+    enable_encrypt_fields: false
+plugin_attr:
+  ssl-session-ticket:
+    enabled: true
+    key_source: external
+--- config
+    location /t {
+        content_by_lua_block {
+            local h = require("lib.ssl_session_ticket")
+            local core = require("apisix.core")
+            local json = require("toolkit.json")
+            local record = require("apisix.plugins.ssl-session-ticket.record")
+            core.etcd.set(h.etcd_key, {
+                id = "ssl-session-ticket",
+                keys = {h.b64(1)},
+                origin = {source = "external", disabled = false,
+                          policy = record.policy_fingerprint(record.policy())},
+            })
+            local code, body = h.put_keys(1)
+            ngx.say(code, " ", json.decode(body).error_msg)
+            h.delete_record()
+        }
+    }
+--- response_body
+503 refusing to store the keys unencrypted: apisix.data_encryption.enable_encrypt_fields is false
+--- error_log
+apisix.data_encryption.enable_encrypt_fields is false, the TLS session ticket keys cannot be stored
+
+
+
+=== TEST 28: a key that is not found returns none of the keys a range read found
+--- config
+    location /t {
+        content_by_lua_block {
+            local h = require("lib.ssl_session_ticket")
+            local core = require("apisix.core")
+            assert(h.put_keys(1) == 200)
+            -- a prefix of the key of the record
+            local res = assert(core.etcd.get("/plugin_metadata/ssl-session"))
+            local body = core.json.encode(res.body)
+            ngx.say(res.status, " ", body:find("ENC", 1, true) == nil
+                                     and body:find("ssl-session-ticket", 1, true) == nil)
+            h.delete_record()
+        }
+    }
+--- response_body
+404 true
+
+
+
+=== TEST 29: without its shared dict, the plugin starts no timer
+For example with a plain OpenResty, whose template defines no dict for the keys.
+--- config
+    location /t {
+        content_by_lua_block {
+            local timers = require("apisix.timers")
+            local state = require("apisix.session_ticket.state")
+            local plugin = require("apisix.plugins.ssl-session-ticket")
+            local registered = {}
+            local register = timers.register_timer
+            timers.register_timer = function(name, ...)
+                table.insert(registered, name)
+                return register(name, ...)
+            end
+            local dict_name = state.DICT_NAME
+            state.DICT_NAME = "ssl-session-ticket-missing"
+            plugin.init()
+            state.DICT_NAME = dict_name
+            ngx.say("without the dict: ", #registered)
+            plugin.init()
+            timers.register_timer = register
+            ngx.say("with the dict: ", #registered > 0)
+        }
+    }
+--- response_body
+without the dict: 0
+with the dict: true

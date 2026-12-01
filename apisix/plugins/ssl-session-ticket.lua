@@ -192,8 +192,16 @@ local function sync_failed(msg, err)
 end
 
 
+-- a file that can not be read is not current: nothing is ordered until it is
 local function is_current_file(version)
     return core.config.file_version() == version
+end
+
+
+-- checked again with the writer lock held: the plugin may be unloaded while
+-- its round waits for the lock
+local function is_live()
+    return not retired and not ngx.worker.exiting()
 end
 
 
@@ -222,11 +230,12 @@ local function sync()
             revision = tonumber(item.modifiedIndex) or observed
         end
 
-    elseif core.config.file_version and core.config.file_version() then
+    elseif core.config.file_version and core.config.file_version() ~= false then
         -- standalone orders a record as it orders a deletion, never by the
         -- modifiedIndex the record may carry. A file restored from a backup
         -- brings its older modification time back, so the versions of a file
-        -- are ordered as the node loads them.
+        -- are ordered as the node loads them; the API-driven configuration
+        -- has a monotonic version.
         if observed ~= loaded_version then
             local order, err = state.load_order(observed, is_current_file)
             if order == nil then
@@ -257,7 +266,7 @@ local function sync()
     local cand = to_candidate(value, revision, expired)
     cand.generation = state.process_generation()
 
-    local res, err = state.publish(cand)
+    local res, err = state.publish(cand, is_live)
     if not res then
         sync_failed("failed to publish the TLS session ticket keys of revision " .. revision,
                     err)
@@ -298,6 +307,15 @@ function _M.init()
     -- a revocation may have replaced what this module published before it was
     -- unloaded, while the module itself stayed loaded
     last_ok = false
+    if not ngx.shared[state.DICT_NAME] then
+        -- only the template of APISIX Runtime defines it
+        if ngx.worker.id() == 0 then
+            core.log.warn("the shared dict '", state.DICT_NAME, "' is not defined, the ",
+                          plugin_name, " plugin needs APISIX Runtime")
+        end
+        return
+    end
+
     if ngx.config.subsystem == "http" then
         state.set_status(HTTP_RUNS, state.process_generation() or 0)
     end
@@ -337,6 +355,11 @@ end
 
 -- No source confirms the keys any more: turn them off.
 local function revoke()
+    if not ngx.shared[state.DICT_NAME] then
+        -- nothing was ever published
+        return true
+    end
+
     local res, err = state.revoke(state.process_generation())
     if not res then
         core.log.error("failed to revoke the TLS session ticket keys: ", err)
@@ -374,6 +397,7 @@ local function after_unload(premature)
     unregister_timers()
     if ngx.config.subsystem == "http" then
         state.set_status(HTTP_RUNS, false)
+        generator.stopped()
     end
 
     if other_subsystem_runs() or revoke() then

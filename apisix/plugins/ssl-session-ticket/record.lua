@@ -381,6 +381,30 @@ end
 
 
 --- Whether two lists of raw keys are the same, in the same order.
+--- Whether every key of a stored record is encrypted with the key of the
+-- keyring that encrypts now: a record of an older one is to be written again.
+function _M.encrypted_with_current(value)
+    local first = get_keyring()[1]
+    if not first or type(value) ~= "table" or type(value.keys) ~= "table" then
+        return false
+    end
+
+    for _, item in ipairs(value.keys) do
+        if type(item) ~= "string" or not data_encryption.has_marker(item) then
+            return false
+        end
+
+        local plain = data_encryption.aes_cbc_decrypt({first}, str_sub(item, #MARKER + 1))
+        local raw = plain and decode_base64(plain)
+        if not raw or #raw ~= KEY_SIZE then
+            return false
+        end
+    end
+
+    return true
+end
+
+
 function _M.same_keys(a, b)
     if #a ~= #b then
         return false

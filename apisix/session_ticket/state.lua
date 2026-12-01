@@ -470,7 +470,11 @@ local function encode_snapshot(epoch, seq, cand, published_at)
 end
 
 
-local function do_publish(dict, cand, published_at)
+local function do_publish(dict, cand, published_at, is_valid)
+    if is_valid and not is_valid() then
+        return "stale"
+    end
+
     local ctl = decode_ctl(dict:get(CTL_KEY))
     if not ctl then
         return nil, "invalid control record"
@@ -575,15 +579,19 @@ end
 --
 -- Must run in a context where it may sleep briefly (e.g. a timer).
 --
+-- @tparam table cand the candidate
+-- @tparam function|nil is_valid tells, with the writer lock held, whether the
+-- producer may still publish (e.g. its plugin is not unloaded meanwhile); it
+-- must not yield. "stale" when it does not.
 -- @treturn string|nil "published", "duplicate", "stale" or "watermark"
 -- @treturn string|nil the error
-function _M.publish(cand)
+function _M.publish(cand, is_valid)
     local ok, err = check_candidate(cand)
     if not ok then
         return nil, err
     end
 
-    return with_lock(do_publish, cand, now())
+    return with_lock(do_publish, cand, now(), is_valid)
 end
 
 

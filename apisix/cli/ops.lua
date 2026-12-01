@@ -36,6 +36,7 @@ local print = print
 local type = type
 local tostring = tostring
 local tonumber = tonumber
+local select = select
 local io_open = io.open
 local execute = os.execute
 local os_rename = os.rename
@@ -172,6 +173,26 @@ local function parse_listen_addr(addr)
     end
 
     return ip, port, port
+end
+
+
+-- Whether a snippet of nginx_config sets the native session ticket keys, which
+-- conflict with the takeover of the keys: the business listeners of that
+-- subsystem then keep the native session tickets of NGINX.
+local function sets_ticket_key(...)
+    for i = 1, select("#", ...) do
+        local snippet = select(i, ...)
+        if type(snippet) == "string" then
+            for line in snippet:gmatch("[^\n]+") do
+                line = line:gsub("#.*", "")
+                if line:find("%f[%w_]ssl_session_ticket_key%f[^%w_]") then
+                    return true
+                end
+            end
+        end
+    end
+
+    return false
 end
 
 
@@ -849,6 +870,23 @@ Please modify "admin_key" in conf/config.yaml .
         zipkin_set_ngx_var = yaml_conf.plugin_attr["zipkin"].set_ngx_var
     end
 
+    local http_takeover = env.ssl_session_ticket_takeover
+    local stream_takeover = env.ssl_session_ticket_takeover
+    local ngx_conf = yaml_conf.nginx_config or {}
+    if http_takeover and sets_ticket_key(ngx_conf.http_configuration_snippet,
+                                         ngx_conf.http_server_configuration_snippet) then
+        http_takeover = false
+        stderr:write("WARNING: nginx_config sets ssl_session_ticket_key, the business ",
+                     "HTTPS listeners keep the native session tickets and do not use ",
+                     "the keys of the ssl-session-ticket plugin\n")
+    end
+    if stream_takeover and sets_ticket_key(ngx_conf.stream_configuration_snippet) then
+        stream_takeover = false
+        stderr:write("WARNING: nginx_config sets ssl_session_ticket_key, the Stream TLS ",
+                     "listeners keep the native session tickets and do not use the keys ",
+                     "of the ssl-session-ticket plugin\n")
+    end
+
     -- Using template.render
     local sys_conf = {
         lua_path = env.pkg_path_org,
@@ -857,7 +895,8 @@ Please modify "admin_key" in conf/config.yaml .
         apisix_lua_home = env.apisix_home,
         deployment_role = env.deployment_role,
         use_apisix_base = env.use_apisix_base,
-        ssl_session_ticket_takeover = env.ssl_session_ticket_takeover,
+        ssl_session_ticket_takeover = http_takeover,
+        stream_ssl_session_ticket_takeover = stream_takeover,
         error_log = {level = "warn"},
         enable_http = enable_http,
         enable_stream = enable_stream,

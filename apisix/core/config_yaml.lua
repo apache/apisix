@@ -531,16 +531,21 @@ function _M.close(self)
 end
 
 
---- The version of the configuration file now: its modification time, nil
--- when the Admin API drives the configuration. A process tells with it whether
--- the version it has loaded is still the current one.
+--- The version of the configuration file now: its modification time, false
+-- when the Admin API drives the configuration, nil and the error when the file
+-- can not be read. A process tells with it whether the version it has loaded
+-- is still the current one.
 function _M.file_version()
     if is_use_admin_api() then
-        return nil
+        return false
     end
 
-    local attributes = lfs.attributes(config_file.path)
-    return attributes and attributes.modification
+    local attributes, err = lfs.attributes(config_file.path)
+    if not attributes then
+        return nil, err
+    end
+
+    return attributes.modification
 end
 
 

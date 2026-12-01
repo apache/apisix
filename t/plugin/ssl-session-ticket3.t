@@ -256,3 +256,38 @@ loaded: ready true
 changed: ready true
 restored: ready true
 --- timeout: 20
+
+
+
+=== TEST 8: a configuration file missing for a while does not order the next one before it
+--- apisix_yaml
+plugin_metadata:
+  - id: ssl-session-ticket
+    keys:
+      - dGlja2V0LW5hbWUtMDAwMUJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI=
+#END
+--- config
+    location /t {
+        content_by_lua_block {
+            local h = require("lib.ssl_session_ticket")
+            local lfs = require("lfs")
+            local path = require("apisix.core.profile"):yaml_path("apisix")
+
+            h.show("loaded", 1)
+            -- replaced by a tool that removes the file first
+            assert(os.rename(path, path .. ".old"))
+            ngx.sleep(2.5)
+            local f = assert(io.open(path, "w"))
+            f:write("plugin_metadata:\n  - id: ssl-session-ticket\n    keys:\n      - ",
+                    h.b64(2), "\n#END\n")
+            f:close()
+            os.remove(path .. ".old")
+            h.show("replaced", 2)
+        }
+    }
+--- response_body
+loaded: ready true
+replaced: ready true
+--- error_log
+attributes
+--- timeout: 20

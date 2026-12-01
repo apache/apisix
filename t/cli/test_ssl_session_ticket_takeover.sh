@@ -150,6 +150,32 @@ if ssl_session_ticket_takeover; then
     check true on off off 1
     check false off off off 1
     echo "passed: the business TLS listeners take over their session ticket keys"
+
+    # a native key file set in a snippet keeps the native session tickets of
+    # the listeners of that subsystem, which would conflict with the takeover
+    head -c 80 /dev/urandom > logs/ticket.key
+    write_conf true
+    echo "
+nginx_config:
+    http_server_configuration_snippet: |
+        ssl_session_ticket_key $PWD/logs/ticket.key;
+    stream_configuration_snippet: |
+        ssl_session_ticket_key $PWD/logs/ticket.key;
+" >> conf/config.yaml
+    out=$(make init 2>&1)
+    for listeners in "business HTTPS" "Stream TLS"; do
+        if ! echo "$out" | grep -q "the $listeners listeners keep the native session tickets"; then
+            echo "failed: no warning about the native keys of the $listeners listeners"
+            exit 1
+        fi
+    done
+    expect "listen 0[.]0[.]0[.]0:9443 +ssl +default_server" on 0
+    expect "listen 9100 +ssl" none 0
+    expect "listen unix:[^ ]*stls-t[0-9]*[.]sock +ssl" none 0
+    make run
+    sleep 1
+    make stop
+    echo "passed: a native key file keeps the native session tickets"
 else
     # as before: native tickets on the business HTTPS listener and the Admin
     # API when explicitly asked, Stream TLS at the native default
@@ -158,3 +184,12 @@ else
     check false off off none 0
     echo "passed: without the takeover, the session tickets are native"
 fi
+
+# a string is not a boolean, even "false"
+write_conf '"false"'
+out=$(make init 2>&1 || true)
+if ! echo "$out" | grep -q 'property "ssl_session_tickets" validation failed'; then
+    echo "failed: the string \"false\" is accepted as apisix.ssl.ssl_session_tickets"
+    exit 1
+fi
+echo "passed: apisix.ssl.ssl_session_tickets must be a boolean"

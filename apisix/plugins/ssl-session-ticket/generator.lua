@@ -390,6 +390,13 @@ local function report(executes, st, err, generated_at, now)
 end
 
 
+--- Report that this node no longer runs the rounds: the plugin is unloaded.
+function _M.stopped()
+    last_report = {}
+    report(false, "idle", nil, nil, ngx.time())
+end
+
+
 --- One complete pass as of `now`: register the policy of this node, check
 -- that the other nodes agree, run a round and save the status.
 function _M.run(now)

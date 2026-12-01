@@ -343,7 +343,7 @@ curl http://127.0.0.1:9090/v1/ssl_session_ticket
 | updated_at、updated_at_sec_ago | 本节点发布该目标的时间（UTC）及距今的秒数，不作为健康指标。 |
 | workers             | 本节点的 worker 进程，无论服务几个子系统，每个进程只计一次，仍在退出中的进程也计入：其所有业务 TLS context 都使用当前目标时为 `applied`，其中一个失败时为 `failed`，否则为 `pending`。 |
 | subsystems          | 按子系统（`http`、`stream`）分项：`applicable`（是否有业务 TLS context）、`status` 与 `reason`、`contexts`（一个 worker 的业务 TLS context 数量）、`workers`（当前配置的 worker 进程，包括尚未报告的进程）以及 `draining`（仍在运行的旧配置的 worker 进程）。未启用的子系统为 `off` 且不适用。 |
-| generator           | 在执行本地策略的使用 etcd 的 `traditional`、`control_plane` 节点上，包括 `executes`（本节点是否生成密钥）、`state`（不生成时为 `idle`，以及 `ok`、节点策略不一致时的 `conflict` 或 `failed`）、`last_generated_at`（上次生成密钥的时间，UTC）和 `error`。其他节点为 `null`。 |
+| generator           | 在执行本地策略的使用 etcd 的 `traditional`、`control_plane` 节点上，包括 `executes`（本节点是否生成密钥）、`state`（不生成时为 `idle`，以及 `ok`、节点策略不一致时的 `conflict` 或 `failed`，生成器超过 30 秒未上报时也为 `failed`）、`last_generated_at`（上次生成密钥的时间，UTC）和 `error`。其他节点为 `null`。 |
 | warnings            | 不影响 status 的安全告警：`encryption_disabled` 或 `default_keyring`。 |
 | last_apply_error    | 最近一次失败的原因，从不包含密钥。 |
 

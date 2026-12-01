@@ -889,3 +889,42 @@ published
 published
 published
 empty 0
+
+
+
+=== TEST 20: a round that waited for the lock while its plugin was unloaded writes nothing back
+--- config
+    location /t {
+        content_by_lua_block {
+            local h = require("lib.ssl_session_ticket")
+            local state = require("apisix.session_ticket.state")
+            local dict = ngx.shared[state.DICT_NAME]
+            local gen = state.process_generation()
+
+            local base = (state.read_control() or {}).revision or 0
+            local cand = {state = "ready", record = true, source = "external",
+                          revision = base + 100, keys = h.raws(1), generation = gen}
+            ngx.say((state.publish(cand)))
+
+            local retired = false
+            dict:delete("lock")
+            assert(dict:safe_add("lock", "held", 5))
+            -- the round of the plugin waits for the lock
+            local th = ngx.thread.spawn(state.publish, cand, function()
+                return not retired
+            end)
+            -- the plugin is unloaded, its revocation takes the lock first
+            retired = true
+            dict:delete("lock")
+            ngx.say((state.revoke(gen)))
+            local _, res, err = ngx.thread.wait(th)
+            ngx.say(res or err)
+            local snap = state.read()
+            ngx.say(snap.state, " ", #snap.keys)
+        }
+    }
+--- response_body
+published
+published
+stale
+empty 0
