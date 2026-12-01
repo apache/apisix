@@ -26,7 +26,6 @@
 -- built follow on_build_pending.
 local core = require("apisix.core")
 local plugin = require("apisix.plugin")
-local consumer_group = require("apisix.consumer_group")
 local process = require("ngx.process")
 local directives = require("apisix.plugins.coraza-waf.directives")
 local request = require("apisix.plugins.coraza-waf.request")
@@ -38,11 +37,13 @@ local get_phase = ngx.get_phase
 local require = require
 local pcall = pcall
 local ipairs = ipairs
+local pairs = pairs
 local tonumber = tonumber
 local setmetatable = setmetatable
 local tostring = tostring
 local collectgarbage = collectgarbage
 local concat = table.concat
+local str_match = string.match
 
 local ASYNC_OPTS = { async = true }
 
@@ -324,8 +325,6 @@ local function check_rule_sets(coraza)
 end
 
 
-local YIELD_PHASES = { timer = true, rewrite = true }
-
 local function build(p)
     local coraza, err = load()
     if not coraza then
@@ -335,18 +334,12 @@ local function build(p)
 
     local rs = rule_sets[p.directives]
     -- A sync build must know whether the rules compile. After a reload from
-    -- async, a rule set of the same directives may still be building: wait
-    -- for it where the phase can yield (the config sync timer), so that one
-    -- handle serves them all, and build another one only if that fails.
-    if rs and not async and rs.state == "building" and YIELD_PHASES[get_phase()] then
-        local ready = coraza.wait(rs, p.build_wait_timeout)
-        if ready or rs.state == "failed" then
-            rs = ready or rs
-        else
-            rs = nil
-        end
-    end
+    -- async, a rule set of the same directives may still be building: build
+    -- another one instead of waiting, as waiting would yield in the middle
+    -- of a configuration sync, and move the configurations holding the one
+    -- in flight to it, so that one handle stays.
     if not rs or (not async and rs.state == "building") then
+        local in_flight = rs
         local reason
         rs, reason, err = coraza.new(p.directives, async and ASYNC_OPTS or nil)
         if not rs then
@@ -360,6 +353,13 @@ local function build(p)
             return
         end
         rule_sets[p.directives] = rs
+        if in_flight then
+            for _, q in pairs(prepared) do
+                if q.rule_set == in_flight then
+                    q.rule_set = rs
+                end
+            end
+        end
         check_rule_sets(coraza)
     end
 
@@ -377,7 +377,6 @@ local function prepare(conf)
         p = {
             directives = directives.build(conf),
             media_type_allowed = request.media_type_matcher(conf.request_body.content_types),
-            build_wait_timeout = conf.build_wait_timeout,
         }
         prepared[conf] = p
     end
@@ -571,23 +570,24 @@ local function unready(conf, ctx, p)
 end
 
 
--- The plugins of a consumer group run after authentication, with the
--- configuration table of the group.
-local function from_consumer_group(conf, ctx)
-    local group_id = ctx.consumer and ctx.consumer.group_id
-    if not group_id then
-        return false
-    end
-    local group = consumer_group.get(group_id)
-    local plugins = group and group.value.plugins
-    return plugins ~= nil and plugins[plugin_name] == conf
+local CONSUMER_RESOURCES = { consumers = true, credentials = true, consumer_groups = true }
+
+-- The plugins of consumers and consumer groups run after authentication. A
+-- copy with resolved secrets keeps the parent of the configuration.
+local function on_consumer(conf)
+    local meta = conf._meta
+    local parent = meta and meta._parent
+    local key = parent and parent.resource_key
+    return key ~= nil and CONSUMER_RESOURCES[str_match(key, "/([^/]+)/[^/]+$")] ~= nil
 end
 
 
 function _M.rewrite(conf, ctx)
-    if from_consumer_group(conf, ctx) then
+    -- before prepare(): a consumer loaded while the plugin was disabled has
+    -- a configuration that was never checked
+    if on_consumer(conf) then
         return inspection_error(conf, ctx, "consumer_scope",
-                                "coraza-waf is not supported on consumer groups")
+                                "coraza-waf is not supported on consumers or consumer groups")
     end
 
     local p = prepare(conf)

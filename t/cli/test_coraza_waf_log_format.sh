@@ -29,7 +29,12 @@ trap 'rm -rf "$work"' EXIT
 for d in apisix bin deps; do
     ln -s "$src/$d" "$work/$d"
 done
-cp -R "$src/conf" "$work/conf"
+# only the base files, followed if they are links, and no config.yaml or
+# .customized_config_path that would point the CLI elsewhere
+mkdir "$work/conf"
+for f in mime.types cert; do
+    cp -RL "$src/conf/$f" "$work/conf/$f"
+done
 cd "$work"
 
 # access_log_format may refer to the $coraza_waf_* variables in every

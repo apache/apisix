@@ -14,6 +14,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 #
+BEGIN {
+    $ENV{CORAZA_WAF_TAG} = "attack-sqli";
+}
+
 use t::APISIX 'no_plan';
 
 repeat_each(1);
@@ -2495,7 +2499,7 @@ failed to build the rule set
 
 
 
-=== TEST 83: after a reload from async to sync, an update with the same valid rules shares the build in flight
+=== TEST 83: after a reload from async to sync, an update with the same valid rules does not wait for the build in flight
 --- extra_yaml_config
 plugin_attr:
   coraza-waf:
@@ -2529,10 +2533,13 @@ plugin_attr:
             ngx.sleep(1)
 
             -- a new route 2 takes the same rules while the build is held: the sync
-            -- check waits for that build instead of compiling a second copy
+            -- check compiles them instead of waiting in the config sync, so the
+            -- update is applied at once, and route 1 moves to that rule set
             code, body = waf.route(2, good, {uri = "/hello1"})
             assert(code < 300, body)
             ngx.sleep(0.3)
+            waf.show("route 2 while held", waf.hit("/hello1"))
+            waf.show("route 1 while held", waf.hit("/hello"))
             waf.release("hold-84")
             ngx.sleep(1)
             waf.show("route 1", waf.hit("/hello"))
@@ -2544,6 +2551,8 @@ plugin_attr:
         }
     }
 --- response_body
+route 2 while held: 200 detected 10842 nil
+route 1 while held: 200 detected 10842 nil
 route 1: 200 detected 10842 nil
 route 2: 200 detected 10842 nil
 rule sets: 1
@@ -2617,7 +2626,7 @@ X-WAF-status: error
 X-WAF-error: consumer_scope
 X-WAF-rule_ids:
 --- error_log
-coraza-waf: consumer_scope: coraza-waf is not supported on consumer groups
+coraza-waf: consumer_scope: coraza-waf is not supported on consumers or consumer groups
 
 
 
@@ -2642,3 +2651,100 @@ coraza-waf: consumer_scope: coraza-waf is not supported on consumer groups
 route and group: 200 detected 10881 nil
 --- no_error_log
 consumer_scope
+
+
+
+=== TEST 88: a consumer group configuration with a secret reference, which requests get resolved in a copy
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+            local json = require("toolkit.json")
+            local waf = require("lib.coraza_waf")
+            local code, body = t('/apisix/admin/consumer_groups/waf', ngx.HTTP_PUT, json.encode({
+                plugins = {
+                    ["coraza-waf"] = {
+                        crs = {disabled_rule_tags = {"$env://CORAZA_WAF_TAG"}},
+                        custom_rules = {waf.rule(10881)},
+                        on_inspection_error = "reject",
+                    },
+                },
+            }))
+            assert(code < 300, body)
+            code, body = t('/apisix/admin/consumers', ngx.HTTP_PUT,
+                [[{"username":"jack","group_id":"waf","plugins":{"key-auth":{"key":"auth-one"}}}]])
+            assert(code < 300, body)
+            code, body = t('/apisix/admin/routes/1', ngx.HTTP_PUT, json.encode({
+                uri = "/hello",
+                plugins = waf.plugins(nil, {key_auth = true}),
+                upstream = {type = "roundrobin", nodes = {["127.0.0.1:1980"] = 1}},
+            }))
+            assert(code < 300, body)
+            ngx.sleep(0.5)
+            waf.show("group", waf.hit("/hello", {headers = {apikey = "auth-one"}}))
+            t("/apisix/admin/routes/1", ngx.HTTP_DELETE)
+            t("/apisix/admin/consumers/jack", ngx.HTTP_DELETE)
+            t("/apisix/admin/consumer_groups/waf", ngx.HTTP_DELETE)
+        }
+    }
+--- response_body
+group: 503 error nil consumer_scope
+--- error_log
+coraza-waf: consumer_scope
+
+
+
+=== TEST 89: a consumer loaded while the plugin was disabled is not inspected once it is enabled
+--- extra_yaml_config
+plugins:
+  - real-ip
+  - key-auth
+  - serverless-post-function
+--- config
+    location /t {
+        content_by_lua_block {
+            local core = require("apisix.core")
+            local t = require("lib.test_admin").test
+            local json = require("toolkit.json")
+            local waf = require("lib.coraza_waf")
+            local code, body = t('/apisix/admin/consumers', ngx.HTTP_PUT,
+                [[{"username":"jack","plugins":{"key-auth":{"key":"auth-one"}}}]])
+            assert(code < 300, body)
+            -- the Admin API does not take a disabled plugin: add it in etcd,
+            -- where another node may have written it
+            local res = assert(core.etcd.get("/consumers/jack"))
+            local consumer = res.body.node.value
+            consumer.plugins["coraza-waf"] = {custom_rules = {waf.rule(10891)}}
+            assert(core.etcd.set("/consumers/jack", consumer))
+            code, body = t('/apisix/admin/routes/1', ngx.HTTP_PUT, json.encode({
+                uri = "/hello",
+                plugins = waf.plugins(nil, {key_auth = true}),
+                upstream = {type = "roundrobin", nodes = {["127.0.0.1:1980"] = 1}},
+            }))
+            assert(code < 300, body)
+            ngx.sleep(0.5)
+            waf.show("disabled", waf.hit("/hello", {headers = {apikey = "auth-one"}}))
+
+            local path = require("apisix.core.profile"):yaml_path("config")
+            local f = assert(io.open(path))
+            local yaml = f:read("*a"):gsub("  %- serverless%-post%-function",
+                                           "  - serverless-post-function\n  - coraza-waf")
+            f:close()
+            f = assert(io.open(path, "w"))
+            f:write(yaml)
+            f:close()
+            code, body = t("/apisix/admin/plugins/reload", ngx.HTTP_PUT)
+            assert(code < 300, body)
+            ngx.sleep(1)
+            waf.show("enabled", waf.hit("/hello", {headers = {apikey = "auth-one"}}))
+            t("/apisix/admin/routes/1", ngx.HTTP_DELETE)
+            t("/apisix/admin/consumers/jack", ngx.HTTP_DELETE)
+        }
+    }
+--- response_body
+disabled: 200 nil nil nil
+enabled: 200 error nil consumer_scope
+--- error_log
+coraza-waf: consumer_scope
+--- no_error_log
+attempt to index
