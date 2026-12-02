@@ -1,0 +1,19 @@
+{
+  "status": "report",
+  "transformed_payload": null,
+  "findings": [
+    {
+      "source": {
+        "kind": "detector",
+        "plugin": "toxicity",
+        "detector_id": "det-toxicity",
+        "detector_name": "Toxicity Detection"
+      },
+      "signal": { "type": "toxicity", "confidence": 0.4 },
+      "outcome": { "action": "report" },
+      "not_executed": false
+    }
+  ],
+  "trace_id": "trace-report",
+  "request_id": "req-report"
+}

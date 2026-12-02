@@ -114,6 +114,7 @@ ai-aws-content-moderation
 ai-rate-limiting
 ai-aliyun-content-moderation
 ai-lakera-guard
+ai-neuraltrust-guard
 proxy-mirror
 graphql-proxy-cache
 proxy-rewrite

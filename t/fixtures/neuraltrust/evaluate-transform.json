@@ -1,0 +1,19 @@
+{
+  "status": "transform",
+  "transformed_payload": { "input": "[REDACTED]" },
+  "findings": [
+    {
+      "source": {
+        "kind": "detector",
+        "plugin": "dlp",
+        "detector_id": "det-dlp",
+        "detector_name": "Data Loss Prevention"
+      },
+      "signal": { "type": "pii", "confidence": 0.91 },
+      "outcome": { "action": "transform" },
+      "not_executed": false
+    }
+  ],
+  "trace_id": "trace-transform",
+  "request_id": "req-transform"
+}
