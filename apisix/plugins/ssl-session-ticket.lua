@@ -94,19 +94,7 @@ local function observed_revision(metadatas)
 end
 
 
--- generated keys expire without the record changing, see the generator
-local function is_expired(value)
-    local origin = type(value) == "table" and value.origin
-    if type(origin) ~= "table" or origin.source ~= "generated" then
-        return false
-    end
-
-    local expires_at = tonumber(origin.expires_at)
-    return expires_at ~= nil and ngx.time() >= expires_at
-end
-
-
-local function to_candidate(value, revision, expired)
+local function to_candidate(value, revision)
     if value == nil then
         return {state = "empty", record = false, revision = revision}
     end
@@ -115,11 +103,6 @@ local function to_candidate(value, revision, expired)
     local rec, err = record.parse(value, {standalone = standalone})
     if not rec then
         return {state = "unavailable", record = true, revision = revision, error = err}
-    end
-
-    if expired and not rec.disabled then
-        return {state = "unavailable", record = true, revision = revision,
-                error = "the generated keys are not rotated any more, they have expired"}
     end
 
     local disabled = rec.disabled
@@ -154,7 +137,6 @@ end
 -- read of the control record
 local last_value
 local last_revision
-local last_expired = false
 local last_ok = false
 local last_err
 local last_err_at = 0
@@ -237,10 +219,7 @@ local function sync()
         revision = loaded_order
     end
 
-    local expired = is_expired(value)
-    if last_ok and value == last_value and revision == last_revision
-       and expired == last_expired
-    then
+    if last_ok and value == last_value and revision == last_revision then
         local ctl = state.read_control()
         if ctl and (ctl.gate == "ready" or ctl.revision > revision) then
             return
@@ -248,7 +227,7 @@ local function sync()
         -- a failed or pending target: retry the same input
     end
 
-    local cand = to_candidate(value, revision, expired)
+    local cand = to_candidate(value, revision)
     cand.generation = state.process_generation()
 
     local res, err = state.publish(cand, is_live)
@@ -260,7 +239,6 @@ local function sync()
 
     last_value = value
     last_revision = revision
-    last_expired = expired
     last_ok = true
     last_err = nil
 

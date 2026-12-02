@@ -24,9 +24,7 @@
 --         "origin": {
 --             "source": "generated",
 --             "disabled": false,
---             "generated_at": 1793072518,
---             "expires_at": 1793140918,
---             "policy": "3f2a9c1e"
+--             "generated_at": 1793072518
 --         }
 --     }
 --
@@ -83,8 +81,6 @@ local origin_schema = {
         source = {type = "string", enum = {"generated", "external"}},
         disabled = {type = "boolean"},
         generated_at = {type = "integer", minimum = 0},
-        expires_at = {type = "integer", minimum = 0},
-        policy = {type = "string", maxLength = 64},
     },
     required = {"source", "disabled"},
 }
@@ -349,50 +345,6 @@ function _M.build(keys, origin)
         keys = setmetatable(list, core.json.array_mt),
         origin = origin,
     }
-end
-
-
---- Whether two lists of raw keys are the same, in the same order.
---- Whether every key of a stored record is stored as it would be now: in
--- clear text, or encrypted with the key of the keyring that encrypts now. A
--- record stored otherwise is to be written again.
-function _M.stored_as_current(value)
-    if type(value) ~= "table" or type(value.keys) ~= "table" then
-        return false
-    end
-
-    local ring = storing_ring()
-    for _, item in ipairs(value.keys) do
-        if type(item) ~= "string" or data_encryption.has_marker(item) ~= (ring ~= nil) then
-            return false
-        end
-
-        local plain = item
-        if ring then
-            plain = data_encryption.aes_cbc_decrypt({ring[1]}, str_sub(item, #MARKER + 1))
-        end
-        local raw = plain and decode_base64(plain)
-        if not raw or #raw ~= KEY_SIZE then
-            return false
-        end
-    end
-
-    return true
-end
-
-
-function _M.same_keys(a, b)
-    if #a ~= #b then
-        return false
-    end
-
-    for i = 1, #a do
-        if a[i] ~= b[i] then
-            return false
-        end
-    end
-
-    return true
 end
 
 

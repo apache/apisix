@@ -84,16 +84,13 @@ local function new_key(names)
 end
 
 
--- A set that is not rotated any more, for example while the nodes do not
--- share the same policy, expires when a set rotated in time would no longer
--- hold any of its keys.
-local function generated_origin(gen, generated_at, fingerprint)
+-- generated_at: when the first key was generated, the start of the period
+-- that decides the next rotation
+local function generated_origin(generated_at)
     return {
         source = "generated",
         disabled = false,
         generated_at = generated_at,
-        expires_at = generated_at + gen.max_keys * gen.rotation_interval,
-        policy = fingerprint,
     }
 end
 
@@ -108,13 +105,12 @@ end
 
 
 -- what the record should become under the local policy, nil if nothing
-local function next_record(policy, cur, now, fingerprint)
+local function next_record(policy, cur, now)
     if not policy.enabled then
         if cur and not cur.disabled then
             -- the keys stay, the data plane stops using them
             local origin = core.table.clone(cur.origin)
             origin.disabled = true
-            origin.policy = fingerprint
             return {keys = cur.keys, origin = origin}, "disabled"
         end
 
@@ -131,14 +127,14 @@ local function next_record(policy, cur, now, fingerprint)
             -- generated keys are not external ones: wait for the caller's
             return {
                 keys = {},
-                origin = {source = "external", disabled = false, policy = fingerprint},
+                origin = {source = "external", disabled = false},
             }, "switched"
         end
 
         if cur.disabled then
             return {
                 keys = cur.keys,
-                origin = {source = "external", disabled = false, policy = fingerprint},
+                origin = {source = "external", disabled = false},
             }, "enabled"
         end
 
@@ -155,7 +151,7 @@ local function next_record(policy, cur, now, fingerprint)
 
         return {
             keys = {key},
-            origin = generated_origin(gen, now, fingerprint),
+            origin = generated_origin(now),
         }, cur and "switched" or "initialized"
     end
 
@@ -163,7 +159,7 @@ local function next_record(policy, cur, now, fingerprint)
     if cur.disabled then
         return {
             keys = cur.keys,
-            origin = generated_origin(gen, generated_at, fingerprint),
+            origin = generated_origin(generated_at),
         }, "enabled"
     end
 
@@ -182,7 +178,7 @@ local function next_record(policy, cur, now, fingerprint)
 
         return {
             keys = keys,
-            origin = generated_origin(gen, now, fingerprint),
+            origin = generated_origin(now),
         }, "rotated"
     end
 
@@ -194,7 +190,7 @@ local function next_record(policy, cur, now, fingerprint)
 
         return {
             keys = keys,
-            origin = generated_origin(gen, generated_at, fingerprint),
+            origin = generated_origin(generated_at),
         }, "truncated"
     end
 
@@ -237,8 +233,7 @@ function _M.round(policy, now)
         end
     end
 
-    local fingerprint = record.policy_fingerprint(policy)
-    local target, outcome, gen_err = next_record(policy, cur, now, fingerprint)
+    local target, outcome, gen_err = next_record(policy, cur, now)
     local generated_at = cur and cur.source == "generated" and cur.origin.generated_at or nil
     if not target then
         if gen_err then

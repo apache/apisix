@@ -95,10 +95,10 @@ With `enabled: true` and `key_source: generated`, the privileged agent of every 
 * Without keys, it generates the first one, from a cryptographically secure random generator.
 * When `rotation_interval` seconds have passed since the keys were last generated, it adds a new key in front, which issues the tickets from then on, and removes the oldest keys beyond `max_keys`. With the defaults, a key issues tickets for an hour and then decrypts them for 18 more hours.
 * The time of the last generation is saved with the keys: restarting a node does not restart the period, and a node that comes back after a long stop rotates the keys once, not once per missed period.
-* Keys that are not rotated for `max_keys` × `rotation_interval` seconds (19 hours with the defaults), for example while the nodes do not share the same policy, expire: every node stops using them, the business listeners issue and accept no stateless ticket, and the Control API reports them as unavailable until the next rotation.
+* While no node rotates the keys, for example while the nodes do not share the same policy, every node keeps using the last keys. The Control API reports the state of the generator, see [Status](#status).
 * Lowering `max_keys` removes the keys beyond it at once.
 
-The nodes write the keys with an etcd transaction against the revision they have read: when several nodes are due at the same time, only one of them writes and the others read its keys. If a node fails to generate or to encrypt a key, or cannot store the keys encrypted, see [Security](#security), it writes nothing and the keys in use stay as they are.
+The nodes write the keys with an etcd transaction against the revision they have read: when several nodes are due at the same time, only one of them writes and the others read its keys. If a node fails to generate or to encrypt a key, it writes nothing and the keys in use stay as they are.
 
 The nodes applying the local policy also keep the metadata in line with it:
 
@@ -135,12 +135,11 @@ The Admin API applies these rules to the `ssl-session-ticket` metadata:
 | `enabled: true`, `key_source: external`   | Allowed        | The keys are used exactly as given: APISIX does not add, expire, rotate or remove any of them. |
 | `key_source: generated`                   | `409`          | APISIX generates the keys. Switch to `external` to manage them through the Admin API. |
 
-* `PUT` replaces the whole set. The same keys in the same order write nothing and do not create a new revision, so a declarative tool such as ADC may submit the same set again and again.
+* `PUT` replaces the whole set.
 * The request body only accepts `keys`. Any other field, such as `enabled`, `key_source`, `origin`, `id`, a reference or a per-key time, is rejected. So are a key that is not valid base64, a key that does not decode to 80 bytes, a duplicated key, two keys with the same 16-byte name and more than 256 keys. An invalid request is rejected as a whole: nothing is written and the saved keys stay as they are.
 * The keys have no TTL, the `ttl` argument is rejected.
-* Each write is atomic against the revision that the request has read. When another writer changes the keys in between, the request fails with `409` and nothing is written; retry it.
 * Writes fail with `409` as long as the nodes applying the local policy do not all have the same one, see [Policy Consistency](#policy-consistency).
-* APISIX adds an `origin` object to the stored metadata: the source of the keys, whether they are disabled by the local policy, and a fingerprint of that policy. You cannot set it.
+* APISIX adds an `origin` object to the stored metadata: the source of the keys and whether they are disabled by the local policy. You cannot set it.
 * No response contains the keys, neither in clear text nor encrypted: they are replaced with `<redacted>`. Keep the keys yourself, a `GET` result cannot be submitted again.
 * Like the other encrypted fields, the keys are encrypted with `apisix.data_encryption.keyring` before they are saved to etcd when `apisix.data_encryption.enable_encrypt_fields` is true, see [Security](#security). If the encryption fails, the request fails and nothing is written.
 
@@ -212,8 +211,7 @@ curl http://127.0.0.1:9180/apisix/admin/plugin_metadata/ssl-session-ticket \
     "keys": ["<redacted>"],
     "origin": {
       "source": "external",
-      "disabled": false,
-      "policy": "1d6de6a6"
+      "disabled": false
     }
   }
 }

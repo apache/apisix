@@ -90,8 +90,11 @@ plugin_attr:
             end
             ngx.say("marked: ", marked)
             ngx.say("decrypted: ", plain[1] == h.b64(1) and plain[2] == h.b64(2))
-            ngx.say("origin: ", value.origin.source, " ", value.origin.disabled, " ",
-                    value.origin.policy)
+            local n = 0
+            for _ in pairs(value.origin) do
+                n = n + 1
+            end
+            ngx.say("origin: ", value.origin.source, " ", value.origin.disabled, " ", n)
             -- the response does not leak the stored ciphertext either
             ngx.say("ciphertext in response: ",
                     core.string.find(body, value.keys[1]) ~= nil)
@@ -103,7 +106,7 @@ plugin_attr:
 stored in clear: false
 marked: true
 decrypted: true
-origin: external false [0-9a-f]{8}
+origin: external false 2
 ciphertext in response: false
 
 
@@ -145,33 +148,7 @@ example-plugin val
 
 
 
-=== TEST 4: the same keys in the same order write nothing, another order does
---- config
-    location /t {
-        content_by_lua_block {
-            local h = require("lib.ssl_session_ticket")
-            local _, rev1 = h.record()
-            local code = h.put_keys(1, 2)
-            local _, rev2 = h.record()
-            ngx.say(code, " unchanged: ", rev1 == rev2)
-
-            code = h.put_keys(2, 1)
-            local value, rev3 = h.record()
-            ngx.say(code, " changed: ", rev3 > rev2)
-
-            code = h.put_keys(2, 1)
-            local _, rev4 = h.record()
-            ngx.say(code, " unchanged: ", rev3 == rev4)
-        }
-    }
---- response_body
-200 unchanged: true
-200 changed: true
-200 unchanged: true
-
-
-
-=== TEST 5: invalid requests are rejected as a whole and never partially written
+=== TEST 4: invalid requests are rejected as a whole and never partially written
 --- config
     location /t {
         content_by_lua_block {
@@ -240,7 +217,7 @@ unchanged: true
 
 
 
-=== TEST 6: a body that is not JSON is neither echoed nor logged
+=== TEST 5: a body that is not JSON is neither echoed nor logged
 --- config
     location /t {
         content_by_lua_block {
@@ -261,7 +238,7 @@ dGlja2V0LW5hbWUtMDAwNUZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZG
 
 
 
-=== TEST 7: no TTL on the keys
+=== TEST 6: no TTL on the keys
 --- config
     location /t {
         content_by_lua_block {
@@ -275,7 +252,7 @@ dGlja2V0LW5hbWUtMDAwNUZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZG
 
 
 
-=== TEST 8: the record is disabled with the local policy, then the same keys write nothing
+=== TEST 7: the record is disabled with the local policy, and stays disabled when the keys are put again
 --- extra_yaml_config
 plugin_attr:
   ssl-session-ticket:
@@ -286,79 +263,44 @@ plugin_attr:
         content_by_lua_block {
             local h = require("lib.ssl_session_ticket")
             -- the policy executor of this node disables the record
-            local value, rev = h.wait_record(function(v) return v and v.origin.disabled end)
+            local value = h.wait_record(function(v) return v and v.origin.disabled end)
             ngx.say("disabled: ", value.origin.disabled, " keys kept: ", #value.keys)
             h.wait_generator()
             local code = h.put_keys(2, 1)
-            local _, rev2 = h.record()
-            ngx.say(code, " unchanged: ", rev2 == rev)
+            local value2 = h.record()
+            ngx.say(code, " disabled: ", value2.origin.disabled)
         }
     }
 --- response_body
 disabled: true keys kept: 2
-200 unchanged: true
+200 disabled: true
 --- timeout: 15
 
 
 
-=== TEST 9: the record is enabled again with the local policy
+=== TEST 8: the record is enabled again with the local policy
 --- config
     location /t {
         content_by_lua_block {
             local h = require("lib.ssl_session_ticket")
-            local value, rev = h.wait_record(function(v)
+            local value = h.wait_record(function(v)
                 return v and not v.origin.disabled
             end)
             ngx.say("disabled: ", value.origin.disabled, " keys kept: ", #value.keys)
             h.wait_generator()
             local code = h.put_keys(2, 1)
-            local _, rev2 = h.record()
-            ngx.say(code, " unchanged: ", rev2 == rev)
+            local value2 = h.record()
+            ngx.say(code, " disabled: ", value2.origin.disabled)
         }
     }
 --- response_body
 disabled: false keys kept: 2
-200 unchanged: true
+200 disabled: false
 --- timeout: 15
 
 
 
-=== TEST 10: writes are atomic against the revision read
---- config
-    location /t {
-        content_by_lua_block {
-            local h = require("lib.ssl_session_ticket")
-            local core = require("apisix.core")
-            local metadata = require("apisix.admin.plugin_metadata")
-
-            -- another writer commits between the read and the write
-            local get = core.etcd.get
-            core.etcd.get = function(key, ...)
-                local res, err = get(key, ...)
-                if key == h.etcd_key then
-                    core.etcd.set(h.etcd_key, res.body.node.value)
-                end
-                return res, err
-            end
-
-            local code, body = metadata:put("ssl-session-ticket", {keys = h.b64s(7)})
-            ngx.say(code, " ", core.json.encode(body))
-            code, body = metadata:delete("ssl-session-ticket", nil, nil, {})
-            ngx.say(code, " ", core.json.encode(body))
-            core.etcd.get = get
-
-            local value = h.record()
-            ngx.say("keys: ", #value.keys)
-        }
-    }
---- response_body
-409 {"error_msg":"ssl-session-ticket metadata was changed concurrently, retry the request"}
-409 {"error_msg":"ssl-session-ticket metadata was changed concurrently, retry the request"}
-keys: 2
-
-
-
-=== TEST 11: DELETE removes the record
+=== TEST 9: DELETE removes the record
 --- config
     location /t {
         content_by_lua_block {
@@ -381,7 +323,7 @@ keys: 2
 
 
 
-=== TEST 12: an empty array is a valid set
+=== TEST 10: an empty array is a valid set
 --- config
     location /t {
         content_by_lua_block {
@@ -396,7 +338,7 @@ keys: 2
 
 
 
-=== TEST 13: a private keyring is not reported, the keys are stored marked and used
+=== TEST 11: a private keyring is not reported, the keys are stored marked and used
 --- extra_yaml_config
 apisix:
   id: ssl-session-ticket-test
@@ -438,7 +380,7 @@ ready 2
 
 
 
-=== TEST 14: a complete record is validated without leaking keys, as a standalone configuration
+=== TEST 12: a complete record is validated without leaking keys, as a standalone configuration
 --- config
     location /t {
         content_by_lua_block {
@@ -468,7 +410,7 @@ ready 2
 
 
 
-=== TEST 15: reloading the plugin lists keeps the keys while a subsystem runs the plugin, revokes them after
+=== TEST 13: reloading the plugin lists keeps the keys while a subsystem runs the plugin, revokes them after
 --- yaml_config
 apisix:
   id: ssl-session-ticket-test
@@ -533,7 +475,7 @@ the ssl-session-ticket plugin is unloaded, the TLS session ticket keys are revok
 
 
 
-=== TEST 16: a key encrypted with an older key of the keyring is used, also when a newer one gives a valid padding
+=== TEST 14: a key encrypted with an older key of the keyring is used, also when a newer one gives a valid padding
 --- extra_yaml_config
 apisix:
   id: ssl-session-ticket-test
@@ -580,7 +522,7 @@ ready true nil
 
 
 
-=== TEST 17: the worker exits without an error
+=== TEST 15: the worker exits without an error
 --- config
     location /t {
         return 200;
@@ -590,7 +532,7 @@ exit_worker_by_lua error
 
 
 
-=== TEST 18: without the Stream subsystem, the Stream plugin list alone does not keep the keys
+=== TEST 16: without the Stream subsystem, the Stream plugin list alone does not keep the keys
 --- yaml_config
 apisix:
   id: ssl-session-ticket-test
@@ -629,7 +571,7 @@ the ssl-session-ticket plugin is unloaded, the TLS session ticket keys are revok
 
 
 
-=== TEST 19: loading the plugin again uses the unchanged record again
+=== TEST 17: loading the plugin again uses the unchanged record again
 The Stream plugin list loads the plugin through a wrapper, so unloading it
 leaves the plugin module loaded.
 --- yaml_config
@@ -678,7 +620,7 @@ Stream only again: ready true
 
 
 
-=== TEST 20: unloading the plugin revokes the keys once the lock of a dead process expires
+=== TEST 18: unloading the plugin revokes the keys once the lock of a dead process expires
 --- yaml_config
 apisix:
   id: ssl-session-ticket-test
@@ -719,7 +661,7 @@ the ssl-session-ticket plugin is unloaded, the TLS session ticket keys are revok
 
 
 
-=== TEST 21: a record received before the plugin is loaded is decrypted by the plugin
+=== TEST 19: a record received before the plugin is loaded is decrypted by the plugin
 The config watcher decrypts it in place with the first key of the keyring that
 gives a valid padding.
 --- yaml_config
@@ -794,49 +736,7 @@ ready true nil
 
 
 
-=== TEST 22: generated keys that are not rotated any more expire, without the record changing
---- yaml_config
-apisix:
-  id: ssl-session-ticket-test
-  node_listen: 1984
-  enable_admin: false
-deployment:
-  role: data_plane
-  role_data_plane:
-    config_provider: etcd
-  etcd:
-    host:
-      - "http://127.0.0.1:2379"
-    prefix: /apisix
---- config
-    location /t {
-        content_by_lua_block {
-            local h = require("lib.ssl_session_ticket")
-            local core = require("apisix.core")
-            local record = require("apisix.plugins.ssl-session-ticket.record")
-            local now = ngx.time()
-            core.etcd.set(h.etcd_key, record.build(h.raws(1), {
-                source = "generated", disabled = false,
-                generated_at = now - 3600, expires_at = now + 3,
-            }))
-            h.show("rotated in time", 1)
-            local snap = h.wait_state(function(s)
-                return s.state == "unavailable"
-            end, 10)
-            ngx.say("expired: ", snap.state, " ", snap.error)
-            h.delete_record()
-        }
-    }
---- response_body
-rotated in time: ready true
-expired: unavailable the generated keys are not rotated any more, they have expired
---- error_log
-is unavailable: the generated keys are not rotated any more, they have expired
---- timeout: 20
-
-
-
-=== TEST 23: the same keys are written again once the keyring encrypts with another key
+=== TEST 20: the same keys put again are encrypted with the key of the keyring that encrypts now
 --- extra_yaml_config
 apisix:
   id: ssl-session-ticket-test
@@ -855,7 +755,6 @@ plugin_attr:
             local h = require("lib.ssl_session_ticket")
             local core = require("apisix.core")
             local de = require("apisix.core.data_encryption")
-            local record = require("apisix.plugins.ssl-session-ticket.record")
             local new = de.init_iv_tbl({"0123456789abcdef"})
             local old = de.init_iv_tbl({"fedcba9876543210"})
             local function current(value)
@@ -866,17 +765,13 @@ plugin_attr:
             core.etcd.set(h.etcd_key, {
                 id = "ssl-session-ticket",
                 keys = {de.MARKER .. de.aes_cbc_encrypt(old, h.b64(1))},
-                origin = {source = "external", disabled = false,
-                          policy = record.policy_fingerprint(record.policy())},
+                origin = {source = "external", disabled = false},
             })
             local value, rev = h.record()
             ngx.say("current key: ", current(value))
             ngx.say((h.put_keys(1)))
             local value2, rev2 = h.record()
             ngx.say("written: ", rev2 > rev, ", current key: ", current(value2))
-            ngx.say((h.put_keys(1)))
-            local _, rev3 = h.record()
-            ngx.say("written again: ", rev3 > rev2)
             h.delete_record()
         }
     }
@@ -884,12 +779,10 @@ plugin_attr:
 current key: false
 200
 written: true, current key: true
-200
-written again: false
 
 
 
-=== TEST 24: without data encryption the keys are stored in clear text, and an unchanged set writes nothing
+=== TEST 21: without data encryption the keys are stored in clear text
 --- extra_yaml_config
 apisix:
   id: ssl-session-ticket-test
@@ -905,14 +798,11 @@ plugin_attr:
             local h = require("lib.ssl_session_ticket")
             local core = require("apisix.core")
             ngx.say((h.put_keys(1)))
-            local value, rev = h.record()
+            local value = h.record()
             ngx.say("marked: ", core.data_encryption.has_marker(value.keys[1]),
                     ", stored in clear: ", h.leaks(value, 1))
             local snap = h.wait_state(function(s) return s.state == "ready" end)
             ngx.say(snap.state, " ", #snap.keys)
-            ngx.say((h.put_keys(1)))
-            local _, rev2 = h.record()
-            ngx.say("written again: ", rev2 > rev)
             h.delete_record()
         }
     }
@@ -920,13 +810,11 @@ plugin_attr:
 201
 marked: false, stored in clear: true
 ready 1
-200
-written again: false
 --- timeout: 15
 
 
 
-=== TEST 25: a key that is not found returns none of the keys a range read found
+=== TEST 22: a key that is not found returns none of the keys a range read found
 --- config
     location /t {
         content_by_lua_block {
@@ -946,7 +834,7 @@ written again: false
 
 
 
-=== TEST 26: without its shared dict, the plugin starts no timer
+=== TEST 23: without its shared dict, the plugin starts no timer
 For example with a plain OpenResty, whose template defines no dict for the keys.
 --- config
     location /t {
@@ -976,7 +864,7 @@ with the dict: true
 
 
 
-=== TEST 27: unloading the plugin revokes the keys without creating any timer
+=== TEST 24: unloading the plugin revokes the keys without creating any timer
 For example when the pending timers are exhausted.
 --- extra_init_by_lua
     local at = ngx.timer.at
@@ -1029,7 +917,7 @@ the ssl-session-ticket plugin is unloaded, the TLS session ticket keys are revok
 
 
 
-=== TEST 28: the debug log of a full reload of the plugin metadata has no key material
+=== TEST 25: the debug log of a full reload of the plugin metadata has no key material
 The watcher reads a directory again after a failure, e.g. a compacted revision.
 --- log_level: debug
 --- config

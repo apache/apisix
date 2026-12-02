@@ -27,13 +27,6 @@ local ticket_generator = require("apisix.plugins.ssl-session-ticket.generator")
 local injected_mark = "injected metadata_schema"
 local ticket_name = ticket_record.name
 
--- how core.etcd.atomic_set and atomic_delete report a failed comparison
-local changed_errs = {
-    ["value changed before overwritten"] = true,
-    ["value changed before deleted"] = true,
-}
-
-
 local function validate_plugin(name)
     local pkg_name = "apisix.plugins." .. name
     local ok, plugin_object = pcall(require, pkg_name)
@@ -137,8 +130,7 @@ local _M = resource.new({
 
 -- The ssl-session-ticket metadata only carries the complete set of keys. The
 -- local policy decides whether the Admin API may write it at all, and APISIX
--- adds the `origin` envelope itself. Writes are atomic against the revision
--- that was read, and no response ever contains key material.
+-- adds the `origin` envelope itself. No response ever contains key material.
 
 
 local function redact_node(node)
@@ -225,92 +217,21 @@ local function put_ticket_keys(conf, args)
         return 400, {error_msg = "invalid configuration: " .. err}
     end
 
-    local origin = {
-        source = "external",
-        disabled = not policy.enabled,
-        policy = ticket_record.policy_fingerprint(policy),
-    }
-
-    local res, get_err = core.etcd.get(ticket_record.etcd_key)
-    if not res then
-        core.log.error("failed to get ", ticket_name, " metadata from etcd: ", get_err)
-        return 503, {error_msg = get_err}
-    end
-
-    local mod_revision = 0
-    if res.status == 200 then
-        mod_revision = res.body.node.modifiedIndex
-        local cur = ticket_record.parse(res.body.node.value)
-        if cur and cur.origin.source == origin.source and cur.origin.disabled == origin.disabled
-           and cur.origin.policy == origin.policy and ticket_record.same_keys(cur.keys, keys)
-           and ticket_record.stored_as_current(res.body.node.value)
-        then
-            -- the same keys in the same order, stored as they would be now: no
-            -- write, no new revision
-            redact(res.body)
-            return 200, res.body
-        end
-
-    elseif res.status ~= 404 then
-        return 503, {error_msg = "failed to get " .. ticket_name .. " metadata, status: "
-                                 .. res.status}
-    end
-
     local value
-    value, err = ticket_record.build(keys, origin)
+    value, err = ticket_record.build(keys, {source = "external", disabled = not policy.enabled})
     if not value then
         core.log.error("failed to build ", ticket_name, " metadata: ", err)
         return 503, {error_msg = err}
     end
 
-    local set_res, set_err = core.etcd.atomic_set(ticket_record.etcd_key, value, nil,
-                                                  mod_revision)
-    if not set_res then
-        if changed_errs[set_err] then
-            return 409, {error_msg = ticket_name .. " metadata was changed concurrently, "
-                                     .. "retry the request"}
-        end
-
+    local res, set_err = core.etcd.set(ticket_record.etcd_key, value)
+    if not res then
         core.log.error("failed to put ", ticket_name, " metadata to etcd: ", set_err)
         return 503, {error_msg = set_err}
     end
 
-    set_res.body.responses = nil
-    redact(set_res.body)
-    return mod_revision == 0 and 201 or 200, set_res.body
-end
-
-
-local function delete_ticket_keys()
-    local policy, code, body = external_policy()
-    if not policy then
-        return code, body
-    end
-
-    local res, err = core.etcd.get(ticket_record.etcd_key)
-    if not res then
-        core.log.error("failed to get ", ticket_name, " metadata from etcd: ", err)
-        return 503, {error_msg = err}
-    end
-
-    if res.status ~= 200 then
-        return res.status, res.body
-    end
-
-    local del_res, del_err = core.etcd.atomic_delete(ticket_record.etcd_key,
-                                                     res.body.node.modifiedIndex)
-    if not del_res then
-        if changed_errs[del_err] then
-            return 409, {error_msg = ticket_name .. " metadata was changed concurrently, "
-                                     .. "retry the request"}
-        end
-
-        core.log.error("failed to delete ", ticket_name, " metadata in etcd: ", del_err)
-        return 503, {error_msg = del_err}
-    end
-
-    del_res.body.responses = nil
-    return del_res.status, del_res.body
+    redact(res.body)
+    return res.status, res.body
 end
 
 
@@ -335,7 +256,10 @@ end
 
 function _M:delete(id, conf, sub_path, uri_args)
     if id == ticket_name then
-        return delete_ticket_keys()
+        local policy, code, body = external_policy()
+        if not policy then
+            return code, body
+        end
     end
 
     return resource.delete(self, id, conf, sub_path, uri_args)
