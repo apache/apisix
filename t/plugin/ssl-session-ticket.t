@@ -1056,10 +1056,19 @@ done
     location /t {
         content_by_lua_block {
             local h = require("lib.ssl_session_ticket")
-            local f = assert(io.open(ngx.config.prefix() .. "logs/error.log"))
-            local log = f:read("*a")
-            f:close()
-            ngx.say("reloaded: ", log:find("/plugin_metadata items: ", 1, true) ~= nil)
+            -- the watcher reads the directory in the background
+            local log, reloaded
+            for _ = 1, 50 do
+                local f = assert(io.open(ngx.config.prefix() .. "logs/error.log"))
+                log = f:read("*a")
+                f:close()
+                reloaded = log:find("readdir key: %S*/plugin_metadata ") ~= nil
+                if reloaded then
+                    break
+                end
+                ngx.sleep(0.1)
+            end
+            ngx.say("reloaded: ", reloaded)
             ngx.say("leak: ", h.leaks(log, 1))
             h.delete_record()
         }
