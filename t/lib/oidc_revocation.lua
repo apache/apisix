@@ -46,8 +46,9 @@ function _M.session(prefix, overrides)
 end
 
 
--- puts route 1, with the openid-connect Plugin and the given session
-function _M.put_route(session)
+-- puts route 1, with the openid-connect Plugin and the given session, and the settings
+-- of the Plugin in `extra`
+function _M.put_route(session, extra)
     local conf = {
         plugins = {
             ["openid-connect"] = {
@@ -69,6 +70,10 @@ function _M.put_route(session)
         },
         uri = "/*",
     }
+
+    for key, value in pairs(extra or {}) do
+        conf.plugins["openid-connect"][key] = value
+    end
 
     local code, body = test_admin("/apisix/admin/routes/1", ngx.HTTP_PUT, json.encode(conf))
     if code >= 300 then

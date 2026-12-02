@@ -536,7 +536,6 @@ failed to destroy session
 
 
 === TEST 7: a logout that failed part of the way through the chain of exchanges can be retried
---- timeout: 60
 --- config
     location /t {
         content_by_lua_block {
@@ -568,13 +567,18 @@ failed to destroy session
                 -- connections are reused, so it has to be the same user throughout
                 assert(acl("SETUSER", "partial", "on", ">partialpw", "+@all", "~*") == "OK")
                 local session = oidc.session(prefix, {
-                    rolling_timeout = 20,
                     stale_ttl = 60,
                     revocation_fail_mode = "closed",
                 })
                 session.redis.username = "partial"
                 session.redis.password = "partialpw"
-                local put_ok, put_err = oidc.put_route(session)
+
+                -- every request renews the tokens and saves the session, so every
+                -- request exchanges the cookie for a new one
+                local put_ok, put_err = oidc.put_route(session, {
+                    access_token_expires_leeway = 3600,
+                    renew_access_token_on_expiry = true,
+                })
                 if not put_ok then
                     return oidc.fail(put_err)
                 end
@@ -584,23 +588,23 @@ failed to destroy session
                     return oidc.fail(login_err)
                 end
 
-                -- past 75% of rolling_timeout, where a request refreshes the session
-                -- and exchanges it for a new one
-                ngx.sleep(16)
-                local res, get_err = oidc.get(httpc, "/uri", cookie)
-                if not res or res.status ~= 200 then
-                    return oidc.fail("refreshing request failed: ", res and res.status or get_err)
+                local cookies = { cookie }
+                for i = 2, 3 do
+                    local res, get_err = oidc.get(httpc, "/uri", cookies[i - 1])
+                    if not res or res.status ~= 200 then
+                        return oidc.fail("request ", i - 1, " failed: ", res and res.status or get_err)
+                    end
+                    cookies[i] = oidc.cookie(res)
+                    assert(cookies[i] ~= cookies[i - 1])
                 end
-                local refreshed_cookie = oidc.cookie(res)
-                assert(cookie ~= refreshed_cookie)
 
                 -- the login exchanged the session of the authorization request for the
-                -- cookie of the login, and the refresh exchanged that one for the second
-                -- cookie. The record of the first cookie is the one the other points to,
-                -- and it holds the key of the second.
+                -- first cookie, and each request exchanged a cookie for the next one,
+                -- so there are three records: the key of each session holds the key of
+                -- the one saved from it. The first cookie is the second key of the chain.
                 local keys = assert(red:keys(key_prefix .. "*"))
-                if #keys ~= 2 then
-                    return oidc.fail("expected two exchange records, found ", #keys)
+                if #keys ~= 3 then
+                    return oidc.fail("expected three exchange records, found ", #keys)
                 end
                 local records = {}
                 local pointed_to = {}
@@ -608,47 +612,47 @@ failed to destroy session
                     records[key] = assert(red:get(key))
                     pointed_to[key_prefix .. records[key]:match("^%d+:(.+)$")] = true
                 end
-                local first_key
+                local chain = {}
                 for _, key in ipairs(keys) do
-                    if pointed_to[key] then
-                        first_key = key
+                    if not pointed_to[key] then
+                        chain[1] = key
                     end
                 end
-                local record = records[first_key]
-                local second_key = key_prefix .. record:match("^%d+:(.+)$")
-
-                for _, login_cookie in ipairs({ cookie, refreshed_cookie }) do
-                    if oidc.status(httpc, "/uri", login_cookie) ~= 200 then
-                        return oidc.fail("cookie rejected before logout")
-                    end
+                for i = 2, 4 do
+                    chain[i] = key_prefix .. records[chain[i - 1]]:match("^%d+:(.+)$")
                 end
+                local first_key, second_key, leaf_key = chain[2], chain[3], chain[4]
+                local first_record = records[first_key]
 
-                -- from now on the user reads everything, but may only write the key of
-                -- the second cookie: the logout revokes the end of the chain, and is
-                -- refused the record of the first cookie
+                -- from now on the user reads everything, but may only write the keys of
+                -- the first two sessions: the logout revokes the second one, and is
+                -- refused the end of the chain
                 assert(acl("SETUSER", "partial", "resetkeys", "%R~*",
-                           "%W~" .. second_key) == "OK")
+                           "%W~" .. first_key, "%W~" .. second_key) == "OK")
 
-                res, get_err = oidc.get(httpc, "/logout", cookie)
+                local res, get_err = oidc.get(httpc, "/logout", cookies[1])
                 if not res then
                     return oidc.fail(get_err)
                 end
                 local first_status = res.status
                 local cookie_cleared = res.headers["Set-Cookie"] ~= nil
-                local end_of_chain_revoked = assert(red:get(second_key)) == "1"
-                local first_still_points_on = assert(red:get(first_key)) == record
+                local second_revoked = (assert(red:get(second_key))):find("^1:") ~= nil
+                local first_still_points_on = assert(red:get(first_key)) == first_record
+                local leaf_untouched = assert(red:exists(leaf_key)) == 0
 
                 -- writes are allowed again; the browser sends the logout once more
                 assert(acl("SETUSER", "partial", "%W~*") == "OK")
-                local retry_status = oidc.status(httpc, "/logout", cookie)
+                local retry_status = oidc.status(httpc, "/logout", cookies[1])
 
-                -- both cookies would still be valid if the retry had not revoked them
+                -- every cookie would still be valid if the retry had not revoked the chain
                 ngx.say("first=", first_status, " cleared=", tostring(cookie_cleared),
-                        " end_of_chain_revoked=", tostring(end_of_chain_revoked),
+                        " second_revoked=", tostring(second_revoked),
                         " first_still_points_on=", tostring(first_still_points_on),
+                        " leaf_untouched=", tostring(leaf_untouched),
                         " retry=", retry_status,
-                        " cookie=", oidc.status(httpc, "/uri", cookie),
-                        " refreshed=", oidc.status(httpc, "/uri", refreshed_cookie))
+                        " cookies=", oidc.status(httpc, "/uri", cookies[1]), ",",
+                        oidc.status(httpc, "/uri", cookies[2]), ",",
+                        oidc.status(httpc, "/uri", cookies[3]))
             end)
             acl("DELUSER", "partial")
             if not ok then
@@ -657,7 +661,7 @@ failed to destroy session
         }
     }
 --- response_body
-first=503 cleared=false end_of_chain_revoked=true first_still_points_on=true retry=302 cookie=302 refreshed=302
+first=503 cleared=false second_revoked=true first_still_points_on=true leaf_untouched=true retry=302 cookies=302,302,302
 --- error_log
 failed to destroy session
 
