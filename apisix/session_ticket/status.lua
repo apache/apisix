@@ -37,7 +37,6 @@ local setmetatable = setmetatable
 local math_floor = math.floor
 local os_date = os.date
 local str_match = string.match
-local get_method = ngx.req.get_method
 
 
 -- the status that the built-in generator saves in the state
@@ -504,19 +503,6 @@ function _M.get()
     end
 
     return 200, body
-end
-
-
---- Serve the status from a bare `location`, as the Stream-only control
--- server does.
-function _M.http_handler()
-    if get_method() ~= "GET" then
-        return ngx.exit(ngx.HTTP_NOT_FOUND)
-    end
-
-    local code, body = _M.get()
-    core.response.set_header("Content-Type", "application/json")
-    return core.response.exit(code, body)
 end
 
 

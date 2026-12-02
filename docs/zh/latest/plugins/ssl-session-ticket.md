@@ -259,7 +259,7 @@ standalone 配置中的密钥是明文，APISIX 不会加密它们，请保护�
 
 ## 状态
 
-元数据只表示已保存的内容，不代表各节点正在使用的内容。每个节点的 Control API 在 [`GET /v1/ssl_session_ticket`](../control-api.md#get-v1ssl_session_ticket) 中报告本节点的状态：密钥的来源与 revision、密钥数量、本地版本与发布时间、各子系统已应用该版本的 worker 进程数、执行本地策略的节点上生成器的状态，以及安全告警。它从不返回密钥。
+元数据只表示已保存的内容，不代表各节点正在使用的内容。每个节点的 Control API 在 [`GET /v1/ssl_session_ticket`](../control-api.md#get-v1ssl_session_ticket) 中报告本节点的状态：密钥的来源与 revision、密钥数量、本地版本与发布时间、各子系统已应用该版本的 worker 进程数、执行本地策略的节点上生成器的状态，以及安全告警。它从不返回密钥。没有 HTTP 子系统的节点（`proxy_mode: stream`）没有 Control API。
 
 * `ok`：本节点所有业务 TLS 监听都在使用当前密钥。
 * `off`：本节点所有业务 TLS 监听都已停止使用共享密钥，原因是本地开关（`local_switch_off`）、本地策略（`disabled_by_policy`），或者没有密钥（`empty_keys`，插件未启用时也是如此）。没有任何业务 TLS 监听的节点同样为 `off`。

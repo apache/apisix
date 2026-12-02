@@ -149,9 +149,11 @@ plugin_attr:
 " > "$(node_dir $i)/conf/config.yaml"
 }
 
+# start_node <node> [port]: until the port, by default the Control API one,
+# accepts connections
 start_node() {
     (cd "$(node_dir $1)" && ./bin/apisix start)
-    wait_for_tcp 127.0.0.1 "$(control_port $1)" 20
+    wait_for_tcp 127.0.0.1 "${2:-$(control_port $1)}" 20
 }
 
 # a deterministic 80-byte key: the name ticket-name-<n>, then 64 bytes
@@ -261,6 +263,29 @@ handshake() {
 ticket_key() {
     openssl sess_id -in "$1" -noout -text 2>/dev/null | grep -A1 'TLS session ticket:' \
         | grep -Eo 'ticket-name-[0-9]{4}' || true
+}
+
+# wait_ticket <node> <port function> <key n>: until the node issues tickets
+# with the key; a node without the HTTP subsystem has no Control API
+wait_ticket() {
+    local i=$1 port=$2 name s="$work/sess/wait"
+    name="ticket-name-$(printf %04d "$3")"
+    local deadline=$(( $(date +%s) + 60 ))
+    { set +x; } 2>/dev/null
+    while [ "$(date +%s)" -lt "$deadline" ]; do
+        handshake "$($port "$i")" 1.2 "$s" > /dev/null
+        if [ "$(ticket_key "$s")" = "$name" ]; then
+            set -x
+            # every worker applies the keys within a second
+            sleep 2
+            return 0
+        fi
+        sleep 0.3
+    done
+    set -x
+    echo "failed: node $i issues no ticket with $name"
+    tail -n 50 "$(node_dir "$i")/logs/error.log" 2> /dev/null || true
+    exit 1
 }
 
 expect_eq() {
@@ -552,13 +577,15 @@ stop_node 2
 etcdctl del "$record_key" > /dev/null
 write_conf 1 traditional external stream
 write_conf 2 traditional external stream
-start_node 1
-start_node 2
-wait_status 1 off
+start_node 1 "$(tls_port 1)"
+start_node 2 "$(tls_port 2)"
+# no keys yet: no stateless ticket
+expect_eq "$(handshake "$(tls_port 1)" 1.2 "$work/sess/stream")" New "Stream session without keys"
+expect_eq "$(ticket_key "$work/sess/stream")" "" "key of the Stream ticket without keys"
 etcdctl put "$record_key" "{\"id\":\"ssl-session-ticket\",\"keys\":$(keys_json 6),\
 \"origin\":{\"source\":\"external\",\"disabled\":false}}" > /dev/null
-wait_status 1 ok
-wait_status 2 ok
+wait_ticket 1 tls_port 6
+wait_ticket 2 tls_port 6
 cross_all 1 2 6 "tls_port mixed_port"
 stop_node 1
 stop_node 2
