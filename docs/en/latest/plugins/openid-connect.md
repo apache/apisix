@@ -93,9 +93,11 @@ The `openid-connect` Plugin supports the integration with [OpenID Connect (OIDC)
 | session.cookie.lifetime | integer | False | | | Deprecated. Mapped to `session.absolute_timeout` at runtime when `absolute_timeout` is not set. Use `session.absolute_timeout` instead. |
 | session.storage | string | False | cookie | ["cookie", "redis"] | Session storage method. |
 | session.revocation | string | False | | ["redis"] | Session revocation backend. Set to `redis` to enable revocation for cookie sessions. Requires `session.redis` and cannot be used when `session.storage` is `redis`. |
-| session.revocation_fail_mode | string | False | open | ["open", "closed"] | When the revocation store is unreachable, `open` treats the session as not revoked, while `closed` rejects session open and destroy operations. |
+| session.revocation_fail_mode | string | False | open | ["open", "closed"] | When the revocation store is unreachable, `open` treats the session as not revoked, while `closed` rejects session open, save, and destroy operations. |
 | session.revocation_cache_ttl | integer | False | 5 | | Worker-local TTL in seconds for successful revocation lookups. `0` disables. |
 | session.revocation_error_cache_ttl | integer | False | 5 | | Worker-local TTL in seconds for revocation store errors. `0` disables. |
+| session.stale_ttl | integer | False | 10 | >= 1 | With revocation, how long in seconds a session cookie can still be read after the session was saved under a new one. Afterwards the cookie is rejected. |
+| session.reuse_detection | boolean | False | false | | With revocation, treat a session cookie that is used again after `stale_ttl` as a copy, and revoke every cookie saved from it. See [Cookie Session Revocation](#cookie-session-revocation). |
 | session.redis | object | False | | | Redis connection. Required when `storage` is `redis`, or when `revocation` is `redis`. |
 | session.redis.host | string | False | 127.0.0.1 | | Redis host. |
 | session.redis.port | integer | False | 6379 | | Redis port. |
@@ -371,6 +373,7 @@ Cookie sessions are stored by the client and cannot normally be invalidated indi
   "storage": "cookie",
   "revocation": "redis",
   "revocation_fail_mode": "closed",
+  "reuse_detection": true,
   "revocation_cache_ttl": 5,
   "revocation_error_cache_ttl": 1,
   "redis": {
@@ -381,17 +384,27 @@ Cookie sessions are stored by the client and cannot normally be invalidated indi
 }
 ```
 
-`revocation_fail_mode` defaults to `open`, which keeps accepting sessions when the revocation store is unavailable; `closed` rejects session open and destroy instead. Each worker caches lookups for `revocation_cache_ttl` seconds and store errors for `revocation_error_cache_ttl` seconds, so not every request calls Redis. Set both to `0` to check Redis on every request. Omit `revocation` to disable revocation.
+`revocation_fail_mode` defaults to `open`, which keeps accepting sessions when the revocation store is unavailable; `closed` rejects session open, save and destroy instead. Each worker caches lookups for `revocation_cache_ttl` seconds and store errors for `revocation_error_cache_ttl` seconds, so not every request calls Redis. Set both to `0` to check Redis on every request. Omit `revocation` to disable revocation.
+
+Each refresh of the session, such as a token renewal or a rolling refresh, saves it under a new session ID and sends a new cookie. With revocation enabled, a session can be saved only once: the old cookie can still be read for `session.stale_ttl` seconds, so requests that were sent with it at the same time keep working, and it is rejected afterwards. Logout revokes the presented cookie and every cookie that was saved from it. A new login is not affected.
 
 A logout takes effect at once on the worker that handled it, and on other workers when their cached entry expires, so `revocation_cache_ttl` bounds how long a revoked session can still be accepted elsewhere. Routes with the same `session.redis` settings share their cache in each worker.
 
 Each worker caches up to 1024 lookups and 1024 store errors. To change that, define the nginx variables `$session_revocation_cache_size` and `$session_revocation_error_cache_size` in an `http` configuration snippet, for example `map $host $session_revocation_cache_size { default 4096; }`. Workers read them once, so a change needs a reload.
 
+#### Reuse detection
+
+If someone copies a session cookie and uses it before the user's next request, their requests save the session under a new ID, and the user's cookie becomes an old one. Without reuse detection, a logout with the user's cookie reaches the copy only within `stale_ttl` seconds of that save, and the copy stays valid after that until it times out.
+
+With `session.reuse_detection` set to `true`, an old cookie that is presented after `stale_ttl` is treated as a copy: every cookie saved from it is revoked, so the copy stops working on the user's next request, without a logout. The user is logged out and only has to log in again, which looks like any expired session, so users cannot tell that something is wrong. The Plugin logs `an exchanged session was used again` at the `warn` level when this happens; monitor it.
+
+Reuse detection also logs out a user whose old cookie arrives after `stale_ttl` for a harmless reason, for example a response that never reached the browser. Raise `session.stale_ttl` for applications that send many requests at the same time, such as single-page applications.
+
 #### Logout behavior and limitations
 
-- **Logout revokes every cookie of the same login.** Each save of the session, such as a token renewal or rolling refresh, gives it a new session ID; logout revokes them all, including cookies refreshed before or after the logout. A new login is not affected.
-- **Enabling revocation ends the existing sessions.** A cookie saved while revocation was disabled cannot be revoked, so it is rejected and the user logs in again.
-- **In `open` mode (the default), a logout can succeed without revoking anything.** If Redis is unavailable during logout, the cookie is cleared but no marker is written, so a copied cookie stays valid until it times out. Use `closed` if you rely on revocation: the failed write is reported and the session is kept.
+- **Logout revokes the presented cookie and the cookies saved from it.** A cookie that was saved by someone else before it, such as a copy that was used first, is revoked only with reuse detection, or when the logout comes within `stale_ttl` seconds of that save.
+- **Enabling revocation does not end the existing sessions.** A cookie saved while revocation was disabled stays valid, and a logout revokes it like any other.
+- **In `open` mode (the default), a logout can succeed without revoking anything.** If Redis is unavailable during logout, the cookie is cleared but no marker is written, so a copied cookie stays valid until it times out. Use `closed` if you rely on revocation: the failed write is reported and the session is kept, so the logout can be retried, and a retry finishes revoking the cookies that a failed attempt left.
 - **Revocation markers live only in Redis.** If Redis loses its data, revoked cookies are accepted again until they expire. Use persistence if logouts must survive a restart.
 - In `closed` mode, requests with a cookie session get `503` while Redis is unavailable.
 

@@ -53,13 +53,17 @@ local UNHANDLED_REDIRECT_URI_ERR = "unhandled request to the redirect_uri"
 local MAX_AUTH_FLOW_RESTARTS = 3
 
 
--- Session config is passed as-is to resty.session.start(); the only
--- translation is the legacy session.cookie.lifetime alias from the
--- lua-resty-session 3.x schema, which is mapped to absolute_timeout
--- when the latter is unset.
+-- Session config is passed as-is to resty.session.start(); the translations are
+-- the legacy session.cookie.lifetime alias from the lua-resty-session 3.x schema,
+-- which is mapped to absolute_timeout when the latter is unset, and
+-- exchange_once, which revocation needs so that the cookies rotated by a refresh
+-- are revoked too.
 local function build_session_opts(session_conf)
     if not session_conf then
         return nil
+    end
+    if session_conf.revocation then
+        session_conf.exchange_once = true
     end
     if session_conf.cookie and session_conf.cookie.lifetime then
         if not session_conf.absolute_timeout then
@@ -69,6 +73,27 @@ local function build_session_opts(session_conf)
         end
     end
     return session_conf
+end
+
+
+-- lua-resty-session fails with one of these when the revocation store is
+-- unreachable and `revocation_fail_mode` is `closed`.
+local revocation_store_errors = {
+    "unable to check session revocation",
+    "unable to mark session revoked",
+    "unable to claim session exchange",
+    "unable to check session exchange",
+    "unable to destroy exchanged session",
+    "unable to revoke reused session",
+}
+
+local function is_revocation_store_error(err)
+    for _, message in ipairs(revocation_store_errors) do
+        if core.string.find(err, message) then
+            return true
+        end
+    end
+    return false
 end
 
 
@@ -306,7 +331,7 @@ local schema = {
                     enum = {"open", "closed"},
                     description =
                         "When the revocation store is unreachable, open treats the "
-                        .. "session as not revoked and closed rejects open/destroy.",
+                        .. "session as not revoked and closed rejects open/save/destroy.",
                 },
                 revocation_cache_ttl = {
                     type = "integer",
@@ -321,6 +346,19 @@ local schema = {
                     description =
                         "Worker-local TTL in seconds for revocation store errors. "
                         .. "0 disables. Default is 5.",
+                },
+                stale_ttl = {
+                    type = "integer",
+                    minimum = 1,
+                    description =
+                        "Seconds an old session cookie can still be read after a "
+                        .. "refresh saved the session under a new one. Default is 10.",
+                },
+                reuse_detection = {
+                    type = "boolean",
+                    description =
+                        "Revoke the session when a session cookie is used again "
+                        .. "after stale_ttl. Needs revocation.",
                 },
             },
             required = {"secret"},
@@ -342,6 +380,17 @@ local schema = {
                         properties = {
                             storage = { const = "cookie" },
                         },
+                    },
+                },
+                {
+                    ["if"] = {
+                        required = {"reuse_detection"},
+                        properties = {
+                            reuse_detection = { const = true },
+                        },
+                    },
+                    ["then"] = {
+                        required = {"revocation"},
                     },
                 },
             },
@@ -1506,10 +1555,9 @@ local function authenticate(plugin_conf, ctx)
                 return 401
             end
 
-            -- in closed fail mode an unreachable revocation store fails opening
-            -- or destroying the session: reject and keep the cookie
-            if core.string.find(err, "unable to check session revocation")
-                    or core.string.find(err, "unable to mark session revoked") then
+            -- in closed fail mode an unreachable revocation store fails opening,
+            -- saving or destroying the session: reject and keep the cookie
+            if is_revocation_store_error(err) then
                 if session then
                     session:close()
                 end

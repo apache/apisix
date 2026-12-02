@@ -211,6 +211,21 @@ replayed=302
                     end,
                 },
                 {
+                    name = "revocation exchanges a session once, and forwards reuse detection",
+                    session = {
+                        secret = secret,
+                        revocation = "redis",
+                        redis = { host = "127.0.0.1" },
+                        stale_ttl = 5,
+                        reuse_detection = true,
+                    },
+                    check = function(opts)
+                        assert(opts.exchange_once == true)
+                        assert(opts.stale_ttl == 5)
+                        assert(opts.reuse_detection == true)
+                    end,
+                },
+                {
                     name = "omitting revocation leaves it disabled",
                     session = {
                         secret = secret,
@@ -220,6 +235,8 @@ replayed=302
                     check = function(opts)
                         assert(opts.revocation == nil)
                         assert(opts.revocation_fail_mode == nil)
+                        assert(opts.exchange_once == nil)
+                        assert(opts.reuse_detection == nil)
                     end,
                 },
                 {
@@ -301,6 +318,24 @@ done
                     },
                     error_field = "allOf",
                 },
+                {
+                    name = "reuse detection without revocation",
+                    session = {
+                        secret = secret,
+                        reuse_detection = true,
+                    },
+                    error_field = "allOf",
+                },
+                {
+                    name = "invalid stale ttl",
+                    session = {
+                        secret = secret,
+                        revocation = "redis",
+                        redis = { host = "127.0.0.1" },
+                        stale_ttl = 0,
+                    },
+                    error_field = "stale_ttl",
+                },
             }
 
             local plugin = require("apisix.plugins.openid-connect")
@@ -324,7 +359,7 @@ done
 
 
 
-=== TEST 4: logout revokes the presented cookie and the cookie of a refresh, even when the session is due for a rolling refresh
+=== TEST 4: logout revokes the presented cookie and the cookie it was exchanged for, even when the session is due for a rolling refresh
 --- timeout: 50
 --- config
     location /t {
@@ -439,7 +474,7 @@ done
 
             local replayed = res.status
 
-            -- the cookie issued by the refresh belongs to the same login
+            -- the cookie that the presented one was exchanged for
             res, err = httpc:request_uri(uri, {
                 method = "GET",
                 headers = { Cookie = refreshed_cookie },
@@ -627,8 +662,16 @@ OIDC session revocation store unavailable
             local red = redis:new()
             red:set_timeout(1000)
             assert(red:connect("127.0.0.1", 6379))
+            -- the keys also hold the records of the exchanges, which are
+            -- "<time>:<key of the new session>", not the mark "1"
             local function marks()
-                return #assert(red:keys(prefix .. "*"))
+                local count = 0
+                for _, key in ipairs(assert(red:keys(prefix .. "*"))) do
+                    if assert(red:get(key)) == "1" then
+                        count = count + 1
+                    end
+                end
+                return count
             end
             -- a Redis that is over its memory limit and does not evict still
             -- answers reads but rejects writes
@@ -744,8 +787,214 @@ failed to destroy session
 
 
 
-=== TEST 7: a cookie saved before revocation was enabled is rejected once it is
---- timeout: 30
+=== TEST 7: a logout that failed part of the way through the chain of exchanges can be retried
+--- timeout: 60
+--- config
+    location /t {
+        content_by_lua_block {
+            local http = require("resty.http")
+            local redis = require("resty.redis")
+            local keycloak = require("lib.keycloak")
+            local test_admin = require("lib.test_admin").test
+
+            -- resty.redis does not know the ACL commands, add them
+            redis.add_commands("acl")
+            local red = redis:new()
+            red:set_timeout(1000)
+            assert(red:connect("127.0.0.1", 6379))
+            local function acl(...)
+                return assert(red:acl(...))
+            end
+
+            -- keys are "<prefix>:<cookie name>:<session id key>"
+            local prefix = "oidc:revocation:partial:"
+            local key_prefix = prefix .. ":session:"
+            -- the records of an earlier run may not have expired yet
+            for _, key in ipairs(assert(red:keys(key_prefix .. "*"))) do
+                assert(red:del(key))
+            end
+            acl("DELUSER", "partial")
+            -- run the scenario in a function, so the user is deleted even when an
+            -- assertion fails
+            local ok, err = pcall(function()
+                local function fail(...)
+                    ngx.status = 500
+                    ngx.say(...)
+                end
+
+                local function put_route(user)
+                    return test_admin("/apisix/admin/routes/1",
+                        ngx.HTTP_PUT,
+                        [[{
+                            "plugins": {
+                                "openid-connect": {
+                                    "discovery": "http://127.0.0.1:8080/realms/University/.well-known/openid-configuration",
+                                    "realm": "University",
+                                    "client_id": "course_management",
+                                    "client_secret": "d1ec69e9-55d2-4109-a3ea-befa071579d5",
+                                    "redirect_uri": "http://127.0.0.1:]] .. ngx.var.server_port
+                                        .. [[/authenticated",
+                                    "ssl_verify": false,
+                                    "session": {
+                                        "secret": "jwcE5v3pM9VhqLxmxFOH9uZaLo8u7KQK",
+                                        "storage": "cookie",
+                                        "rolling_timeout": 20,
+                                        "stale_ttl": 60,
+                                        "revocation": "redis",
+                                        "revocation_fail_mode": "closed",
+                                        "revocation_cache_ttl": 0,
+                                        "revocation_error_cache_ttl": 0,
+                                        "redis": {
+                                            "host": "127.0.0.1",
+                                            "port": 6379,]] .. user .. [[
+                                            "prefix": "]] .. prefix .. [["
+                                        }
+                                    }
+                                }
+                            },
+                            "upstream": {
+                                "nodes": {
+                                    "127.0.0.1:1980": 1
+                                },
+                                "type": "roundrobin"
+                            },
+                            "uri": "/*"
+                        }]]
+                    )
+                end
+
+                -- the route connects as this user, who may write at first; its
+                -- connections are reused, so it has to be the same user throughout
+                assert(acl("SETUSER", "partial", "on", ">partialpw", "+@all", "~*") == "OK")
+                local code, body = put_route([[
+                                            "username": "partial",
+                                            "password": "partialpw",]])
+                if code >= 300 then
+                    return fail(body)
+                end
+                ngx.sleep(0.1)
+
+                local uri = "http://127.0.0.1:" .. ngx.var.server_port .. "/uri"
+                local res, login_err = keycloak.login_keycloak(
+                    uri, "teacher@gmail.com", "123456")
+                if login_err then
+                    return fail(login_err)
+                end
+
+                local cookie = keycloak.concatenate_cookies(res.headers["Set-Cookie"])
+                local httpc = http.new()
+
+                -- past 75% of rolling_timeout, where a request refreshes the
+                -- session and exchanges it for a new one
+                ngx.sleep(16)
+                res, login_err = httpc:request_uri(uri, {
+                    method = "GET",
+                    headers = { Cookie = cookie },
+                })
+                if not res or res.status ~= 200 then
+                    return fail("refreshing request failed: ", res and res.status or login_err)
+                end
+                local refreshed_cookie = keycloak.concatenate_cookies(res.headers["Set-Cookie"])
+                assert(cookie ~= refreshed_cookie)
+
+                -- the login exchanged the session of the authorization request for the
+                -- cookie of the login, and the refresh exchanged that one for the second
+                -- cookie. The record of the first cookie is the one the other points to,
+                -- and it holds the key of the second.
+                local keys = assert(red:keys(key_prefix .. "*"))
+                if #keys ~= 2 then
+                    return fail("expected two exchange records, found ", #keys)
+                end
+                local records = {}
+                local pointed_to = {}
+                for _, key in ipairs(keys) do
+                    records[key] = assert(red:get(key))
+                    pointed_to[key_prefix .. records[key]:match("^%d+:(.+)$")] = true
+                end
+                local first_key
+                for _, key in ipairs(keys) do
+                    if pointed_to[key] then
+                        first_key = key
+                    end
+                end
+                local record = records[first_key]
+                local second_key = key_prefix .. record:match("^%d+:(.+)$")
+
+                for _, login_cookie in ipairs({ cookie, refreshed_cookie }) do
+                    res, login_err = httpc:request_uri(uri, {
+                        method = "GET",
+                        headers = { Cookie = login_cookie },
+                    })
+                    if not res or res.status ~= 200 then
+                        return fail("cookie rejected before logout: ", res and res.status or login_err)
+                    end
+                end
+
+                -- from now on the user reads everything, but may only write the key of
+                -- the second cookie: the logout revokes the end of the chain, and is
+                -- refused the record of the first cookie
+                assert(acl("SETUSER", "partial", "resetkeys", "%R~*",
+                           "%W~" .. second_key) == "OK")
+
+                local logout_uri = "http://127.0.0.1:" .. ngx.var.server_port .. "/logout"
+                res, login_err = httpc:request_uri(logout_uri, {
+                    method = "GET",
+                    headers = { Cookie = cookie },
+                })
+                if not res then
+                    return fail(login_err)
+                end
+                local first_status = res.status
+                local cookie_cleared = res.headers["Set-Cookie"] ~= nil
+                local end_of_chain_revoked = assert(red:get(second_key)) == "1"
+                local first_still_points_on = assert(red:get(first_key)) == record
+
+                -- writes are allowed again; the browser sends the logout once more
+                assert(acl("SETUSER", "partial", "%W~*") == "OK")
+                res, login_err = httpc:request_uri(logout_uri, {
+                    method = "GET",
+                    headers = { Cookie = cookie },
+                })
+                if not res then
+                    return fail(login_err)
+                end
+                local retry_status = res.status
+
+                -- both cookies would still be valid if the retry had not revoked them
+                local statuses = {}
+                for _, login_cookie in ipairs({ cookie, refreshed_cookie }) do
+                    res, login_err = httpc:request_uri(uri, {
+                        method = "GET",
+                        headers = { Cookie = login_cookie },
+                    })
+                    if not res then
+                        return fail(login_err)
+                    end
+                    statuses[#statuses + 1] = res.status
+                end
+
+                ngx.say("first=", first_status, " cleared=", tostring(cookie_cleared),
+                        " end_of_chain_revoked=", tostring(end_of_chain_revoked),
+                        " first_still_points_on=", tostring(first_still_points_on),
+                        " retry=", retry_status,
+                        " cookie=", statuses[1], " refreshed=", statuses[2])
+            end)
+            acl("DELUSER", "partial")
+            if not ok then
+                ngx.status = 500
+                ngx.say(err)
+            end
+        }
+    }
+--- response_body
+first=503 cleared=false end_of_chain_revoked=true first_still_points_on=true retry=302 cookie=302 refreshed=302
+--- error_log
+failed to destroy session
+
+
+
+=== TEST 8: a session cookie that is used again after stale_ttl revokes the cookie it was exchanged for
+--- timeout: 60
 --- config
     location /t {
         content_by_lua_block {
@@ -753,42 +1002,51 @@ failed to destroy session
             local keycloak = require("lib.keycloak")
             local test_admin = require("lib.test_admin").test
 
-            local function put_route(revocation)
-                return test_admin("/apisix/admin/routes/1",
-                    ngx.HTTP_PUT,
-                    [[{
-                        "plugins": {
-                            "openid-connect": {
-                                "discovery": "http://127.0.0.1:8080/realms/University/.well-known/openid-configuration",
-                                "realm": "University",
-                                "client_id": "course_management",
-                                "client_secret": "d1ec69e9-55d2-4109-a3ea-befa071579d5",
-                                "redirect_uri": "http://127.0.0.1:]] .. ngx.var.server_port
-                                    .. [[/authenticated",
-                                "ssl_verify": false,
-                                "session": {
-                                    "secret": "jwcE5v3pM9VhqLxmxFOH9uZaLo8u7KQK",
-                                    "storage": "cookie"]] .. revocation .. [[
+            local code, body = test_admin("/apisix/admin/routes/1",
+                ngx.HTTP_PUT,
+                [[{
+                    "plugins": {
+                        "openid-connect": {
+                            "discovery": "http://127.0.0.1:8080/realms/University/.well-known/openid-configuration",
+                            "realm": "University",
+                            "client_id": "course_management",
+                            "client_secret": "d1ec69e9-55d2-4109-a3ea-befa071579d5",
+                            "redirect_uri": "http://127.0.0.1:]] .. ngx.var.server_port
+                                .. [[/authenticated",
+                            "ssl_verify": false,
+                            "session": {
+                                "secret": "jwcE5v3pM9VhqLxmxFOH9uZaLo8u7KQK",
+                                "storage": "cookie",
+                                "rolling_timeout": 30,
+                                "stale_ttl": 2,
+                                "revocation": "redis",
+                                "revocation_fail_mode": "closed",
+                                "revocation_cache_ttl": 0,
+                                "revocation_error_cache_ttl": 0,
+                                "reuse_detection": true,
+                                "redis": {
+                                    "host": "127.0.0.1",
+                                    "port": 6379,
+                                    "prefix": "oidc:revocation:reuse:"
                                 }
                             }
+                        }
+                    },
+                    "upstream": {
+                        "nodes": {
+                            "127.0.0.1:1980": 1
                         },
-                        "upstream": {
-                            "nodes": {
-                                "127.0.0.1:1980": 1
-                            },
-                            "type": "roundrobin"
-                        },
-                        "uri": "/*"
-                    }]]
-                )
-            end
-
-            local code, body = put_route("")
+                        "type": "roundrobin"
+                    },
+                    "uri": "/*"
+                }]]
+            )
             if code >= 300 then
                 ngx.status = code
                 ngx.say(body)
                 return
             end
+
             ngx.sleep(0.1)
 
             local uri = "http://127.0.0.1:" .. ngx.var.server_port .. "/uri"
@@ -803,34 +1061,42 @@ failed to destroy session
             local cookie = keycloak.concatenate_cookies(res.headers["Set-Cookie"])
             local httpc = http.new()
 
-            local function status()
+            local function status(request_cookie)
                 local resp, request_err = httpc:request_uri(uri, {
                     method = "GET",
-                    headers = { Cookie = cookie },
+                    headers = { Cookie = request_cookie },
                 })
-                return resp and resp.status or request_err
+                return resp and resp.status or request_err, resp
             end
 
-            local before = status()
-
-            -- the cookie has no lineage ID, so it cannot be revoked
-            code, body = put_route([[,
-                                    "revocation": "redis",
-                                    "revocation_fail_mode": "closed",
-                                    "redis": {
-                                        "host": "127.0.0.1",
-                                        "port": 6379,
-                                        "prefix": "oidc:revocation:enabled-later:"
-                                    }]])
-            if code >= 300 then
-                ngx.status = code
-                ngx.say(body)
+            -- past 75% of rolling_timeout, where a request refreshes the session
+            -- and exchanges it for a new one: this is the thief, who saves first
+            -- (the user's cookie stays valid until rolling_timeout, which is later
+            -- than the end of stale_ttl)
+            ngx.sleep(23)
+            local thief_status, resp = status(cookie)
+            if thief_status ~= 200 then
+                ngx.status = 500
+                ngx.say("refreshing request failed: ", thief_status)
                 return
             end
-            ngx.sleep(0.1)
+            local thief_cookie = keycloak.concatenate_cookies(resp.headers["Set-Cookie"])
+            assert(cookie ~= thief_cookie)
 
-            ngx.say("before=", before, " after=", status())
+            -- within stale_ttl the user's cookie can still be read, and nothing is revoked
+            local user_within = status(cookie)
+            local thief_within = status(thief_cookie)
+
+            -- after stale_ttl the user's cookie is a copy, and revokes the thief's
+            ngx.sleep(3)
+            local user_after = status(cookie)
+            local thief_after = status(thief_cookie)
+
+            ngx.say("user_within=", user_within, " thief_within=", thief_within,
+                    " user_after=", user_after, " thief_after=", thief_after)
         }
     }
 --- response_body
-before=200 after=302
+user_within=200 thief_within=200 user_after=302 thief_after=302
+--- error_log
+an exchanged session was used again
