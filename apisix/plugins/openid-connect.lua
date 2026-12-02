@@ -32,6 +32,7 @@ local tostring          = tostring
 local pcall             = pcall
 local concat            = table.concat
 local unpack            = unpack
+local setmetatable      = setmetatable
 
 local ngx_encode_base64 = ngx.encode_base64
 
@@ -53,23 +54,41 @@ local UNHANDLED_REDIRECT_URI_ERR = "unhandled request to the redirect_uri"
 local MAX_AUTH_FLOW_RESTARTS = 3
 
 
+-- the session confs already warned about the deprecated alias, so that the
+-- warning is logged once per conf and not on every request
+local lifetime_alias_warned = setmetatable({}, {__mode = "k"})
+
+-- the session confs with exchange_once, which revocation needs so that the cookies
+-- rotated by a refresh are revoked too, made once per conf so that the shared conf
+-- is not changed
+local exchange_once_confs = setmetatable({}, {__mode = "k"})
+
 -- Session config is passed as-is to resty.session.start(); the translations are
 -- the legacy session.cookie.lifetime alias from the lua-resty-session 3.x schema,
--- which is mapped to absolute_timeout when the latter is unset, and
--- exchange_once, which revocation needs so that the cookies rotated by a refresh
--- are revoked too.
+-- which is mapped to absolute_timeout when the latter is unset, and exchange_once
+-- for revocation.
 local function build_session_opts(session_conf)
     if not session_conf then
         return nil
     end
-    if session_conf.revocation then
-        session_conf.exchange_once = true
+    if session_conf.revocation and not session_conf.exchange_once then
+        local conf = exchange_once_confs[session_conf]
+        if not conf then
+            conf = core.table.clone(session_conf)
+            conf.exchange_once = true
+            exchange_once_confs[session_conf] = conf
+        end
+        session_conf = conf
     end
     if session_conf.cookie and session_conf.cookie.lifetime then
         if not session_conf.absolute_timeout then
+            if not lifetime_alias_warned[session_conf] then
+                lifetime_alias_warned[session_conf] = true
+                core.log.warn("session.cookie.lifetime is deprecated; ",
+                              "use session.absolute_timeout instead")
+            end
+            session_conf = core.table.clone(session_conf)
             session_conf.absolute_timeout = session_conf.cookie.lifetime
-            core.log.warn("session.cookie.lifetime is deprecated; ",
-                          "use session.absolute_timeout instead")
         end
     end
     return session_conf
