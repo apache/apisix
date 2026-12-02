@@ -142,7 +142,7 @@ Admin API 对 `ssl-session-ticket` 元数据执行以下规则：
 * 只要执行本地策略的节点的策略不完全相同，写入就会返回 `409`，参见[策略一致性](#策略一致性)。
 * APISIX 会在保存的元数据中加入 `origin` 对象：密钥的来源、是否被本地策略停用，以及该策略的指纹。你不能设置它。
 * 任何响应都不包含密钥，无论明文还是密文：它们被替换为 `<redacted>`。请自行保管密钥，`GET` 的结果不能再次提交。
-* 密钥在写入 etcd 前用 `apisix.data_encryption.keyring` 加密。无法用私有密钥加密存储时（参见[安全](#安全)），请求返回 `503`；加密失败时请求同样失败。两种情况都不写入任何内容。
+* 与其他加密字段一样，`apisix.data_encryption.enable_encrypt_fields` 为 true 时，密钥在写入 etcd 前用 `apisix.data_encryption.keyring` 加密，参见[安全](#安全)。加密失败时请求失败，不写入任何内容。
 
 ## 使用示例
 
@@ -284,6 +284,6 @@ standalone 配置中的密钥是明文，APISIX 不会加密它们，请保护�
 
 * 一把密钥能解密它签发的所有 ticket。使用 TLS 1.2 时，取得密钥的人还能解密用这些 ticket 恢复的会话的录制流量。请用安全的随机数生成密钥、定期轮转，并限制对 Admin API 和 etcd 的访问。
 * 所有节点使用同一组密钥，会扩大单个节点失陷的影响范围，因此 `enabled` 默认为 false。节点会一直使用已有的密钥，直到收到新的密钥，参见[状态](#状态)。
-* 密钥只会用私有密钥加密后写入 etcd：`apisix.data_encryption.enable_encrypt_fields` 必须为 true，且 `apisix.data_encryption.keyring` 中负责加密的第一把密钥不能是默认配置中公开的示例密钥。否则 Admin API 以 `503` 拒绝写入，执行本地策略的节点也不会生成密钥，不会使用任何密钥。请在启用插件前配置私有的 keyring，并在所有节点上保持一致。
-* 只要未开启加密，或 keyring 中包含公开的示例密钥，APISIX 就会在日志中告警，Control API 的 `warnings` 中报告 `encryption_disabled` 或 `default_keyring`。
+* 与其他加密字段一样，`apisix.data_encryption.enable_encrypt_fields` 为 true 时，密钥用 `apisix.data_encryption.keyring` 的第一把密钥加密后写入 etcd，否则以明文写入。默认配置中的 keyring 是公开的：请在启用插件前配置私有的 keyring，并在所有节点上保持一致。
+* 只要未开启加密，或 keyring 中包含公开的示例密钥，Control API 的 `warnings` 中就会报告 `encryption_disabled` 或 `default_keyring`。
 * 除 standalone 配置外（参见 [standalone 模式](#standalone-模式)），密钥不会出现在 Admin API 的响应、Control API 的插件元数据导出或错误日志中，即使请求非法或不是合法的 JSON 也是如此。

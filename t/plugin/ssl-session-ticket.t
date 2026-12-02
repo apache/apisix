@@ -396,80 +396,7 @@ keys: 2
 
 
 
-=== TEST 13: without data encryption the keys are not stored and it is reported
---- extra_yaml_config
-apisix:
-  id: ssl-session-ticket-test
-  data_encryption:
-    enable_encrypt_fields: false
-plugin_attr:
-  ssl-session-ticket:
-    enabled: true
-    key_source: external
---- config
-    location /t {
-        content_by_lua_block {
-            local h = require("lib.ssl_session_ticket")
-            local json = require("toolkit.json")
-            local _, before = h.record()
-            local code, body = h.put_keys(8)
-            ngx.say(code, " ", json.decode(body).error_msg)
-            ngx.say("leak: ", h.leaks(body, 8))
-            local _, after = h.record()
-            ngx.say("record unchanged: ", before == after)
-            local _, status = h.req("/v1/ssl_session_ticket", ngx.HTTP_GET)
-            ngx.say(json.encode(json.decode(status).warnings))
-        }
-    }
---- response_body
-503 refusing to store the keys unencrypted: apisix.data_encryption.enable_encrypt_fields is false
-leak: false
-record unchanged: true
-["encryption_disabled"]
---- error_log
-apisix.data_encryption.enable_encrypt_fields is false, the TLS session ticket keys cannot be stored
---- no_error_log
-dGlja2V0LW5hbWUtMDAwOE
-
-
-
-=== TEST 14: nor when the keyring encrypts with a public example key
---- extra_yaml_config
-apisix:
-  id: ssl-session-ticket-test
-  data_encryption:
-    enable_encrypt_fields: true
-    keyring:
-      - qeddd145sfvddff3
-      - 0123456789abcdef
-plugin_attr:
-  ssl-session-ticket:
-    enabled: true
-    key_source: external
---- config
-    location /t {
-        content_by_lua_block {
-            local h = require("lib.ssl_session_ticket")
-            local json = require("toolkit.json")
-            local _, before = h.record()
-            local code, body = h.put_keys(8)
-            ngx.say(code, " ", json.decode(body).error_msg)
-            local _, after = h.record()
-            ngx.say("record unchanged: ", before == after)
-            local _, status = h.req("/v1/ssl_session_ticket", ngx.HTTP_GET)
-            ngx.say(json.encode(json.decode(status).warnings))
-        }
-    }
---- response_body
-503 refusing to store the keys unencrypted: apisix.data_encryption.keyring encrypts with a public example key
-record unchanged: true
-["default_keyring"]
---- error_log
-apisix.data_encryption.keyring holds a public example key
-
-
-
-=== TEST 15: a private keyring is not reported, the keys are stored marked and used
+=== TEST 13: a private keyring is not reported, the keys are stored marked and used
 --- extra_yaml_config
 apisix:
   id: ssl-session-ticket-test
@@ -513,7 +440,7 @@ holds a public example key
 
 
 
-=== TEST 16: a complete record is validated without leaking keys, as a standalone configuration
+=== TEST 14: a complete record is validated without leaking keys, as a standalone configuration
 --- config
     location /t {
         content_by_lua_block {
@@ -543,7 +470,7 @@ holds a public example key
 
 
 
-=== TEST 17: reloading the plugin lists keeps the keys while a subsystem runs the plugin, revokes them after
+=== TEST 15: reloading the plugin lists keeps the keys while a subsystem runs the plugin, revokes them after
 --- yaml_config
 apisix:
   id: ssl-session-ticket-test
@@ -608,40 +535,7 @@ the ssl-session-ticket plugin is unloaded, the TLS session ticket keys are revok
 
 
 
-=== TEST 18: the keyring that is checked is the one that encrypts, also after the configuration changes
---- extra_yaml_config
-apisix:
-  id: ssl-session-ticket-test
-  data_encryption:
-    enable_encrypt_fields: true
-    keyring:
-      - edd1c9f0985e76a2
-plugin_attr:
-  ssl-session-ticket:
-    enabled: true
-    key_source: external
---- config
-    location /t {
-        content_by_lua_block {
-            local h = require("lib.ssl_session_ticket")
-            local core = require("apisix.core")
-            local record = require("apisix.plugins.ssl-session-ticket.record")
-            ngx.say(record.encryption_error())
-            -- the keyring is read once per process, as the data encryption does
-            core.config.local_conf().apisix.data_encryption.keyring = {"0123456789abcdef"}
-            ngx.say(record.encryption_error())
-            local rec, err = record.build(h.raws(1), {source = "external", disabled = false})
-            ngx.say(rec and "built" or err)
-        }
-    }
---- response_body
-apisix.data_encryption.keyring encrypts with a public example key
-apisix.data_encryption.keyring encrypts with a public example key
-refusing to store the keys unencrypted: apisix.data_encryption.keyring encrypts with a public example key
-
-
-
-=== TEST 19: a key encrypted with an older key of the keyring is used, also when a newer one gives a valid padding
+=== TEST 16: a key encrypted with an older key of the keyring is used, also when a newer one gives a valid padding
 --- extra_yaml_config
 apisix:
   id: ssl-session-ticket-test
@@ -688,7 +582,7 @@ ready true nil
 
 
 
-=== TEST 20: the worker exits without an error
+=== TEST 17: the worker exits without an error
 --- config
     location /t {
         return 200;
@@ -698,7 +592,7 @@ exit_worker_by_lua error
 
 
 
-=== TEST 21: without the Stream subsystem, the Stream plugin list alone does not keep the keys
+=== TEST 18: without the Stream subsystem, the Stream plugin list alone does not keep the keys
 --- yaml_config
 apisix:
   id: ssl-session-ticket-test
@@ -737,7 +631,7 @@ the ssl-session-ticket plugin is unloaded, the TLS session ticket keys are revok
 
 
 
-=== TEST 22: loading the plugin again uses the unchanged record again
+=== TEST 19: loading the plugin again uses the unchanged record again
 The Stream plugin list loads the plugin through a wrapper, so unloading it
 leaves the plugin module loaded.
 --- yaml_config
@@ -786,7 +680,7 @@ Stream only again: ready true
 
 
 
-=== TEST 23: unloading the plugin revokes the keys once the lock of a dead process expires
+=== TEST 20: unloading the plugin revokes the keys once the lock of a dead process expires
 --- yaml_config
 apisix:
   id: ssl-session-ticket-test
@@ -827,7 +721,7 @@ the ssl-session-ticket plugin is unloaded, the TLS session ticket keys are revok
 
 
 
-=== TEST 24: a record received before the plugin is loaded is decrypted by the plugin
+=== TEST 21: a record received before the plugin is loaded is decrypted by the plugin
 The config watcher decrypts it in place with the first key of the keyring that
 gives a valid padding.
 --- yaml_config
@@ -902,7 +796,7 @@ ready true nil
 
 
 
-=== TEST 25: generated keys that are not rotated any more expire, without the record changing
+=== TEST 22: generated keys that are not rotated any more expire, without the record changing
 --- yaml_config
 apisix:
   id: ssl-session-ticket-test
@@ -944,7 +838,7 @@ is unavailable: the generated keys are not rotated any more, they have expired
 
 
 
-=== TEST 26: the same keys are written again once the keyring encrypts with another key
+=== TEST 23: the same keys are written again once the keyring encrypts with another key
 --- extra_yaml_config
 apisix:
   id: ssl-session-ticket-test
@@ -997,7 +891,7 @@ written again: false
 
 
 
-=== TEST 27: an unchanged set is refused too when the keys can not be stored
+=== TEST 24: without data encryption the keys are stored in clear text, and an unchanged set writes nothing
 --- extra_yaml_config
 apisix:
   id: ssl-session-ticket-test
@@ -1012,27 +906,29 @@ plugin_attr:
         content_by_lua_block {
             local h = require("lib.ssl_session_ticket")
             local core = require("apisix.core")
-            local json = require("toolkit.json")
-            local record = require("apisix.plugins.ssl-session-ticket.record")
-            core.etcd.set(h.etcd_key, {
-                id = "ssl-session-ticket",
-                keys = {h.b64(1)},
-                origin = {source = "external", disabled = false,
-                          policy = record.policy_fingerprint(record.policy())},
-            })
-            local code, body = h.put_keys(1)
-            ngx.say(code, " ", json.decode(body).error_msg)
+            ngx.say((h.put_keys(1)))
+            local value, rev = h.record()
+            ngx.say("marked: ", core.data_encryption.has_marker(value.keys[1]),
+                    ", stored in clear: ", h.leaks(value, 1))
+            local snap = h.wait_state(function(s) return s.state == "ready" end)
+            ngx.say(snap.state, " ", #snap.keys)
+            ngx.say((h.put_keys(1)))
+            local _, rev2 = h.record()
+            ngx.say("written again: ", rev2 > rev)
             h.delete_record()
         }
     }
 --- response_body
-503 refusing to store the keys unencrypted: apisix.data_encryption.enable_encrypt_fields is false
---- error_log
-apisix.data_encryption.enable_encrypt_fields is false, the TLS session ticket keys cannot be stored
+201
+marked: false, stored in clear: true
+ready 1
+200
+written again: false
+--- timeout: 15
 
 
 
-=== TEST 28: a key that is not found returns none of the keys a range read found
+=== TEST 25: a key that is not found returns none of the keys a range read found
 --- config
     location /t {
         content_by_lua_block {
@@ -1052,7 +948,7 @@ apisix.data_encryption.enable_encrypt_fields is false, the TLS session ticket ke
 
 
 
-=== TEST 29: without its shared dict, the plugin starts no timer
+=== TEST 26: without its shared dict, the plugin starts no timer
 For example with a plain OpenResty, whose template defines no dict for the keys.
 --- config
     location /t {
@@ -1079,3 +975,56 @@ For example with a plain OpenResty, whose template defines no dict for the keys.
 --- response_body
 without the dict: 0
 with the dict: true
+
+
+
+=== TEST 27: unloading the plugin revokes the keys without creating any timer
+For example when the pending timers are exhausted.
+--- extra_init_by_lua
+    local at = ngx.timer.at
+    ngx.timer.at = function(delay, f, ...)
+        local info = debug.getinfo(2, "S")
+        if info and info.source:find("ssl-session-ticket.lua", 1, true) then
+            return nil, "too many pending timers"
+        end
+        return at(delay, f, ...)
+    end
+--- stream_extra_init_by_lua
+    local at = ngx.timer.at
+    ngx.timer.at = function(delay, f, ...)
+        local info = debug.getinfo(2, "S")
+        if info and info.source:find("ssl-session-ticket.lua", 1, true) then
+            return nil, "too many pending timers"
+        end
+        return at(delay, f, ...)
+    end
+--- yaml_config
+apisix:
+  id: ssl-session-ticket-test
+  node_listen: 1984
+  enable_resolv_search_opt: false
+  # the plugin lists are then watched in /plugins
+  enable_admin: false
+deployment:
+  role: traditional
+  role_traditional:
+    config_provider: etcd
+--- config
+    location /t {
+        content_by_lua_block {
+            local h = require("lib.ssl_session_ticket")
+            local core = require("apisix.core")
+            h.put_record(1)
+            h.show("loaded", 1)
+            h.load_plugins(false, false)
+            h.show("none", nil, 10)
+            h.delete_record()
+            core.etcd.delete("/plugins")
+        }
+    }
+--- response_body
+loaded: ready true
+none: empty
+--- error_log
+the ssl-session-ticket plugin is unloaded, the TLS session ticket keys are revoked
+--- timeout: 30

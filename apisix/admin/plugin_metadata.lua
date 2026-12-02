@@ -231,12 +231,6 @@ local function put_ticket_keys(conf, args)
         policy = ticket_record.policy_fingerprint(policy),
     }
 
-    -- before anything else, so that an unchanged set is refused too
-    local enc_err = ticket_record.encryption_error()
-    if enc_err then
-        return 503, {error_msg = "refusing to store the keys unencrypted: " .. enc_err}
-    end
-
     local res, get_err = core.etcd.get(ticket_record.etcd_key)
     if not res then
         core.log.error("failed to get ", ticket_name, " metadata from etcd: ", get_err)
@@ -249,10 +243,10 @@ local function put_ticket_keys(conf, args)
         local cur = ticket_record.parse(res.body.node.value)
         if cur and cur.origin.source == origin.source and cur.origin.disabled == origin.disabled
            and cur.origin.policy == origin.policy and ticket_record.same_keys(cur.keys, keys)
-           and ticket_record.encrypted_with_current(res.body.node.value)
+           and ticket_record.stored_as_current(res.body.node.value)
         then
-            -- the same keys in the same order, encrypted with the current key
-            -- of the keyring: no write, no new revision
+            -- the same keys in the same order, stored as they would be now: no
+            -- write, no new revision
             redact(res.body)
             return 200, res.body
         end

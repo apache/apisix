@@ -30,12 +30,12 @@
 --         }
 --     }
 --
--- Each key is the base64 of 80 random bytes. A record is only written with
--- every key encrypted with the `apisix.data_encryption` keyring and carrying
--- the `$ENC$v1$` marker: without data encryption enabled and a private
--- keyring, nothing is written. A stored key is read encrypted (marked), also
--- when the config watcher received the record while the plugin was not loaded
--- and decrypted it in place. The first key issues tickets, all of them decrypt.
+-- Each key is the base64 of 80 random bytes. Like the other encrypted fields,
+-- a key is stored encrypted with the `apisix.data_encryption` keyring, with the
+-- `$ENC$v1$` marker, when data encryption is enabled, and in clear text
+-- otherwise. A stored key is read encrypted (marked), also when the config
+-- watcher received the record while the plugin was not loaded and decrypted it
+-- in place. The first key issues tickets, all of them decrypt.
 -- `origin` is only written by APISIX itself (the Admin API and the built-in
 -- generator); a record of a standalone configuration may leave it out.
 --
@@ -64,12 +64,6 @@ local KEY_NAME_SIZE = state.KEY_NAME_SIZE
 local MAX_KEYS = state.MAX_KEYS
 local REDACTED = "<redacted>"
 local MARKER = data_encryption.MARKER
-
--- the public example keyring of the default configuration
-local DEFAULT_KEYRING = {
-    qeddd145sfvddff3 = true,
-    edd1c9f0985e76a2 = true,
-}
 
 local _M = {
     name = NAME,
@@ -124,10 +118,9 @@ function _M.policy_fingerprint(policy)
 end
 
 
--- The ciphers of the keyring and whether the first one, which encrypts, is a
--- public example key. Read once per process, like apisix.core.data_encryption
--- does, so that what is checked is what encrypts.
-local keyring, public_first
+-- The ciphers of the keyring, read once per process like
+-- apisix.core.data_encryption does.
+local keyring
 local function get_keyring()
     if not keyring then
         local ring = core.table.try_read_attr(core.config.local_conf(), "apisix",
@@ -135,39 +128,20 @@ local function get_keyring()
         if type(ring) == "string" then
             ring = {ring}
         end
-        ring = type(ring) == "table" and ring or {}
-
-        -- init_iv_tbl skips the keys of an invalid size
-        for _, k in ipairs(ring) do
-            if type(k) == "string" and (#k == 16 or #k == 32) then
-                public_first = DEFAULT_KEYRING[k] or false
-                break
-            end
-        end
-        keyring = data_encryption.init_iv_tbl(ring)
+        keyring = data_encryption.init_iv_tbl(type(ring) == "table" and ring or {})
     end
 
-    return keyring, public_first
+    return keyring
 end
 
 
---- Why the keys cannot be stored, nil when they can: data encryption must be
--- enabled, and the key that encrypts must be a private one.
-function _M.encryption_error()
-    if not plugin.enable_gde() then
-        return "apisix.data_encryption.enable_encrypt_fields is false"
+-- the keyring that encrypts the stored keys, nil when they are stored in clear
+-- text
+local function storing_ring()
+    local ring = get_keyring()
+    if plugin.enable_gde() and #ring > 0 then
+        return ring
     end
-
-    local ring, public = get_keyring()
-    if #ring == 0 then
-        return "apisix.data_encryption.keyring has no valid key"
-    end
-
-    if public then
-        return "apisix.data_encryption.keyring encrypts with a public example key"
-    end
-
-    return nil
 end
 
 
@@ -355,21 +329,19 @@ end
 -- @treturn table|nil the record, keys encrypted if needed
 -- @treturn string|nil the error
 function _M.build(keys, origin)
-    local reason = _M.encryption_error()
-    if reason then
-        -- never store the keys in clear text, nor under a public key
-        return nil, "refusing to store the keys unencrypted: " .. reason
-    end
-
-    local ring = get_keyring()
+    local ring = storing_ring()
     local list = core.table.new(#keys, 0)
     for i, raw in ipairs(keys) do
-        local value, err = data_encryption.aes_cbc_encrypt(ring, encode_base64(raw))
-        if not value then
-            return nil, "failed to encrypt the keys: " .. (err or "unknown error")
+        local value = encode_base64(raw)
+        if ring then
+            local encrypted, err = data_encryption.aes_cbc_encrypt(ring, value)
+            if not encrypted then
+                return nil, "failed to encrypt the keys: " .. (err or "unknown error")
+            end
+            value = MARKER .. encrypted
         end
 
-        list[i] = MARKER .. value
+        list[i] = value
     end
 
     return {
@@ -381,20 +353,24 @@ end
 
 
 --- Whether two lists of raw keys are the same, in the same order.
---- Whether every key of a stored record is encrypted with the key of the
--- keyring that encrypts now: a record of an older one is to be written again.
-function _M.encrypted_with_current(value)
-    local first = get_keyring()[1]
-    if not first or type(value) ~= "table" or type(value.keys) ~= "table" then
+--- Whether every key of a stored record is stored as it would be now: in
+-- clear text, or encrypted with the key of the keyring that encrypts now. A
+-- record stored otherwise is to be written again.
+function _M.stored_as_current(value)
+    if type(value) ~= "table" or type(value.keys) ~= "table" then
         return false
     end
 
+    local ring = storing_ring()
     for _, item in ipairs(value.keys) do
-        if type(item) ~= "string" or not data_encryption.has_marker(item) then
+        if type(item) ~= "string" or data_encryption.has_marker(item) ~= (ring ~= nil) then
             return false
         end
 
-        local plain = data_encryption.aes_cbc_decrypt({first}, str_sub(item, #MARKER + 1))
+        local plain = item
+        if ring then
+            plain = data_encryption.aes_cbc_decrypt({ring[1]}, str_sub(item, #MARKER + 1))
+        end
         local raw = plain and decode_base64(plain)
         if not raw or #raw ~= KEY_SIZE then
             return false

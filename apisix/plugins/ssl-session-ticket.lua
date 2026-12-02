@@ -31,16 +31,15 @@ local record = require("apisix.plugins.ssl-session-ticket.record")
 local generator = require("apisix.plugins.ssl-session-ticket.generator")
 local ngx    = ngx
 local type   = type
-local ipairs = ipairs
 local tonumber = tonumber
 
 
 local plugin_name = record.name
 local timer_name = "plugin#" .. plugin_name
 local generator_timer_name = "plugin#" .. plugin_name .. "#generator"
+local unload_timer_name = "plugin#" .. plugin_name .. "#unload"
 -- how often an unchanged publishing failure is logged again
 local FAILURE_LOG_INTERVAL = 60
-local REVOKE_RETRY_INTERVAL = 1
 
 
 local schema = {
@@ -79,20 +78,6 @@ function _M.check_schema(conf, schema_type)
     end
 
     return false, "the plugin can only be configured with its plugin metadata"
-end
-
-
-local function weak_keyring_warning(context)
-    for _, warning in ipairs(status.keyring_warnings()) do
-        if warning == "encryption_disabled" then
-            core.log.warn(context, ": apisix.data_encryption.enable_encrypt_fields is false, ",
-                          "the TLS session ticket keys cannot be stored")
-        else
-            core.log.warn(context, ": apisix.data_encryption.keyring holds a public ",
-                          "example key, configure a private keyring to store the ",
-                          "TLS session ticket keys")
-        end
-    end
 end
 
 
@@ -291,9 +276,6 @@ local function sync()
 
     core.log.info("published the TLS session ticket keys of revision ", revision,
                   ": ", cand.state)
-    if cand.state == "ready" then
-        weak_keyring_warning(plugin_name)
-    end
 end
 
 
@@ -331,18 +313,11 @@ function _M.init()
         timers.register_timer(generator_timer_name, generator.tick, true)
     end
 
-    if ngx.worker.id() ~= 0 then
-        return
-    end
-
-    local policy, err = record.policy()
-    if not policy then
-        core.log.error(err)
-        return
-    end
-
-    if policy.enabled then
-        weak_keyring_warning(plugin_name)
+    if ngx.worker.id() == 0 then
+        local policy, err = record.policy()
+        if not policy then
+            core.log.error(err)
+        end
     end
 end
 
@@ -386,11 +361,12 @@ local function other_subsystem_runs()
 end
 
 
-local function after_unload(premature)
+local function after_unload()
     local own = ngx.config.subsystem == "http" and plugin.plugins_hash
                 or plugin.stream_plugins_hash
     -- a later load of the plugin list has taken the timers over
-    if premature or own[plugin_name] then
+    if own[plugin_name] then
+        timers.unregister_timer(unload_timer_name)
         return
     end
 
@@ -400,16 +376,9 @@ local function after_unload(premature)
         generator.stopped()
     end
 
+    -- otherwise the keys stay in use, and the next run retries
     if other_subsystem_runs() or revoke() then
-        return
-    end
-
-    -- the keys stay in use until a revocation succeeds or the plugin is loaded
-    -- again
-    local ok, err = ngx.timer.at(REVOKE_RETRY_INTERVAL, after_unload)
-    if not ok then
-        core.log.error("failed to create the timer revoking the TLS session ticket keys: ",
-                       err)
+        timers.unregister_timer(unload_timer_name)
     end
 end
 
@@ -422,14 +391,9 @@ function _M.destroy()
         return
     end
 
-    -- a reload of the plugin list: decide once it is loaded
-    local ok, err = ngx.timer.at(0, after_unload)
-    if not ok then
-        core.log.error("failed to create the timer checking the unloaded ", plugin_name,
-                       " plugin: ", err)
-        unregister_timers()
-    end
+    -- a reload of the plugin list: decide once it is loaded, from the
+    -- background timer, which needs no new timer to be created
+    timers.register_timer(unload_timer_name, after_unload)
 end
-
 
 return _M

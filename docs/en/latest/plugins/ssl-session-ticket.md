@@ -142,7 +142,7 @@ The Admin API applies these rules to the `ssl-session-ticket` metadata:
 * Writes fail with `409` as long as the nodes applying the local policy do not all have the same one, see [Policy Consistency](#policy-consistency).
 * APISIX adds an `origin` object to the stored metadata: the source of the keys, whether they are disabled by the local policy, and a fingerprint of that policy. You cannot set it.
 * No response contains the keys, neither in clear text nor encrypted: they are replaced with `<redacted>`. Keep the keys yourself, a `GET` result cannot be submitted again.
-* The keys are encrypted with `apisix.data_encryption.keyring` before they are saved to etcd. When they cannot be stored encrypted with a private key, see [Security](#security), the request fails with `503`. If the encryption fails, the request fails too. In both cases nothing is written.
+* Like the other encrypted fields, the keys are encrypted with `apisix.data_encryption.keyring` before they are saved to etcd when `apisix.data_encryption.enable_encrypt_fields` is true, see [Security](#security). If the encryption fails, the request fails and nothing is written.
 
 ## Example Usage
 
@@ -283,6 +283,6 @@ With an APISIX Runtime that takes over the session ticket keys:
 
 * A key decrypts every ticket that it has issued. With TLS 1.2, whoever obtains a key can also decrypt the recorded traffic of the sessions resumed with its tickets. Generate the keys with a secure random generator, rotate them, and restrict the access to the Admin API and to etcd.
 * The same keys on all the nodes widen the impact of a single compromised node. This is why `enabled` defaults to false. A node keeps using the keys it has until it receives other ones, see [Status](#status).
-* The keys are only saved to etcd encrypted with a private key. `apisix.data_encryption.enable_encrypt_fields` must be true, and the first key of `apisix.data_encryption.keyring`, which encrypts, must not be one of the public example keys of the default configuration. Otherwise the Admin API rejects the keys with `503`, the nodes applying the local policy generate none, and no key is used. Configure a private keyring before you enable the Plugin, the same on all the nodes.
-* APISIX logs a warning and the Control API reports `encryption_disabled` or `default_keyring` in `warnings` as long as encryption is off or the keyring contains a public example key.
+* Like the other encrypted fields, the keys are saved to etcd encrypted with the first key of `apisix.data_encryption.keyring` when `apisix.data_encryption.enable_encrypt_fields` is true, and in clear text otherwise. The keyring of the default configuration is public: configure a private one before you enable the Plugin, the same on all the nodes.
+* The Control API reports `encryption_disabled` or `default_keyring` in `warnings` as long as encryption is off or the keyring contains a public example key.
 * Except for the standalone configuration, see [Standalone Mode](#standalone-mode), the keys never appear in the responses of the Admin API, in the plugin metadata dumps of the Control API, or in the error log, even when a request is invalid or is not valid JSON.
