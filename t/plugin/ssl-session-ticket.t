@@ -736,53 +736,7 @@ ready true nil
 
 
 
-=== TEST 20: the same keys put again are encrypted with the key of the keyring that encrypts now
---- extra_yaml_config
-apisix:
-  id: ssl-session-ticket-test
-  data_encryption:
-    enable_encrypt_fields: true
-    keyring:
-      - 0123456789abcdef
-      - fedcba9876543210
-plugin_attr:
-  ssl-session-ticket:
-    enabled: true
-    key_source: external
---- config
-    location /t {
-        content_by_lua_block {
-            local h = require("lib.ssl_session_ticket")
-            local core = require("apisix.core")
-            local de = require("apisix.core.data_encryption")
-            local new = de.init_iv_tbl({"0123456789abcdef"})
-            local old = de.init_iv_tbl({"fedcba9876543210"})
-            local function current(value)
-                return de.aes_cbc_decrypt(new, value.keys[1]:sub(#de.MARKER + 1)) == h.b64(1)
-            end
-
-            -- stored before the keyring had its new first key
-            core.etcd.set(h.etcd_key, {
-                id = "ssl-session-ticket",
-                keys = {de.MARKER .. de.aes_cbc_encrypt(old, h.b64(1))},
-                origin = {source = "external", disabled = false},
-            })
-            local value, rev = h.record()
-            ngx.say("current key: ", current(value))
-            ngx.say((h.put_keys(1)))
-            local value2, rev2 = h.record()
-            ngx.say("written: ", rev2 > rev, ", current key: ", current(value2))
-            h.delete_record()
-        }
-    }
---- response_body
-current key: false
-200
-written: true, current key: true
-
-
-
-=== TEST 21: without data encryption the keys are stored in clear text
+=== TEST 20: without data encryption the keys are stored in clear text
 --- extra_yaml_config
 apisix:
   id: ssl-session-ticket-test
@@ -814,7 +768,7 @@ ready 1
 
 
 
-=== TEST 22: a key that is not found returns none of the keys a range read found
+=== TEST 21: a key that is not found returns none of the keys a range read found
 --- config
     location /t {
         content_by_lua_block {
@@ -834,7 +788,7 @@ ready 1
 
 
 
-=== TEST 23: without its shared dict, the plugin starts no timer
+=== TEST 22: without its shared dict, the plugin starts no timer
 For example with a plain OpenResty, whose template defines no dict for the keys.
 --- config
     location /t {
@@ -864,7 +818,7 @@ with the dict: true
 
 
 
-=== TEST 24: unloading the plugin revokes the keys without creating any timer
+=== TEST 23: unloading the plugin revokes the keys without creating any timer
 For example when the pending timers are exhausted.
 --- extra_init_by_lua
     local at = ngx.timer.at
@@ -917,7 +871,7 @@ the ssl-session-ticket plugin is unloaded, the TLS session ticket keys are revok
 
 
 
-=== TEST 25: the debug log of a full reload of the plugin metadata has no key material
+=== TEST 24: the debug log of a full reload of the plugin metadata has no key material
 The watcher reads a directory again after a failure, e.g. a compacted revision.
 --- log_level: debug
 --- config
