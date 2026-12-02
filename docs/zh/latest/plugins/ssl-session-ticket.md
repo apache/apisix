@@ -86,7 +86,7 @@ worker 会在一秒内应用新的密钥集合，并在每个新连接到达 Cli
 
 该接管需要 `apisix-nginx-module` 提供这一能力的 APISIX Runtime。使用较早的 APISIX Runtime 时，监听保持之前版本的行为：密钥照常发布，但 TLS 监听不使用它们，Control API 报告 `module_not_active`。
 
-如果 `nginx_config` 的配置片段设置了原生的 `ssl_session_ticket_key`（HTTPS 监听对应 `http_configuration_snippet` 或 `http_server_configuration_snippet`，Stream TLS 监听对应 `stream_configuration_snippet`），该子系统的监听保留 NGINX 原生的 session ticket，使用该密钥文件，不使用共享密钥。`apisix init` 会输出警告。
+这些监听会忽略原生的 `ssl_session_ticket_key`，无论它直接写在 `nginx_config` 的配置片段里，还是来自配置片段 include 的文件：NGINX 记录一条错误日志 `ignoring "ssl_session_ticket_key" (takeover configured at ...)`，这些监听只使用共享密钥。如需继续使用该文件中的密钥，请将它们作为外部密钥提交。
 
 ## 内置生成
 
@@ -279,6 +279,7 @@ standalone 配置中的密钥是明文，APISIX 不会加密它们，请保护�
 * Stream TLS 监听以前使用 NGINX 原生的 session ticket，每个 worker 进程各自使用随机密钥；现在只用共享密钥签发 ticket，并带有会话缓存（`shared:STREAM_SSL:20m`）：没有密钥时，Stream TLS 会话只能在创建它的节点上恢复。
 * Admin API 不受影响：仍然只在 `apisix.ssl.ssl_session_tickets` 显式为 true 时使用 NGINX 原生的 session ticket。
 * 以前打开了 session ticket 的配置不会自动恢复 ticket：请启用插件并提供密钥，参见[使用示例](#使用示例)。
+* 业务监听上原生的 `ssl_session_ticket_key` 会被忽略，并在日志中记录错误。其中的密钥可以作为外部密钥提交。
 
 ## 安全
 

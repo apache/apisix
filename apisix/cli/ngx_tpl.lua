@@ -269,7 +269,7 @@ stream {
         {% if server_group.tcp_enable_ssl then %}
         ssl_certificate      {* ssl.ssl_cert *};
         ssl_certificate_key  {* ssl.ssl_cert_key *};
-        {% if stream_ssl_session_ticket_takeover and not server_group.tls_mixed then %}
+        {% if ssl_session_ticket_takeover and not server_group.tls_mixed then %}
         # session tickets only with the shared keys, see the ssl-session-ticket plugin
         ssl_session_tickets off;
         apisix_ssl_session_ticket_takeover on;
@@ -308,7 +308,7 @@ stream {
 
         ssl_certificate      {* ssl.ssl_cert *};
         ssl_certificate_key  {* ssl.ssl_cert_key *};
-        {% if stream_ssl_session_ticket_takeover then %}
+        {% if ssl_session_ticket_takeover then %}
         # session tickets only with the shared keys, see the ssl-session-ticket plugin
         ssl_session_tickets off;
         apisix_ssl_session_ticket_takeover on;
