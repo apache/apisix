@@ -652,3 +652,96 @@ phase_func(): breaker_time: 10
 GET /t
 --- response_body eval
 qr/failed to check the configuration of plugin api-breaker err: property \"break_response_headers\" validation failed: failed to validate item 1: property \"(key|value)\" is required/
+
+
+
+=== TEST 21: allow 101 alongside existing healthy statuses without admitting other 1xx codes
+--- config
+    location /t {
+        content_by_lua_block {
+            local breaker = require("apisix.plugins.api-breaker")
+            for _, statuses in ipairs({
+                {101, 200, 499}, {100}, {102}, {199}, {500}, {101, 101},
+            }) do
+                local ok = breaker.check_schema({
+                    break_response_code = 599,
+                    healthy = {http_statuses = statuses},
+                })
+                ngx.say(table.concat(statuses, ","), ": ", ok and "valid" or "invalid")
+            end
+        }
+    }
+--- request
+GET /t
+--- response_body
+101,200,499: valid
+100: invalid
+102: invalid
+199: invalid
+500: invalid
+101,101: invalid
+
+
+
+=== TEST 22: three completed WebSocket upgrades reset the next backoff to two seconds
+--- upstream_server_config
+    location = /breaker-ws {
+        if ($arg_fail) {
+            return 503;
+        }
+        content_by_lua_block {
+            require("lib.server").websocket_handshake()
+        }
+    }
+--- config
+    location /t {
+        content_by_lua_block {
+            local request = require("lib.test_admin").test
+            local websocket = require("resty.websocket.client")
+            local code, msg = request("/apisix/admin/routes/breaker-ws", ngx.HTTP_PUT, {
+                uri = "/breaker-ws",
+                enable_websocket = true,
+                plugins = {
+                    ["api-breaker"] = {
+                        break_response_code = 599,
+                        healthy = {http_statuses = {101}, successes = 3},
+                        unhealthy = {http_statuses = {503}, failures = 5},
+                    },
+                },
+                upstream = {type = "roundrobin", nodes = {["127.0.0.1:1980"] = 1}},
+            })
+            assert(code < 300, msg)
+            ngx.sleep(0.5)
+
+            local function trigger_breaker()
+                for i = 1, 5 do
+                    assert(request("/breaker-ws?fail=1", ngx.HTTP_GET) == 503)
+                end
+                assert(request("/breaker-ws?fail=1", ngx.HTTP_GET) == 599)
+            end
+
+            trigger_breaker()
+            ngx.sleep(3)
+            for i = 1, 3 do
+                local ws = websocket:new()
+                assert(ws:connect("ws://127.0.0.1:1984/breaker-ws"))
+                assert(ws:recv_frame() == "hello")
+                ws:close()
+            end
+
+            trigger_breaker()
+            ngx.sleep(3)
+            ngx.say("next upstream response: ", (request("/breaker-ws?fail=1", ngx.HTTP_GET)))
+        }
+    }
+--- request
+GET /t
+--- response_body
+next upstream response: 503
+--- error_log
+change to normal, healthy-127.0.0.1/breaker-ws 3
+phase_func(): breaker_time: 2
+--- no_error_log
+[error]
+phase_func(): breaker_time: 4
+--- timeout: 15

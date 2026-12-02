@@ -92,8 +92,10 @@ local schema = {
                     minItems = 1,
                     items = {
                         type = "integer",
-                        minimum = 200,
-                        maximum = 499,
+                        anyOf = {
+                            {enum = {101}},
+                            {minimum = 200, maximum = 499},
+                        },
                     },
                     uniqueItems = true,
                     default = {200}
