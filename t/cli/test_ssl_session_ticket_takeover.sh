@@ -154,6 +154,7 @@ if ssl_session_ticket_takeover; then
     # a native key file, set in a snippet or included from another file, is
     # ignored: the listeners start, NGINX logs an error and the shared keys
     # issue the tickets
+    mkdir -p logs
     head -c 80 /dev/urandom > logs/ticket.key
     echo "ssl_session_ticket_key $PWD/logs/ticket.key;" > logs/ticket.conf
     shared=$(printf 'ticket-name-0001%064d' 0 | base64 -w0)
