@@ -151,31 +151,81 @@ if ssl_session_ticket_takeover; then
     check false off off off 1
     echo "passed: the business TLS listeners take over their session ticket keys"
 
-    # a native key file set in a snippet keeps the native session tickets of
-    # the listeners of that subsystem, which would conflict with the takeover
+    # a native key file, set in a snippet or included from another file, is
+    # ignored: the listeners start, NGINX logs an error and the shared keys
+    # issue the tickets
     head -c 80 /dev/urandom > logs/ticket.key
-    write_conf true
-    echo "
+    echo "ssl_session_ticket_key $PWD/logs/ticket.key;" > logs/ticket.conf
+    shared=$(printf 'ticket-name-0001%064d' 0 | base64 -w0)
+    json_file() {
+        awk 'BEGIN { printf "\"" } { printf "%s\\n", $0 } END { printf "\"" }' "$1"
+    }
+    etcdctl put /apisix/ssls/1 "{\"cert\": $(json_file t/certs/apisix.crt), \
+\"key\": $(json_file t/certs/apisix.key), \"snis\": [\"test.com\"]}" > /dev/null
+    etcdctl put /apisix/stream_routes/1 \
+        '{"upstream": {"nodes": {"127.0.0.1:2379": 1}, "type": "roundrobin"}}' > /dev/null
+    etcdctl put /apisix/plugin_metadata/ssl-session-ticket \
+        "{\"id\":\"ssl-session-ticket\",\"keys\":[\"$shared\"],\
+\"origin\":{\"source\":\"external\",\"disabled\":false}}" > /dev/null
+
+    # the name of the key of the TLSv1.2 ticket of a new session, if any
+    ticket_of() {
+        printf 'Q\n' | timeout 10 openssl s_client -connect "127.0.0.1:$1" -servername test.com \
+            -tls1_2 -sess_out logs/sess > /dev/null 2>&1 || true
+        openssl sess_id -in logs/sess -noout -text 2> /dev/null \
+            | grep -A1 'TLS session ticket:' | grep -Eo 'ticket-name-[0-9]{4}' || true
+    }
+    resumed() {
+        printf 'Q\n' | timeout 10 openssl s_client -connect "127.0.0.1:$1" -servername test.com \
+            -tls1_2 -sess_in logs/sess 2>&1 | grep -q '^Reused,'
+    }
+
+    for line in "ssl_session_ticket_key $PWD/logs/ticket.key;" "include $PWD/logs/ticket.conf;"; do
+        write_conf true
+        echo "
+    ssl-session-ticket:
+        enabled: true
+        key_source: external
 nginx_config:
     http_server_configuration_snippet: |
-        ssl_session_ticket_key $PWD/logs/ticket.key;
+        $line
     stream_configuration_snippet: |
-        ssl_session_ticket_key $PWD/logs/ticket.key;
+        $line
 " >> conf/config.yaml
-    out=$(make init 2>&1)
-    for listeners in "business HTTPS" "Stream TLS"; do
-        if ! echo "$out" | grep -q "the $listeners listeners keep the native session tickets"; then
-            echo "failed: no warning about the native keys of the $listeners listeners"
+        make init
+        expect "listen 0[.]0[.]0[.]0:9443 +ssl +default_server" off 1
+        expect "listen 9100 +ssl" off 1
+        rm -f logs/error.log
+        make run
+        for port in 9443 9100; do
+            deadline=$(( $(date +%s) + 20 ))
+            until [ "$(ticket_of $port)" = ticket-name-0001 ]; do
+                if [ "$(date +%s)" -ge "$deadline" ]; then
+                    echo "failed: $port issues no ticket with the shared key ($line)"
+                    tail -n 30 logs/error.log
+                    exit 1
+                fi
+                sleep 0.5
+            done
+            if ! resumed $port; then
+                echo "failed: a session of $port does not resume ($line)"
+                exit 1
+            fi
+        done
+        # one per listener: the HTTPS, the Stream TLS and the mixed Stream ones
+        count=$(grep -c '\[error\].*ignoring "ssl_session_ticket_key" (takeover configured at' \
+                logs/error.log || true)
+        if [ "$count" -lt 3 ]; then
+            echo "failed: $count errors about the ignored ssl_session_ticket_key ($line)"
             exit 1
         fi
+        make stop
+        sleep 1
     done
-    expect "listen 0[.]0[.]0[.]0:9443 +ssl +default_server" on 0
-    expect "listen 9100 +ssl" none 0
-    expect "listen unix:[^ ]*stls-t[0-9]*[.]sock +ssl" none 0
-    make run
-    sleep 1
-    make stop
-    echo "passed: a native key file keeps the native session tickets"
+    etcdctl del /apisix/ssls/1 > /dev/null
+    etcdctl del /apisix/stream_routes/1 > /dev/null
+    etcdctl del /apisix/plugin_metadata/ssl-session-ticket > /dev/null
+    echo "passed: a native key file, set or included, is ignored for the shared keys"
 else
     # as before: native tickets on the business HTTPS listener and the Admin
     # API when explicitly asked, Stream TLS at the native default

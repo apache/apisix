@@ -86,7 +86,7 @@ The local switch `apisix.ssl.ssl_session_tickets` decides whether the business l
 
 This takeover needs an APISIX Runtime whose `apisix-nginx-module` provides it. With an older APISIX Runtime, the listeners keep the behavior of the previous versions: the keys are published, but the TLS listeners do not use them and the Control API reports `module_not_active`.
 
-When a snippet of `nginx_config` sets the native `ssl_session_ticket_key` (`http_configuration_snippet` or `http_server_configuration_snippet` for the HTTPS listeners, `stream_configuration_snippet` for the Stream TLS listeners), the listeners of that subsystem keep the native session tickets of NGINX with that key file and do not use the shared keys. `apisix init` prints a warning about it.
+These listeners ignore a native `ssl_session_ticket_key`, whether a snippet of `nginx_config` sets it or a file that a snippet includes: NGINX logs an error, `ignoring "ssl_session_ticket_key" (takeover configured at ...)`, and the listeners only use the shared keys. To keep the keys of such a file, submit them as external keys.
 
 ## Generated Keys
 
@@ -278,6 +278,7 @@ With an APISIX Runtime that takes over the session ticket keys:
 * The Stream TLS listeners used the native session tickets of NGINX, with random keys of each worker process. They now only issue tickets with the shared keys, and keep a session cache (`shared:STREAM_SSL:20m`): without keys, a Stream TLS session only resumes on the node that created it.
 * The Admin API is not affected: it still uses the native session tickets of NGINX only when `apisix.ssl.ssl_session_tickets` is explicitly true.
 * A configuration that had the session tickets on does not get them back by itself: enable the Plugin and provide keys, see [Example Usage](#example-usage).
+* A native `ssl_session_ticket_key` of the business listeners is ignored, with an error in the log. Its keys can be submitted as external keys.
 
 ## Security
 
