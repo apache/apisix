@@ -258,7 +258,7 @@ The keys are in clear text in a standalone configuration, and APISIX does not en
 
 ## Status
 
-The metadata only shows what is saved, not what the nodes use. The Control API of each node reports its own state in [`GET /v1/ssl_session_ticket`](../control-api.md#get-v1ssl_session_ticket): the source and the revision of the keys, the number of keys, the local version and the time it was published, how many worker processes of each subsystem have applied it, the state of the generator on the nodes applying the local policy, and the security warnings. It never returns the keys. A node without the HTTP subsystem (`proxy_mode: stream`) has no Control API.
+The metadata only shows what is saved, not what the nodes use. The Control API of each node reports its own state in [`GET /v1/ssl_session_ticket`](../control-api.md#get-v1ssl_session_ticket): the source and the revision of the keys, the number of keys, the local version and the time it was published, how many worker processes of each subsystem have applied it, the state of the generator on the nodes applying the local policy, and the security warnings. It never returns the keys.
 
 * `ok`: every business TLS listener of the node uses the current keys.
 * `off`: every business TLS listener of the node has stopped using shared keys, because of the local switch (`local_switch_off`), the local policy (`disabled_by_policy`), or because there is no key (`empty_keys`, also when the Plugin is not enabled). A node without any business TLS listener is `off` as well.

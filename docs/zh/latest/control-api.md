@@ -355,5 +355,3 @@ curl http://127.0.0.1:9090/v1/ssl_session_ticket
 | `ok` / `null` | 所有 TLS 监听都在使用当前密钥。 |
 
 该接口只以有限次数读取本节点的状态：读取期间状态持续变化时，报告 `worker_lag`，而不是拼凑出的结果。查询本身不会促使 worker 应用任何内容。
-
-没有 HTTP 子系统的节点（`proxy_mode: stream`）没有 Control API。

@@ -1264,7 +1264,7 @@
       "get": {
         "summary": "Get TLS Session Ticket Status",
         "operationId": "getSslSessionTicketStatus",
-        "description": "Report the TLS session ticket keys of the business TLS listeners on this node, see the `ssl-session-ticket` plugin. The endpoint is there whether the plugin is enabled or not, only reads the state of the node and always responds `200`: check `status` and `reason`. It never returns the keys, their names, or anything derived from them. A node without the HTTP subsystem (`proxy_mode: stream`) has no Control API.",
+        "description": "Report the TLS session ticket keys of the business TLS listeners on this node, see the `ssl-session-ticket` plugin. The endpoint is there whether the plugin is enabled or not, only reads the state of the node and always responds `200`: check `status` and `reason`. It never returns the keys, their names, or anything derived from them.",
         "tags": [
           "TLS Session Ticket"
         ],

@@ -595,8 +595,6 @@ curl http://127.0.0.1:9090/v1/ssl_session_ticket
 
 The status only reads the state of the node, a bounded number of times: when the state keeps changing while it is read, it reports `worker_lag` rather than a mixed result. Querying it does not make the workers apply anything.
 
-A node without the HTTP subsystem (`proxy_mode: stream`) has no Control API.
-
 ### PUT /v1/plugins/reload
 
 Introduced in [v3.9.0](https://github.com/apache/apisix/releases/tag/3.9.0)
