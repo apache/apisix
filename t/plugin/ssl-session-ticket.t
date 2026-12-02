@@ -1029,54 +1029,43 @@ the ssl-session-ticket plugin is unloaded, the TLS session ticket keys are revok
 
 
 
-=== TEST 28: a record of keys in clear text, for the next test
---- config
-    location /t {
-        content_by_lua_block {
-            local h = require("lib.ssl_session_ticket")
-            local core = require("apisix.core")
-            local record = require("apisix.plugins.ssl-session-ticket.record")
-            core.etcd.set(h.etcd_key, {
-                id = "ssl-session-ticket",
-                keys = {h.b64(1)},
-                origin = {source = "external", disabled = false,
-                          policy = record.policy_fingerprint(record.policy())},
-            })
-            ngx.say("done")
-        }
-    }
---- response_body
-done
-
-
-
-=== TEST 29: the debug log of a full reload of the plugin metadata has no key material
+=== TEST 28: the debug log of a full reload of the plugin metadata has no key material
+The watcher reads a directory again after a failure, e.g. a compacted revision.
 --- log_level: debug
 --- config
     location /t {
         content_by_lua_block {
             local h = require("lib.ssl_session_ticket")
-            -- the watcher reads the directory in the background: read what
-            -- the log gets, without reading it again
-            local f = assert(io.open(ngx.config.prefix() .. "logs/error.log"))
-            local chunks, reloaded = {}, false
-            for _ = 1, 100 do
-                local chunk = f:read("*a")
-                table.insert(chunks, chunk)
-                if chunk:find("readdir key: %S*/plugin_metadata ") then
-                    reloaded = true
-                    break
-                end
-                ngx.sleep(0.1)
+            local config_etcd = require("apisix.core.config_etcd")
+            local etcd_cli = {}
+            function etcd_cli.readdir()
+                return {
+                    status = 200,
+                    headers = {},
+                    body = {
+                        header = {revision = 1},
+                        kvs = {{
+                            key = "/apisix/plugin_metadata/ssl-session-ticket",
+                            value = {id = "ssl-session-ticket", keys = {h.b64(1)}},
+                        }},
+                    },
+                }
             end
+            -- only the log matters here, not what the fake watcher loads
+            pcall(config_etcd.test_sync_data, {
+                etcd_cli = etcd_cli,
+                key = "/apisix/plugin_metadata",
+                need_reload = true,
+                upgrade_version = function() end,
+                conf_version = 1,
+            })
+            local f = assert(io.open(ngx.config.prefix() .. "logs/error.log"))
+            local log = f:read("*a")
             f:close()
-            local log = table.concat(chunks)
-            ngx.say("reloaded: ", reloaded)
+            ngx.say("reloaded: ", log:find("readdir key: /apisix/plugin_metadata ", 1, true) ~= nil)
             ngx.say("leak: ", h.leaks(log, 1))
-            h.delete_record()
         }
     }
 --- response_body
 reloaded: true
 leak: false
---- timeout: 15
