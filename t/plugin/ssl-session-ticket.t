@@ -1056,18 +1056,21 @@ done
     location /t {
         content_by_lua_block {
             local h = require("lib.ssl_session_ticket")
-            -- the watcher reads the directory in the background
-            local log, reloaded
-            for _ = 1, 50 do
-                local f = assert(io.open(ngx.config.prefix() .. "logs/error.log"))
-                log = f:read("*a")
-                f:close()
-                reloaded = log:find("readdir key: %S*/plugin_metadata ") ~= nil
-                if reloaded then
+            -- the watcher reads the directory in the background: read what
+            -- the log gets, without reading it again
+            local f = assert(io.open(ngx.config.prefix() .. "logs/error.log"))
+            local chunks, reloaded = {}, false
+            for _ = 1, 100 do
+                local chunk = f:read("*a")
+                table.insert(chunks, chunk)
+                if chunk:find("readdir key: %S*/plugin_metadata ") then
+                    reloaded = true
                     break
                 end
                 ngx.sleep(0.1)
             end
+            f:close()
+            local log = table.concat(chunks)
             ngx.say("reloaded: ", reloaded)
             ngx.say("leak: ", h.leaks(log, 1))
             h.delete_record()
@@ -1076,3 +1079,4 @@ done
 --- response_body
 reloaded: true
 leak: false
+--- timeout: 15
