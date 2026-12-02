@@ -1026,3 +1026,44 @@ none: empty
 --- error_log
 the ssl-session-ticket plugin is unloaded, the TLS session ticket keys are revoked
 --- timeout: 30
+
+
+
+=== TEST 28: a record of keys in clear text, for the next test
+--- config
+    location /t {
+        content_by_lua_block {
+            local h = require("lib.ssl_session_ticket")
+            local core = require("apisix.core")
+            local record = require("apisix.plugins.ssl-session-ticket.record")
+            core.etcd.set(h.etcd_key, {
+                id = "ssl-session-ticket",
+                keys = {h.b64(1)},
+                origin = {source = "external", disabled = false,
+                          policy = record.policy_fingerprint(record.policy())},
+            })
+            ngx.say("done")
+        }
+    }
+--- response_body
+done
+
+
+
+=== TEST 29: the debug log of a full reload of the plugin metadata has no key material
+--- log_level: debug
+--- config
+    location /t {
+        content_by_lua_block {
+            local h = require("lib.ssl_session_ticket")
+            local f = assert(io.open(ngx.config.prefix() .. "logs/error.log"))
+            local log = f:read("*a")
+            f:close()
+            ngx.say("reloaded: ", log:find("/plugin_metadata items: ", 1, true) ~= nil)
+            ngx.say("leak: ", h.leaks(log, 1))
+            h.delete_record()
+        }
+    }
+--- response_body
+reloaded: true
+leak: false

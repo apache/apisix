@@ -533,6 +533,83 @@ wait_status 2 ok "$rev"
 cross_all 1 2 any
 echo "passed: generated keys of a control plane on data planes"
 
+# hot reload of the plugin lists, the keys unchanged: the data planes keep
+# them while a subsystem runs the plugin, and revoke them once none does
+
+# has_ticket <node> <port function>: a TLSv1.2 handshake gets a stateless ticket
+has_ticket() {
+    local s="$work/sess/has"
+    handshake "$($2 "$1")" 1.2 "$s" > /dev/null
+    openssl sess_id -in "$s" -noout -text 2> /dev/null | grep -q 'TLS session ticket:'
+}
+
+# wait_tickets <node> <port function> <yes|no>
+wait_tickets() {
+    local deadline=$(( $(date +%s) + 30 )) got
+    { set +x; } 2>/dev/null
+    while [ "$(date +%s)" -lt "$deadline" ]; do
+        got=no
+        has_ticket "$1" "$2" && got=yes
+        if [ "$got" = "$3" ]; then
+            set -x
+            return 0
+        fi
+        sleep 0.3
+    done
+    set -x
+    echo "failed: tickets of node $1 on $2: $got, not $3"
+    tail -n 50 "$(node_dir "$1")/logs/error.log" 2> /dev/null || true
+    exit 1
+}
+
+# reload_lists <HTTP plugins> <Stream plugins>: on the control plane, which
+# writes them to /plugins for the data planes
+reload_lists() {
+    write_conf 0 control_plane generated
+    {
+        echo "plugins:"
+        for p in $1; do echo "    - $p"; done
+        echo "stream_plugins:"
+        for p in $2; do echo "    - $p"; done
+    } >> "$(node_dir 0)/conf/config.yaml"
+    admin PUT plugins/reload > /dev/null
+}
+
+admin_url="http://127.0.0.1:$(admin_port 0)"
+hot_sess="$work/sess/hot"
+expect_eq "$(handshake "$(https_port 1)" 1.2 "$hot_sess")" New "a session before the reloads"
+
+# the Stream lists still have the plugin: the keys stay, on both subsystems
+reload_lists "prometheus" "ip-restriction ssl-session-ticket"
+end_at=$(( $(date +%s) + 5 ))
+while [ "$(date +%s)" -lt "$end_at" ]; do
+    for i in 1 2; do
+        for port in https_port tls_port; do
+            has_ticket $i $port || { echo "failed: node $i lost its keys on $port"; exit 1; }
+        done
+    done
+done
+expect_eq "$(handshake "$(https_port 2)" 1.2 "$hot_sess.2" "$hot_sess")" Reused \
+          "a session with the plugin in a Stream list only"
+
+# no list has the plugin: no stateless ticket, a full handshake
+reload_lists "prometheus" "ip-restriction"
+for i in 1 2; do
+    wait_tickets $i https_port no
+    wait_tickets $i tls_port no
+done
+expect_eq "$(handshake "$(https_port 2)" 1.2 "$hot_sess.3" "$hot_sess")" New \
+          "a session once no list has the plugin"
+
+# loaded again
+reload_lists "prometheus ssl-session-ticket" "ip-restriction ssl-session-ticket"
+for i in 1 2; do
+    wait_tickets $i https_port yes
+    wait_tickets $i tls_port yes
+done
+cross_all 1 2 any "https_port tls_port"
+echo "passed: hot reload of the plugin lists"
+
 stop_node 1
 stop_node 2
 make stop
