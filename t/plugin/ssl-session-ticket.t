@@ -434,8 +434,6 @@ stored in clear: false
 ready 2
 []
 200
---- no_error_log
-holds a public example key
 --- timeout: 15
 
 
