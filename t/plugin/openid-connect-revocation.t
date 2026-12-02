@@ -41,107 +41,29 @@ __DATA__
 --- config
     location /t {
         content_by_lua_block {
-            local http = require("resty.http")
-            local keycloak = require("lib.keycloak")
-            local test_admin = require("lib.test_admin").test
+            local oidc = require("lib.oidc_revocation")
 
-            local code, body = test_admin("/apisix/admin/routes/1",
-                ngx.HTTP_PUT,
-                [[{
-                    "plugins": {
-                        "openid-connect": {
-                            "discovery": "http://127.0.0.1:8080/realms/University/.well-known/openid-configuration",
-                            "realm": "University",
-                            "client_id": "course_management",
-                            "client_secret": "d1ec69e9-55d2-4109-a3ea-befa071579d5",
-                            "redirect_uri": "http://127.0.0.1:]] .. ngx.var.server_port
-                                .. [[/authenticated",
-                            "ssl_verify": false,
-                            "session": {
-                                "secret": "jwcE5v3pM9VhqLxmxFOH9uZaLo8u7KQK",
-                                "storage": "cookie",
-                                "revocation": "redis",
-                                "redis": {
-                                    "host": "127.0.0.1",
-                                    "port": 6379,
-                                    "prefix": "oidc:revocation:"
-                                }
-                            }
-                        }
-                    },
-                    "upstream": {
-                        "nodes": {
-                            "127.0.0.1:1980": 1
-                        },
-                        "type": "roundrobin"
-                    },
-                    "uri": "/*"
-                }]]
-            )
-            if code >= 300 then
-                ngx.status = code
-                ngx.say(body)
-                return
+            local ok, err = oidc.put_route(oidc.session("oidc:revocation:"))
+            if not ok then
+                return oidc.fail(err)
             end
 
-            ngx.sleep(0.1)
-
-            local uri = "http://127.0.0.1:" .. ngx.var.server_port .. "/uri"
-            local res, err = keycloak.login_keycloak(
-                uri, "teacher@gmail.com", "123456")
-            if err then
-                ngx.status = 500
-                ngx.say(err)
-                return
+            local cookie, httpc, login_err = oidc.login()
+            if login_err then
+                return oidc.fail(login_err)
             end
 
-            local cookie = keycloak.concatenate_cookies(res.headers["Set-Cookie"])
-            local httpc = http.new()
+            local authenticated = oidc.status(httpc, "/uri", cookie)
+            local logout = oidc.status(httpc, "/logout", cookie)
+            local replayed = oidc.status(httpc, "/uri", cookie)
 
-            res, err = httpc:request_uri(uri, {
-                method = "GET",
-                headers = { Cookie = cookie },
-            })
-            if not res or res.status ~= 200 then
-                ngx.status = 500
-                ngx.say("authenticated request failed: ",
-                        res and res.status or err)
-                return
-            end
-
-            local logout_uri = "http://127.0.0.1:" .. ngx.var.server_port .. "/logout"
-            res, err = httpc:request_uri(logout_uri, {
-                method = "GET",
-                headers = { Cookie = cookie },
-            })
-            if not res or res.status ~= 302 then
-                ngx.status = 500
-                ngx.say("logout failed: ", res and res.status or err)
-                return
-            end
-
-            res, err = httpc:request_uri(uri, {
-                method = "GET",
-                headers = { Cookie = cookie },
-            })
-            if not res then
-                ngx.status = 500
-                ngx.say(err)
-                return
-            end
-            if res.status ~= 302 then
-                ngx.status = 500
-                ngx.say("replayed request was not redirected: ", res.status)
-                return
-            end
-
-            ngx.say("authenticated=", 200)
-            ngx.say("replayed=", res.status)
+            ngx.say("authenticated=", authenticated, " logout=", logout, " replayed=", replayed)
         }
     }
 --- response_body
-authenticated=200
-replayed=302
+authenticated=200 logout=302 replayed=302
+
+
 
 
 
@@ -165,6 +87,7 @@ replayed=302
                     check = function(opts)
                         assert(opts.revocation == "redis")
                         assert(opts.revocation_fail_mode == nil)
+                        assert(opts.hash_storage_key == true)
                         assert(opts.redis.host == "127.0.0.1")
                         assert(opts.redis.prefix == "oidc:session:")
                     end,
@@ -223,6 +146,32 @@ replayed=302
                         assert(opts.exchange_once == true)
                         assert(opts.stale_ttl == 5)
                         assert(opts.reuse_detection == true)
+                    end,
+                },
+                {
+                    name = "forwards the touch threshold and the hashing of session ids",
+                    session = {
+                        secret = secret,
+                        revocation = "redis",
+                        redis = { host = "127.0.0.1" },
+                        touch_threshold = 30,
+                        hash_storage_key = true,
+                    },
+                    check = function(opts)
+                        assert(opts.touch_threshold == 30)
+                        assert(opts.hash_storage_key == true)
+                    end,
+                },
+                {
+                    name = "session ids can be stored as they are",
+                    session = {
+                        secret = secret,
+                        revocation = "redis",
+                        redis = { host = "127.0.0.1" },
+                        hash_storage_key = false,
+                    },
+                    check = function(opts)
+                        assert(opts.hash_storage_key == false)
                     end,
                 },
                 {
@@ -327,6 +276,26 @@ done
                     error_field = "allOf",
                 },
                 {
+                    name = "exchange once cannot be turned off",
+                    session = {
+                        secret = secret,
+                        revocation = "redis",
+                        redis = { host = "127.0.0.1" },
+                        exchange_once = false,
+                    },
+                    error_field = "exchange_once",
+                },
+                {
+                    name = "invalid touch threshold",
+                    session = {
+                        secret = secret,
+                        revocation = "redis",
+                        redis = { host = "127.0.0.1" },
+                        touch_threshold = -1,
+                    },
+                    error_field = "touch_threshold",
+                },
+                {
                     name = "invalid stale ttl",
                     session = {
                         secret = secret,
@@ -364,134 +333,46 @@ done
 --- config
     location /t {
         content_by_lua_block {
-            local http = require("resty.http")
-            local keycloak = require("lib.keycloak")
-            local test_admin = require("lib.test_admin").test
+            local oidc = require("lib.oidc_revocation")
 
-            local code, body = test_admin("/apisix/admin/routes/1",
-                ngx.HTTP_PUT,
-                [[{
-                    "plugins": {
-                        "openid-connect": {
-                            "discovery": "http://127.0.0.1:8080/realms/University/.well-known/openid-configuration",
-                            "realm": "University",
-                            "client_id": "course_management",
-                            "client_secret": "d1ec69e9-55d2-4109-a3ea-befa071579d5",
-                            "redirect_uri": "http://127.0.0.1:]] .. ngx.var.server_port
-                                .. [[/authenticated",
-                            "ssl_verify": false,
-                            "session": {
-                                "secret": "jwcE5v3pM9VhqLxmxFOH9uZaLo8u7KQK",
-                                "storage": "cookie",
-                                "rolling_timeout": 20,
-                                "revocation": "redis",
-                                "revocation_fail_mode": "closed",
-                                "redis": {
-                                    "host": "127.0.0.1",
-                                    "port": 6379,
-                                    "prefix": "oidc:revocation:rolling:"
-                                }
-                            }
-                        }
-                    },
-                    "upstream": {
-                        "nodes": {
-                            "127.0.0.1:1980": 1
-                        },
-                        "type": "roundrobin"
-                    },
-                    "uri": "/*"
-                }]]
-            )
-            if code >= 300 then
-                ngx.status = code
-                ngx.say(body)
-                return
+            local ok, err = oidc.put_route(oidc.session("oidc:revocation:rolling:", {
+                rolling_timeout = 20,
+                revocation_fail_mode = "closed",
+            }))
+            if not ok then
+                return oidc.fail(err)
             end
 
-            ngx.sleep(0.1)
-
-            local uri = "http://127.0.0.1:" .. ngx.var.server_port .. "/uri"
-            local res, err = keycloak.login_keycloak(
-                uri, "teacher@gmail.com", "123456")
-            if err then
-                ngx.status = 500
-                ngx.say(err)
-                return
+            local cookie, httpc, login_err = oidc.login()
+            if login_err then
+                return oidc.fail(login_err)
             end
 
-            local cookie = keycloak.concatenate_cookies(res.headers["Set-Cookie"])
-            local httpc = http.new()
-
-            res, err = httpc:request_uri(uri, {
-                method = "GET",
-                headers = { Cookie = cookie },
-            })
-            if not res or res.status ~= 200 then
-                ngx.status = 500
-                ngx.say("authenticated request failed: ",
-                        res and res.status or err)
-                return
+            if oidc.status(httpc, "/uri", cookie) ~= 200 then
+                return oidc.fail("authenticated request failed")
             end
 
-            -- past 75% of rolling_timeout, where opening the session with
-            -- start() would save it under a new session id
+            -- past 75% of rolling_timeout, where opening the session with start() would
+            -- save it under a new session id: this request refreshes the session, so it
+            -- hands out a cookie with a new session id
             ngx.sleep(16)
-
-            -- this request refreshes the session, so it hands out a cookie
-            -- with a new session id
-            res, err = httpc:request_uri(uri, {
-                method = "GET",
-                headers = { Cookie = cookie },
-            })
+            local res, get_err = oidc.get(httpc, "/uri", cookie)
             if not res or res.status ~= 200 then
-                ngx.status = 500
-                ngx.say("refreshing request failed: ", res and res.status or err)
-                return
+                return oidc.fail("refreshing request failed: ", res and res.status or get_err)
             end
-            local refreshed_cookie = keycloak.concatenate_cookies(res.headers["Set-Cookie"])
+            local refreshed_cookie = oidc.cookie(res)
 
-            local logout_uri = "http://127.0.0.1:" .. ngx.var.server_port .. "/logout"
-            res, err = httpc:request_uri(logout_uri, {
-                method = "GET",
-                headers = { Cookie = cookie },
-            })
-            if not res or res.status ~= 302 then
-                ngx.status = 500
-                ngx.say("logout failed: ", res and res.status or err)
-                return
-            end
+            -- logout opens the session without refreshing it, so it revokes the cookie that
+            -- was presented, and the cookie that this was exchanged for
+            local logout = oidc.status(httpc, "/logout", cookie)
+            local replayed = oidc.status(httpc, "/uri", cookie)
+            local refreshed = oidc.status(httpc, "/uri", refreshed_cookie)
 
-            res, err = httpc:request_uri(uri, {
-                method = "GET",
-                headers = { Cookie = cookie },
-            })
-            if not res then
-                ngx.status = 500
-                ngx.say(err)
-                return
-            end
-
-            local replayed = res.status
-
-            -- the cookie that the presented one was exchanged for
-            res, err = httpc:request_uri(uri, {
-                method = "GET",
-                headers = { Cookie = refreshed_cookie },
-            })
-            if not res then
-                ngx.status = 500
-                ngx.say(err)
-                return
-            end
-
-            local refreshed = res.status
-
-            ngx.say("replayed=", replayed, " refreshed=", refreshed)
+            ngx.say("logout=", logout, " replayed=", replayed, " refreshed=", refreshed)
         }
     }
 --- response_body
-replayed=302 refreshed=302
+logout=302 replayed=302 refreshed=302
 
 
 
@@ -499,79 +380,34 @@ replayed=302 refreshed=302
 --- config
     location /t {
         content_by_lua_block {
-            local http = require("resty.http")
-            local keycloak = require("lib.keycloak")
-            local test_admin = require("lib.test_admin").test
+            local oidc = require("lib.oidc_revocation")
 
             -- nothing listens on port 1, so every revocation lookup fails
             local function put_route(fail_mode)
-                return test_admin("/apisix/admin/routes/1",
-                    ngx.HTTP_PUT,
-                    [[{
-                        "plugins": {
-                            "openid-connect": {
-                                "discovery": "http://127.0.0.1:8080/realms/University/.well-known/openid-configuration",
-                                "realm": "University",
-                                "client_id": "course_management",
-                                "client_secret": "d1ec69e9-55d2-4109-a3ea-befa071579d5",
-                                "redirect_uri": "http://127.0.0.1:]] .. ngx.var.server_port
-                                    .. [[/authenticated",
-                                "ssl_verify": false,
-                                "session": {
-                                    "secret": "jwcE5v3pM9VhqLxmxFOH9uZaLo8u7KQK",
-                                    "storage": "cookie",
-                                    "revocation": "redis",
-                                    "revocation_fail_mode": "]] .. fail_mode .. [[",
-                                    "redis": {
-                                        "host": "127.0.0.1",
-                                        "port": 1
-                                    }
-                                }
-                            }
-                        },
-                        "upstream": {
-                            "nodes": {
-                                "127.0.0.1:1980": 1
-                            },
-                            "type": "roundrobin"
-                        },
-                        "uri": "/*"
-                    }]]
-                )
+                local session = oidc.session("oidc:revocation:", {
+                    revocation_fail_mode = fail_mode,
+                    revocation_cache_ttl = 5,
+                    revocation_error_cache_ttl = 5,
+                })
+                session.redis = { host = "127.0.0.1", port = 1 }
+                return oidc.put_route(session)
             end
 
-            local code, body = put_route("open")
-            if code >= 300 then
-                ngx.status = code
-                ngx.say(body)
-                return
-            end
-            ngx.sleep(0.1)
-
-            local uri = "http://127.0.0.1:" .. ngx.var.server_port .. "/uri"
-            local res, err = keycloak.login_keycloak(
-                uri, "teacher@gmail.com", "123456")
-            if err then
-                ngx.status = 500
-                ngx.say(err)
-                return
+            local ok, err = put_route("open")
+            if not ok then
+                return oidc.fail(err)
             end
 
-            local cookie = keycloak.concatenate_cookies(res.headers["Set-Cookie"])
-            local httpc = http.new()
+            local cookie, httpc, login_err = oidc.login()
+            if login_err then
+                return oidc.fail(login_err)
+            end
 
             -- replay a few times: the worker that answers has the open-mode error cached
             local function replay()
                 local seen = {}
                 for _ = 1, 10 do
-                    local res, err = httpc:request_uri(uri, {
-                        method = "GET",
-                        headers = { Cookie = cookie },
-                    })
-                    if not res then
-                        return "error: " .. tostring(err)
-                    end
-                    seen[res.status] = true
+                    seen[oidc.status(httpc, "/uri", cookie)] = true
                 end
                 local statuses = {}
                 for status in pairs(seen) do
@@ -584,13 +420,10 @@ replayed=302 refreshed=302
             ngx.say("open=", replay())
 
             -- same cookie name and secret, now rejecting on store errors
-            code, body = put_route("closed")
-            if code >= 300 then
-                ngx.status = code
-                ngx.say(body)
-                return
+            ok, err = put_route("closed")
+            if not ok then
+                return oidc.fail(err)
             end
-            ngx.sleep(0.1)
 
             ngx.say("closed=", replay())
         }
@@ -608,60 +441,22 @@ OIDC session revocation store unavailable
 --- config
     location /t {
         content_by_lua_block {
-            local http = require("resty.http")
+            local oidc = require("lib.oidc_revocation")
             local redis = require("resty.redis")
-            local keycloak = require("lib.keycloak")
-            local test_admin = require("lib.test_admin").test
 
             local prefix = "oidc:revocation:retry:"
-            local code, body = test_admin("/apisix/admin/routes/1",
-                ngx.HTTP_PUT,
-                [[{
-                    "plugins": {
-                        "openid-connect": {
-                            "discovery": "http://127.0.0.1:8080/realms/University/.well-known/openid-configuration",
-                            "realm": "University",
-                            "client_id": "course_management",
-                            "client_secret": "d1ec69e9-55d2-4109-a3ea-befa071579d5",
-                            "redirect_uri": "http://127.0.0.1:]] .. ngx.var.server_port
-                                .. [[/authenticated",
-                            "ssl_verify": false,
-                            "session": {
-                                "secret": "jwcE5v3pM9VhqLxmxFOH9uZaLo8u7KQK",
-                                "storage": "cookie",
-                                "rolling_timeout": 20,
-                                "revocation": "redis",
-                                "revocation_fail_mode": "closed",
-                                "revocation_cache_ttl": 0,
-                                "revocation_error_cache_ttl": 0,
-                                "redis": {
-                                    "host": "127.0.0.1",
-                                    "port": 6379,
-                                    "prefix": "]] .. prefix .. [["
-                                }
-                            }
-                        }
-                    },
-                    "upstream": {
-                        "nodes": {
-                            "127.0.0.1:1980": 1
-                        },
-                        "type": "roundrobin"
-                    },
-                    "uri": "/*"
-                }]]
-            )
-            if code >= 300 then
-                ngx.status = code
-                ngx.say(body)
-                return
+            local ok, err = oidc.put_route(oidc.session(prefix, {
+                rolling_timeout = 20,
+                revocation_fail_mode = "closed",
+            }))
+            if not ok then
+                return oidc.fail(err)
             end
-
-            ngx.sleep(0.1)
 
             local red = redis:new()
             red:set_timeout(1000)
             assert(red:connect("127.0.0.1", 6379))
+
             -- the keys also hold the records of the exchanges, which are
             -- "<time>:<key of the new session>", not the mark "1"
             local function marks()
@@ -673,6 +468,7 @@ OIDC session revocation store unavailable
                 end
                 return count
             end
+
             -- a Redis that is over its memory limit and does not evict still
             -- answers reads but rejects writes
             local maxmemory = assert(red:config("get", "maxmemory"))[2]
@@ -687,97 +483,49 @@ OIDC session revocation store unavailable
                 end
             end
 
-            local uri = "http://127.0.0.1:" .. ngx.var.server_port .. "/uri"
-            local res, err = keycloak.login_keycloak(
-                uri, "teacher@gmail.com", "123456")
-            if err then
-                ngx.status = 500
-                ngx.say(err)
-                return
+            local cookie, httpc, login_err = oidc.login()
+            if login_err then
+                return oidc.fail(login_err)
             end
 
-            local cookie = keycloak.concatenate_cookies(res.headers["Set-Cookie"])
-            local httpc = http.new()
-
-            -- past 75% of rolling_timeout, where a request refreshes the
-            -- session and hands out a cookie with a new session id
+            -- past 75% of rolling_timeout, where a request refreshes the session and
+            -- hands out a cookie with a new session id
             ngx.sleep(16)
-            res, err = httpc:request_uri(uri, {
-                method = "GET",
-                headers = { Cookie = cookie },
-            })
+            local res, get_err = oidc.get(httpc, "/uri", cookie)
             if not res or res.status ~= 200 then
-                ngx.status = 500
-                ngx.say("refreshing request failed: ", res and res.status or err)
-                return
+                return oidc.fail("refreshing request failed: ", res and res.status or get_err)
             end
-            local refreshed_cookie = keycloak.concatenate_cookies(res.headers["Set-Cookie"])
+            local refreshed_cookie = oidc.cookie(res)
+            assert(cookie ~= refreshed_cookie)
 
             -- two distinct cookies of one login, both valid
             for _, login_cookie in ipairs({ cookie, refreshed_cookie }) do
-                res, err = httpc:request_uri(uri, {
-                    method = "GET",
-                    headers = { Cookie = login_cookie },
-                })
-                if not res or res.status ~= 200 then
-                    allow_writes(true)
-                    ngx.status = 500
-                    ngx.say("cookie rejected before logout: ", res and res.status or err)
-                    return
+                if oidc.status(httpc, "/uri", login_cookie) ~= 200 then
+                    return oidc.fail("cookie rejected before logout")
                 end
             end
-            assert(cookie ~= refreshed_cookie)
-
-            local logout_uri = "http://127.0.0.1:" .. ngx.var.server_port .. "/logout"
 
             -- the first logout cannot write its marks
             allow_writes(false)
-            res, err = httpc:request_uri(logout_uri, {
-                method = "GET",
-                headers = { Cookie = cookie },
-            })
+            res, get_err = oidc.get(httpc, "/logout", cookie)
             allow_writes(true)
             if not res then
-                ngx.status = 500
-                ngx.say(err)
-                return
+                return oidc.fail(get_err)
             end
             local first_status = res.status
             local cookie_cleared = res.headers["Set-Cookie"] ~= nil
             local marks_after_failure = marks()
 
             -- the browser kept its cookie, so it sends the logout again
-            res, err = httpc:request_uri(logout_uri, {
-                method = "GET",
-                headers = { Cookie = cookie },
-            })
-            if not res then
-                ngx.status = 500
-                ngx.say(err)
-                return
-            end
-            local retry_status = res.status
+            local retry_status = oidc.status(httpc, "/logout", cookie)
 
             -- both cookies would still be valid if the retry had not revoked them
-            local statuses = {}
-            for _, login_cookie in ipairs({ cookie, refreshed_cookie }) do
-                res, err = httpc:request_uri(uri, {
-                    method = "GET",
-                    headers = { Cookie = login_cookie },
-                })
-                if not res then
-                    ngx.status = 500
-                    ngx.say(err)
-                    return
-                end
-                statuses[#statuses + 1] = res.status
-            end
-
             ngx.say("first=", first_status, " cleared=", tostring(cookie_cleared),
                     " marks_after_failure=", marks_after_failure,
                     " retry=", retry_status,
                     " marks_after_retry_ok=", tostring(marks() >= 1),
-                    " cookie=", statuses[1], " refreshed=", statuses[2])
+                    " cookie=", oidc.status(httpc, "/uri", cookie),
+                    " refreshed=", oidc.status(httpc, "/uri", refreshed_cookie))
         }
     }
 --- response_body
@@ -792,10 +540,8 @@ failed to destroy session
 --- config
     location /t {
         content_by_lua_block {
-            local http = require("resty.http")
+            local oidc = require("lib.oidc_revocation")
             local redis = require("resty.redis")
-            local keycloak = require("lib.keycloak")
-            local test_admin = require("lib.test_admin").test
 
             -- resty.redis does not know the ACL commands, add them
             redis.add_commands("acl")
@@ -813,88 +559,39 @@ failed to destroy session
             for _, key in ipairs(assert(red:keys(key_prefix .. "*"))) do
                 assert(red:del(key))
             end
+
             acl("DELUSER", "partial")
             -- run the scenario in a function, so the user is deleted even when an
             -- assertion fails
             local ok, err = pcall(function()
-                local function fail(...)
-                    ngx.status = 500
-                    ngx.say(...)
-                end
-
-                local function put_route(user)
-                    return test_admin("/apisix/admin/routes/1",
-                        ngx.HTTP_PUT,
-                        [[{
-                            "plugins": {
-                                "openid-connect": {
-                                    "discovery": "http://127.0.0.1:8080/realms/University/.well-known/openid-configuration",
-                                    "realm": "University",
-                                    "client_id": "course_management",
-                                    "client_secret": "d1ec69e9-55d2-4109-a3ea-befa071579d5",
-                                    "redirect_uri": "http://127.0.0.1:]] .. ngx.var.server_port
-                                        .. [[/authenticated",
-                                    "ssl_verify": false,
-                                    "session": {
-                                        "secret": "jwcE5v3pM9VhqLxmxFOH9uZaLo8u7KQK",
-                                        "storage": "cookie",
-                                        "rolling_timeout": 20,
-                                        "stale_ttl": 60,
-                                        "revocation": "redis",
-                                        "revocation_fail_mode": "closed",
-                                        "revocation_cache_ttl": 0,
-                                        "revocation_error_cache_ttl": 0,
-                                        "redis": {
-                                            "host": "127.0.0.1",
-                                            "port": 6379,]] .. user .. [[
-                                            "prefix": "]] .. prefix .. [["
-                                        }
-                                    }
-                                }
-                            },
-                            "upstream": {
-                                "nodes": {
-                                    "127.0.0.1:1980": 1
-                                },
-                                "type": "roundrobin"
-                            },
-                            "uri": "/*"
-                        }]]
-                    )
-                end
-
                 -- the route connects as this user, who may write at first; its
                 -- connections are reused, so it has to be the same user throughout
                 assert(acl("SETUSER", "partial", "on", ">partialpw", "+@all", "~*") == "OK")
-                local code, body = put_route([[
-                                            "username": "partial",
-                                            "password": "partialpw",]])
-                if code >= 300 then
-                    return fail(body)
-                end
-                ngx.sleep(0.1)
-
-                local uri = "http://127.0.0.1:" .. ngx.var.server_port .. "/uri"
-                local res, login_err = keycloak.login_keycloak(
-                    uri, "teacher@gmail.com", "123456")
-                if login_err then
-                    return fail(login_err)
-                end
-
-                local cookie = keycloak.concatenate_cookies(res.headers["Set-Cookie"])
-                local httpc = http.new()
-
-                -- past 75% of rolling_timeout, where a request refreshes the
-                -- session and exchanges it for a new one
-                ngx.sleep(16)
-                res, login_err = httpc:request_uri(uri, {
-                    method = "GET",
-                    headers = { Cookie = cookie },
+                local session = oidc.session(prefix, {
+                    rolling_timeout = 20,
+                    stale_ttl = 60,
+                    revocation_fail_mode = "closed",
                 })
-                if not res or res.status ~= 200 then
-                    return fail("refreshing request failed: ", res and res.status or login_err)
+                session.redis.username = "partial"
+                session.redis.password = "partialpw"
+                local put_ok, put_err = oidc.put_route(session)
+                if not put_ok then
+                    return oidc.fail(put_err)
                 end
-                local refreshed_cookie = keycloak.concatenate_cookies(res.headers["Set-Cookie"])
+
+                local cookie, httpc, login_err = oidc.login()
+                if login_err then
+                    return oidc.fail(login_err)
+                end
+
+                -- past 75% of rolling_timeout, where a request refreshes the session
+                -- and exchanges it for a new one
+                ngx.sleep(16)
+                local res, get_err = oidc.get(httpc, "/uri", cookie)
+                if not res or res.status ~= 200 then
+                    return oidc.fail("refreshing request failed: ", res and res.status or get_err)
+                end
+                local refreshed_cookie = oidc.cookie(res)
                 assert(cookie ~= refreshed_cookie)
 
                 -- the login exchanged the session of the authorization request for the
@@ -903,7 +600,7 @@ failed to destroy session
                 -- and it holds the key of the second.
                 local keys = assert(red:keys(key_prefix .. "*"))
                 if #keys ~= 2 then
-                    return fail("expected two exchange records, found ", #keys)
+                    return oidc.fail("expected two exchange records, found ", #keys)
                 end
                 local records = {}
                 local pointed_to = {}
@@ -921,12 +618,8 @@ failed to destroy session
                 local second_key = key_prefix .. record:match("^%d+:(.+)$")
 
                 for _, login_cookie in ipairs({ cookie, refreshed_cookie }) do
-                    res, login_err = httpc:request_uri(uri, {
-                        method = "GET",
-                        headers = { Cookie = login_cookie },
-                    })
-                    if not res or res.status ~= 200 then
-                        return fail("cookie rejected before logout: ", res and res.status or login_err)
+                    if oidc.status(httpc, "/uri", login_cookie) ~= 200 then
+                        return oidc.fail("cookie rejected before logout")
                     end
                 end
 
@@ -936,13 +629,9 @@ failed to destroy session
                 assert(acl("SETUSER", "partial", "resetkeys", "%R~*",
                            "%W~" .. second_key) == "OK")
 
-                local logout_uri = "http://127.0.0.1:" .. ngx.var.server_port .. "/logout"
-                res, login_err = httpc:request_uri(logout_uri, {
-                    method = "GET",
-                    headers = { Cookie = cookie },
-                })
+                res, get_err = oidc.get(httpc, "/logout", cookie)
                 if not res then
-                    return fail(login_err)
+                    return oidc.fail(get_err)
                 end
                 local first_status = res.status
                 local cookie_cleared = res.headers["Set-Cookie"] ~= nil
@@ -951,38 +640,19 @@ failed to destroy session
 
                 -- writes are allowed again; the browser sends the logout once more
                 assert(acl("SETUSER", "partial", "%W~*") == "OK")
-                res, login_err = httpc:request_uri(logout_uri, {
-                    method = "GET",
-                    headers = { Cookie = cookie },
-                })
-                if not res then
-                    return fail(login_err)
-                end
-                local retry_status = res.status
+                local retry_status = oidc.status(httpc, "/logout", cookie)
 
                 -- both cookies would still be valid if the retry had not revoked them
-                local statuses = {}
-                for _, login_cookie in ipairs({ cookie, refreshed_cookie }) do
-                    res, login_err = httpc:request_uri(uri, {
-                        method = "GET",
-                        headers = { Cookie = login_cookie },
-                    })
-                    if not res then
-                        return fail(login_err)
-                    end
-                    statuses[#statuses + 1] = res.status
-                end
-
                 ngx.say("first=", first_status, " cleared=", tostring(cookie_cleared),
                         " end_of_chain_revoked=", tostring(end_of_chain_revoked),
                         " first_still_points_on=", tostring(first_still_points_on),
                         " retry=", retry_status,
-                        " cookie=", statuses[1], " refreshed=", statuses[2])
+                        " cookie=", oidc.status(httpc, "/uri", cookie),
+                        " refreshed=", oidc.status(httpc, "/uri", refreshed_cookie))
             end)
             acl("DELUSER", "partial")
             if not ok then
-                ngx.status = 500
-                ngx.say(err)
+                oidc.fail(err)
             end
         }
     }
@@ -998,99 +668,43 @@ failed to destroy session
 --- config
     location /t {
         content_by_lua_block {
-            local http = require("resty.http")
-            local keycloak = require("lib.keycloak")
-            local test_admin = require("lib.test_admin").test
+            local oidc = require("lib.oidc_revocation")
 
-            local code, body = test_admin("/apisix/admin/routes/1",
-                ngx.HTTP_PUT,
-                [[{
-                    "plugins": {
-                        "openid-connect": {
-                            "discovery": "http://127.0.0.1:8080/realms/University/.well-known/openid-configuration",
-                            "realm": "University",
-                            "client_id": "course_management",
-                            "client_secret": "d1ec69e9-55d2-4109-a3ea-befa071579d5",
-                            "redirect_uri": "http://127.0.0.1:]] .. ngx.var.server_port
-                                .. [[/authenticated",
-                            "ssl_verify": false,
-                            "session": {
-                                "secret": "jwcE5v3pM9VhqLxmxFOH9uZaLo8u7KQK",
-                                "storage": "cookie",
-                                "rolling_timeout": 30,
-                                "stale_ttl": 2,
-                                "revocation": "redis",
-                                "revocation_fail_mode": "closed",
-                                "revocation_cache_ttl": 0,
-                                "revocation_error_cache_ttl": 0,
-                                "reuse_detection": true,
-                                "redis": {
-                                    "host": "127.0.0.1",
-                                    "port": 6379,
-                                    "prefix": "oidc:revocation:reuse:"
-                                }
-                            }
-                        }
-                    },
-                    "upstream": {
-                        "nodes": {
-                            "127.0.0.1:1980": 1
-                        },
-                        "type": "roundrobin"
-                    },
-                    "uri": "/*"
-                }]]
-            )
-            if code >= 300 then
-                ngx.status = code
-                ngx.say(body)
-                return
+            local ok, err = oidc.put_route(oidc.session("oidc:revocation:reuse:", {
+                rolling_timeout = 30,
+                stale_ttl = 2,
+                revocation_fail_mode = "closed",
+                reuse_detection = true,
+            }))
+            if not ok then
+                return oidc.fail(err)
             end
 
-            ngx.sleep(0.1)
-
-            local uri = "http://127.0.0.1:" .. ngx.var.server_port .. "/uri"
-            local res, err = keycloak.login_keycloak(
-                uri, "teacher@gmail.com", "123456")
-            if err then
-                ngx.status = 500
-                ngx.say(err)
-                return
+            local cookie, httpc, login_err = oidc.login()
+            if login_err then
+                return oidc.fail(login_err)
             end
 
-            local cookie = keycloak.concatenate_cookies(res.headers["Set-Cookie"])
-            local httpc = http.new()
-
-            local function status(request_cookie)
-                local resp, request_err = httpc:request_uri(uri, {
-                    method = "GET",
-                    headers = { Cookie = request_cookie },
-                })
-                return resp and resp.status or request_err, resp
-            end
-
-            -- past 75% of rolling_timeout, where a request refreshes the session
-            -- and exchanges it for a new one: this is the thief, who saves first
-            -- (the user's cookie stays valid until rolling_timeout, which is later
-            -- than the end of stale_ttl)
+            -- past 75% of rolling_timeout, where a request refreshes the session and
+            -- exchanges it for a new one: this is the thief, who saves first. The cookie
+            -- of the user stays valid until rolling_timeout, which is later than the end
+            -- of stale_ttl
             ngx.sleep(23)
-            local thief_status, resp = status(cookie)
-            if thief_status ~= 200 then
-                ngx.status = 500
-                ngx.say("refreshing request failed: ", thief_status)
-                return
+            local res, get_err = oidc.get(httpc, "/uri", cookie)
+            if not res or res.status ~= 200 then
+                return oidc.fail("refreshing request failed: ", res and res.status or get_err)
             end
-            local thief_cookie = keycloak.concatenate_cookies(resp.headers["Set-Cookie"])
+            local thief_cookie = oidc.cookie(res)
             assert(cookie ~= thief_cookie)
 
-            -- within stale_ttl the user's cookie can still be read, and nothing is revoked
-            local user_within = status(cookie)
-            local thief_within = status(thief_cookie)
+            -- within stale_ttl the cookie of the user can still be read, and nothing is revoked
+            local user_within = oidc.status(httpc, "/uri", cookie)
+            local thief_within = oidc.status(httpc, "/uri", thief_cookie)
 
-            -- after stale_ttl the user's cookie is a copy, and revokes the thief's
+            -- after stale_ttl the cookie of the user is a copy, and revokes the thief's
             ngx.sleep(3)
-            local user_after = status(cookie)
-            local thief_after = status(thief_cookie)
+            local user_after = oidc.status(httpc, "/uri", cookie)
+            local thief_after = oidc.status(httpc, "/uri", thief_cookie)
 
             ngx.say("user_within=", user_within, " thief_within=", thief_within,
                     " user_after=", user_after, " thief_after=", thief_after)
@@ -1100,3 +714,123 @@ failed to destroy session
 user_within=200 thief_within=200 user_after=302 thief_after=302
 --- error_log
 an exchanged session was used again
+
+
+
+=== TEST 9: the session ids are hashed in Redis by default
+--- timeout: 60
+--- config
+    location /t {
+        content_by_lua_block {
+            local oidc = require("lib.oidc_revocation")
+
+            local redis = require("resty.redis")
+            local digest = require("resty.openssl.digest")
+
+            local prefix = "oidc:revocation:hashed:"
+            local key_prefix = prefix .. ":session:"
+            local ok, err = oidc.put_route(oidc.session(prefix, {
+                rolling_timeout = 20,
+                revocation_fail_mode = "closed",
+            }))
+            if not ok then
+                return oidc.fail(err)
+            end
+
+            local red = redis:new()
+            red:set_timeout(1000)
+            assert(red:connect("127.0.0.1", 6379))
+            for _, key in ipairs(assert(red:keys(key_prefix .. "*"))) do
+                assert(red:del(key))
+            end
+
+            local cookie, httpc, login_err = oidc.login()
+            if login_err then
+                return oidc.fail(login_err)
+            end
+
+            -- the session id is in the cookie, after the 3 bytes of its header
+            local function base64url(value)
+                return (ngx.encode_base64(value):gsub("%+", "-"):gsub("/", "_"):gsub("=", ""))
+            end
+            local header = cookie:match("=([^;]+)"):sub(1, 48):gsub("%-", "+"):gsub("_", "/")
+            local sid = ngx.decode_base64(header):sub(4, 35)
+            local plain_key = key_prefix .. base64url(sid)
+            local hashed_key = key_prefix .. base64url(assert(digest.new("sha256"):final(sid)))
+
+            -- past 75% of rolling_timeout, where a request refreshes the session, which
+            -- writes a record under the key of the session id of the cookie
+            ngx.sleep(16)
+            local refreshed = oidc.status(httpc, "/uri", cookie)
+
+            local logout = oidc.status(httpc, "/logout", cookie)
+            local replayed = oidc.status(httpc, "/uri", cookie)
+
+            ngx.say("refreshed=", refreshed, " logout=", logout, " replayed=", replayed,
+                    " plain=", (assert(red:exists(plain_key))),
+                    " hashed=", (assert(red:exists(hashed_key))))
+        }
+    }
+--- response_body
+refreshed=200 logout=302 replayed=302 plain=0 hashed=1
+
+
+
+=== TEST 10: a refresh that cannot write to the revocation store is rejected in closed fail mode
+--- timeout: 60
+--- config
+    location /t {
+        content_by_lua_block {
+            local oidc = require("lib.oidc_revocation")
+
+            local redis = require("resty.redis")
+
+            local ok, err = oidc.put_route(oidc.session("oidc:revocation:refresh:", {
+                rolling_timeout = 20,
+                revocation_fail_mode = "closed",
+            }))
+            if not ok then
+                return oidc.fail(err)
+            end
+
+            local red = redis:new()
+            red:set_timeout(1000)
+            assert(red:connect("127.0.0.1", 6379))
+            local maxmemory = assert(red:config("get", "maxmemory"))[2]
+            local policy = assert(red:config("get", "maxmemory-policy"))[2]
+            local function allow_writes(allowed)
+                if allowed then
+                    assert(red:config("set", "maxmemory", maxmemory))
+                    assert(red:config("set", "maxmemory-policy", policy))
+                else
+                    assert(red:config("set", "maxmemory-policy", "noeviction"))
+                    assert(red:config("set", "maxmemory", 1))
+                end
+            end
+
+            local cookie, httpc, login_err = oidc.login()
+            if login_err then
+                return oidc.fail(login_err)
+            end
+
+            -- past 75% of rolling_timeout, where a request refreshes the session, which
+            -- needs to write the record of the exchange
+            ngx.sleep(16)
+            allow_writes(false)
+            local res, get_err = oidc.get(httpc, "/uri", cookie)
+            allow_writes(true)
+            if not res then
+                return oidc.fail(get_err)
+            end
+            local failed = res.status
+            local cookie_replaced = res.headers["Set-Cookie"] ~= nil
+
+            -- the browser kept its cookie, and the store works again
+            ngx.say("failed=", failed, " cookie_replaced=", tostring(cookie_replaced),
+                    " retried=", oidc.status(httpc, "/uri", cookie))
+        }
+    }
+--- response_body
+failed=503 cookie_replaced=false retried=200
+--- error_log
+OIDC session revocation store unavailable

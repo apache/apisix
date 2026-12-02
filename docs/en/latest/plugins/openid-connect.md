@@ -96,6 +96,9 @@ The `openid-connect` Plugin supports the integration with [OpenID Connect (OIDC)
 | session.revocation_fail_mode | string | False | open | ["open", "closed"] | When the revocation store is unreachable, `open` treats the session as not revoked, while `closed` rejects session open, save, and destroy operations. |
 | session.revocation_cache_ttl | integer | False | 5 | | Worker-local TTL in seconds for successful revocation lookups. `0` disables. |
 | session.revocation_error_cache_ttl | integer | False | 5 | | Worker-local TTL in seconds for revocation store errors. `0` disables. |
+| session.touch_threshold | integer | False | 60 | >= 0 | Seconds between the touches of a session cookie. With revocation, a touch checks the revocation store. |
+| session.hash_storage_key | boolean | False | true with `revocation` | | With revocation, store hashes of the session IDs in Redis instead of the IDs themselves, so that reading Redis does not reveal the IDs of live sessions. |
+| session.exchange_once | boolean | False | | [true] | Set to `true` by the Plugin when `revocation` is set: a session can be saved only once, so that logout revokes the cookies of a refresh. |
 | session.stale_ttl | integer | False | 10 | >= 1 | With revocation, how long in seconds a session cookie can still be read after the session was saved under a new one. Afterwards the cookie is rejected. |
 | session.reuse_detection | boolean | False | false | | With revocation, treat a session cookie that is used again after `stale_ttl` as a copy, and revoke every cookie saved from it. See [Cookie Session Revocation](#cookie-session-revocation). |
 | session.redis | object | False | | | Redis connection. Required when `storage` is `redis`, or when `revocation` is `redis`. |

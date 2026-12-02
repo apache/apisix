@@ -58,27 +58,13 @@ local MAX_AUTH_FLOW_RESTARTS = 3
 -- warning is logged once per conf and not on every request
 local lifetime_alias_warned = setmetatable({}, {__mode = "k"})
 
--- the session confs with exchange_once, which revocation needs so that the cookies
--- rotated by a refresh are revoked too, made once per conf so that the shared conf
--- is not changed
-local exchange_once_confs = setmetatable({}, {__mode = "k"})
-
--- Session config is passed as-is to resty.session.start(); the translations are
--- the legacy session.cookie.lifetime alias from the lua-resty-session 3.x schema,
--- which is mapped to absolute_timeout when the latter is unset, and exchange_once
--- for revocation.
+-- Session config is passed as-is to resty.session.start(); the only
+-- translation is the legacy session.cookie.lifetime alias from the
+-- lua-resty-session 3.x schema, which is mapped to absolute_timeout
+-- when the latter is unset.
 local function build_session_opts(session_conf)
     if not session_conf then
         return nil
-    end
-    if session_conf.revocation and not session_conf.exchange_once then
-        local conf = exchange_once_confs[session_conf]
-        if not conf then
-            conf = core.table.clone(session_conf)
-            conf.exchange_once = true
-            exchange_once_confs[session_conf] = conf
-        end
-        session_conf = conf
     end
     if session_conf.cookie and session_conf.cookie.lifetime then
         if not session_conf.absolute_timeout then
@@ -365,6 +351,26 @@ local schema = {
                     description =
                         "Worker-local TTL in seconds for revocation store errors. "
                         .. "0 disables. Default is 5.",
+                },
+                exchange_once = {
+                    type = "boolean",
+                    enum = {true},
+                    description =
+                        "Set when revocation is enabled: a session can be saved "
+                        .. "only once, so that logout revokes the cookies of a refresh.",
+                },
+                touch_threshold = {
+                    type = "integer",
+                    minimum = 0,
+                    description =
+                        "Seconds between the touches of a session cookie, which "
+                        .. "check the revocation store. Default is 60.",
+                },
+                hash_storage_key = {
+                    type = "boolean",
+                    description =
+                        "Store hashes of the session IDs in the revocation store "
+                        .. "instead of the IDs themselves.",
                 },
                 stale_ttl = {
                     type = "integer",
@@ -1055,6 +1061,16 @@ function _M.check_schema(conf)
     local ok, err = core.schema.check(schema, conf)
     if not ok then
         return false, err
+    end
+
+    if conf.session and conf.session.revocation then
+        -- revocation needs it, so that the cookies rotated by a refresh are revoked too
+        conf.session.exchange_once = true
+        -- the revocation store holds the keys of live sessions, which are hashes
+        -- of their IDs unless the user chooses otherwise
+        if conf.session.hash_storage_key == nil then
+            conf.session.hash_storage_key = true
+        end
     end
 
     if conf.claim_schema and not secret.is_secret_ref(conf.claim_schema) then

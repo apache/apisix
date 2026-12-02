@@ -95,6 +95,9 @@ import TabItem from '@theme/TabItem';
 | session.revocation_fail_mode | string | 否 | open | ["open", "closed"] | 当吊销存储不可用时，`open` 将会话视为未吊销，`closed` 则拒绝打开、保存和销毁会话。 |
 | session.revocation_cache_ttl | integer | 否 | 5 | | 成功吊销查询的 worker 本地缓存 TTL（秒）。`0` 禁用。 |
 | session.revocation_error_cache_ttl | integer | 否 | 5 | | 吊销存储错误的 worker 本地缓存 TTL（秒）。`0` 禁用。 |
+| session.touch_threshold | integer | 否 | 60 | >= 0 | 会话 Cookie 两次 touch 之间的间隔（秒）。启用吊销后，每次 touch 都会检查吊销存储。 |
+| session.hash_storage_key | boolean | 否 | 设置 `revocation` 时为 true | | 启用吊销后，在 Redis 中存储会话 ID 的哈希而不是会话 ID 本身，这样读取 Redis 也无法得知有效会话的 ID。 |
+| session.exchange_once | boolean | 否 | | [true] | 设置 `revocation` 时由插件设为 `true`：会话只能被保存一次，这样登出才能吊销刷新所产生的 Cookie。 |
 | session.stale_ttl | integer | 否 | 10 | >= 1 | 启用吊销后，会话以新的会话 ID 保存之后，旧的会话 Cookie 仍可被读取的时间（秒），之后将被拒绝。 |
 | session.reuse_detection | boolean | 否 | false | | 启用吊销后，将在 `stale_ttl` 之后再次使用的会话 Cookie 视为副本，并吊销由它保存出的所有 Cookie。详见 [Cookie 会话吊销](#cookie-会话吊销)。 |
 | session.redis | object | 否 | | | Redis 连接配置。当 `storage` 为 `redis`，或 `revocation` 为 `redis` 时必填。 |
