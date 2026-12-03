@@ -52,7 +52,7 @@ description: 本文介绍了 Apache APISIX api-breaker 插件的相关操作，�
 | max_breaker_sec         | integer        | 否   | 300        | >=3             | 上游服务熔断的最大持续时间，以秒为单位。                 |
 | unhealthy.http_statuses | array[integer] | 否   | [500]      | [500, ..., 599] | 上游服务处于不健康状态时的 HTTP 状态码。               |
 | unhealthy.failures      | integer        | 否   | 3          | >=1             | 上游服务在一定时间内触发不健康状态的异常请求次数。 |
-| healthy.http_statuses   | array[integer] | 否   | [200]      | 101 或 200–499 | 计入恢复次数的上游状态码。加入 `101` 后，成功升级的 WebSocket 连接在关闭时计入一次。 |
+| healthy.http_statuses   | array[integer] | 否   | [200]      | 101 或 200–499 | 计入恢复次数的上游状态码。加入 `101` 后，上游返回 WebSocket 握手成功响应时即计入一次。 |
 | healthy.successes       | integer        | 否   | 3          | >=1             | 上游服务触发健康状态的连续正常请求次数。   |
 
 ## 启用插件
