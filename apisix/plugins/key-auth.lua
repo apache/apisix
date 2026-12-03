@@ -43,7 +43,7 @@ local schema = {
 local consumer_schema = {
     type = "object",
     properties = {
-        key = { type = "string" },
+        key = { type = "string", minLength = 1 },
     },
     encrypt_fields = {"key"},
     required = {"key"},
@@ -86,6 +86,16 @@ local function find_consumer(ctx, conf)
     if not consumer then
         err = "failed to find consumer: " .. (err or "invalid api key")
         -- surface the real reason to the multi-auth orchestrator
+        if auth_utils.is_running_under_multi_auth(ctx) then
+            return nil, nil, err
+        end
+        core.log.warn(err)
+        return nil, nil, "Invalid API key in request"
+    end
+
+    -- a secret reference is resolved after schema validation and can yield ""
+    if consumer.auth_conf.key == "" then
+        err = "empty key configured for consumer: " .. consumer.consumer_name
         if auth_utils.is_running_under_multi_auth(ctx) then
             return nil, nil, err
         end
