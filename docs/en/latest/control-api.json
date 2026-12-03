@@ -40,6 +40,10 @@
       "description": "Plugin metadata is used to configure the common metadata field(s) of all plugin instances sharing the same plugin name.  \nSee [Plugin Metadata](https://apisix.apache.org/docs/apisix/next/terminology/plugin-metadata/) for more information."
     },
     {
+      "name": "TLS Session Ticket",
+      "description": "The shared session ticket keys of the business TLS listeners.  \n\nSee [ssl-session-ticket](https://apisix.apache.org/docs/apisix/next/plugins/ssl-session-ticket/) for more information."
+    },
+    {
       "name": "Plugin",
       "description": "Plugins extend base functionalities of APISIX to meet user-specific requirements.  \n  \nSee [Plugins](https://apisix.apache.org/docs/apisix/next/terminology/plugin/) for more information."
     },
@@ -1256,6 +1260,281 @@
         }
       }
     },
+    "/v1/ssl_session_ticket": {
+      "get": {
+        "summary": "Get TLS Session Ticket Status",
+        "operationId": "getSslSessionTicketStatus",
+        "description": "Report the TLS session ticket keys of the business TLS listeners on this node, see the `ssl-session-ticket` plugin. The endpoint is there whether the plugin is enabled or not, only reads the state of the node and always responds `200`: check `status` and `reason`. It never returns the keys, their names, or anything derived from them.",
+        "tags": [
+          "TLS Session Ticket"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "status",
+                    "reason",
+                    "enabled",
+                    "key_count",
+                    "effective_key_count",
+                    "fully_applied",
+                    "version",
+                    "source",
+                    "source_version",
+                    "updated_at",
+                    "updated_at_sec_ago",
+                    "workers",
+                    "subsystems",
+                    "generator",
+                    "warnings",
+                    "last_apply_error"
+                  ],
+                  "properties": {
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "ok",
+                        "off",
+                        "degraded"
+                      ],
+                      "description": "Conclusion for the node."
+                    },
+                    "reason": {
+                      "oneOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "type": "string",
+                          "enum": [
+                            "invalid_state",
+                            "module_not_active",
+                            "apply_failed",
+                            "worker_lag",
+                            "local_switch_off",
+                            "disabled_by_policy",
+                            "empty_keys"
+                          ]
+                        }
+                      ]
+                    },
+                    "enabled": {
+                      "type": "boolean",
+                      "description": "Whether this node allows its business TLS listeners to use the shared keys (`apisix.ssl.ssl_session_tickets`)."
+                    },
+                    "key_count": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "description": "Number of keys this node should use."
+                    },
+                    "effective_key_count": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "description": "Number of keys every business TLS context of the node uses once they have all converged."
+                    },
+                    "fully_applied": {
+                      "type": "boolean",
+                      "description": "Whether every business TLS context of the node, including the ones of the workers still shutting down, uses the current target."
+                    },
+                    "version": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "description": "Local version of the target published on this node. Do not compare it across nodes."
+                    },
+                    "source": {
+                      "oneOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "type": "string",
+                          "enum": [
+                            "generated",
+                            "external"
+                          ]
+                        }
+                      ],
+                      "description": "Source of the keys."
+                    },
+                    "source_version": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "description": "Revision of the metadata of the keys: the etcd revision, the configuration version in the API-driven standalone mode, or the order in which the node loaded the configuration file."
+                    },
+                    "updated_at": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "description": "When this node published the target, in UTC."
+                    },
+                    "updated_at_sec_ago": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "description": "Seconds since this node published the target."
+                    },
+                    "workers": {
+                      "$ref": "#/components/schemas/SslSessionTicketWorkers",
+                      "description": "Worker processes of the node, each counted once, the ones still shutting down included."
+                    },
+                    "subsystems": {
+                      "type": "object",
+                      "properties": {
+                        "http": {
+                          "$ref": "#/components/schemas/SslSessionTicketSubsystem"
+                        },
+                        "stream": {
+                          "$ref": "#/components/schemas/SslSessionTicketSubsystem"
+                        }
+                      },
+                      "description": "Per subsystem. A subsystem that is not enabled is `off` and not applicable."
+                    },
+                    "generator": {
+                      "oneOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "type": "object",
+                          "required": [
+                            "executes",
+                            "state",
+                            "last_generated_at",
+                            "error"
+                          ],
+                          "properties": {
+                            "executes": {
+                              "type": "boolean"
+                            },
+                            "state": {
+                              "type": "string",
+                              "enum": [
+                                "idle",
+                                "ok",
+                                "conflict",
+                                "failed"
+                              ]
+                            },
+                            "last_generated_at": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "error": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            }
+                          }
+                        }
+                      ],
+                      "description": "State of the key generator on the `traditional` and `control_plane` nodes backed by etcd; `null` on the other nodes."
+                    },
+                    "warnings": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "enum": [
+                          "encryption_disabled",
+                          "default_keyring"
+                        ]
+                      },
+                      "description": "Security warnings that do not change the status."
+                    },
+                    "last_apply_error": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "description": "Reason of the latest failure, never containing any key."
+                    }
+                  }
+                },
+                "example": {
+                  "status": "ok",
+                  "reason": null,
+                  "enabled": true,
+                  "key_count": 2,
+                  "effective_key_count": 2,
+                  "fully_applied": true,
+                  "version": "b0181944:3",
+                  "source": "external",
+                  "source_version": "222",
+                  "updated_at": "2026-10-28T06:53:04Z",
+                  "updated_at_sec_ago": 12,
+                  "workers": {
+                    "total": 4,
+                    "applied": 4,
+                    "pending": 0,
+                    "failed": 0
+                  },
+                  "subsystems": {
+                    "http": {
+                      "applicable": true,
+                      "status": "ok",
+                      "reason": null,
+                      "contexts": 1,
+                      "workers": {
+                        "total": 4,
+                        "applied": 4,
+                        "pending": 0,
+                        "failed": 0
+                      },
+                      "draining": {
+                        "total": 0,
+                        "applied": 0,
+                        "pending": 0,
+                        "failed": 0
+                      }
+                    },
+                    "stream": {
+                      "applicable": true,
+                      "status": "ok",
+                      "reason": null,
+                      "contexts": 2,
+                      "workers": {
+                        "total": 4,
+                        "applied": 4,
+                        "pending": 0,
+                        "failed": 0
+                      },
+                      "draining": {
+                        "total": 0,
+                        "applied": 0,
+                        "pending": 0,
+                        "failed": 0
+                      }
+                    }
+                  },
+                  "generator": {
+                    "executes": false,
+                    "state": "idle",
+                    "last_generated_at": null,
+                    "error": null
+                  },
+                  "warnings": [],
+                  "last_apply_error": null
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/plugins/reload": {
       "put": {
         "summary": "Reload All Plugins",
@@ -1519,6 +1798,88 @@
               "type": "object",
               "additionalProperties": true
             }
+          }
+        }
+      },
+      "SslSessionTicketSubsystem": {
+        "type": "object",
+        "required": [
+          "applicable",
+          "status",
+          "reason",
+          "contexts",
+          "workers",
+          "draining"
+        ],
+        "properties": {
+          "applicable": {
+            "type": "boolean",
+            "description": "Whether the subsystem has business TLS contexts."
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "off",
+              "degraded"
+            ]
+          },
+          "reason": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "string",
+                "enum": [
+                  "invalid_state",
+                  "module_not_active",
+                  "apply_failed",
+                  "worker_lag",
+                  "local_switch_off",
+                  "disabled_by_policy",
+                  "empty_keys"
+                ]
+              }
+            ]
+          },
+          "contexts": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Number of business TLS contexts of a worker."
+          },
+          "workers": {
+            "$ref": "#/components/schemas/SslSessionTicketWorkers"
+          },
+          "draining": {
+            "$ref": "#/components/schemas/SslSessionTicketWorkers"
+          }
+        }
+      },
+      "SslSessionTicketWorkers": {
+        "type": "object",
+        "required": [
+          "total",
+          "applied",
+          "pending",
+          "failed"
+        ],
+        "properties": {
+          "total": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "applied": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "pending": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "failed": {
+            "type": "integer",
+            "minimum": 0
           }
         }
       }
