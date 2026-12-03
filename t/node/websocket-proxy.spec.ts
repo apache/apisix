@@ -17,6 +17,7 @@
 import axios from 'axios';
 import { readFileSync } from 'node:fs';
 import { type IncomingHttpHeaders, request } from 'node:http';
+import { type AddressInfo, createServer } from 'node:net';
 import WS from 'ws';
 
 import { request as requestAdminAPI } from '../ts/admin_api';
@@ -503,6 +504,30 @@ describe('websocket-proxy (ws/wss upstream scheme)', () => {
         );
       });
       expect(reply).toBe('/websocket_echo_uri');
+    });
+
+    it('keeps control characters of the decoded path encoded', async () => {
+      // records the request line of the upstream handshake, then hangs up
+      let requestLine = '';
+      const server = createServer((socket) => {
+        socket.once('data', (chunk) => {
+          requestLine = chunk.toString('latin1').split('\r\n')[0];
+          socket.destroy();
+        });
+      });
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const { port } = server.address() as AddressInfo;
+
+      await createRoute('/websocket_encoded_uri/*', {
+        type: 'roundrobin',
+        scheme: 'ws',
+        nodes: { [`127.0.0.1:${port}`]: 1 },
+      });
+
+      await rawUpgrade('/websocket_encoded_uri/x%0DX-Foo:%20bar?a=b');
+      server.close();
+
+      expect(requestLine).toBe('GET /websocket_encoded_uri/x%0DX-Foo:%20bar?a=b HTTP/1.1');
     });
   });
 
