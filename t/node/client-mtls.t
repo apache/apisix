@@ -861,3 +861,125 @@ curl --cert t/certs/mtls_client.crt --key t/certs/mtls_client.key -k https://tes
 hello world
 --- error_log
 fetching data from env uri
+
+
+
+=== TEST 29: set verification (fallback sni without mTLS, test.com with mTLS)
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin")
+            local json = require("toolkit.json")
+            local ssl_ca_cert = t.read_file("t/certs/mtls_ca.crt")
+            local ssl_cert = t.read_file("t/certs/mtls_client.crt")
+            local ssl_key = t.read_file("t/certs/mtls_client.key")
+            local data = {
+                upstream = {
+                    type = "roundrobin",
+                    nodes = {
+                        ["127.0.0.1:1980"] = 1,
+                    },
+                },
+                uri = "/hello"
+            }
+            assert(t.test('/apisix/admin/routes/1',
+                ngx.HTTP_PUT,
+                json.encode(data)
+            ))
+
+            local data = {
+                cert = ssl_cert,
+                key = ssl_key,
+                sni = "test.com",
+                client = {
+                    ca = ssl_ca_cert,
+                    depth = 2,
+                }
+            }
+            local code, body = t.test('/apisix/admin/ssls/1',
+                ngx.HTTP_PUT,
+                json.encode(data)
+            )
+
+            if code >= 300 then
+                ngx.status = code
+                return
+            end
+
+            local data = {
+                cert = ssl_cert,
+                key = ssl_key,
+                sni = "localhost",
+            }
+            local code, body = t.test('/apisix/admin/ssls/2',
+                ngx.HTTP_PUT,
+                json.encode(data)
+            )
+
+            if code >= 300 then
+                ngx.status = code
+            end
+            ngx.print(body)
+        }
+    }
+--- request
+GET /t
+
+
+
+=== TEST 30: request without sni and save tls session to reuse
+--- yaml_config
+apisix:
+  node_listen: 1984
+  ssl:
+    fallback_sni: "localhost"
+--- max_size: 1048576
+--- exec
+echo "GET /hello HTTP/1.1\r\nHost: localhost\r\n" | \
+    timeout 1 openssl s_client -ign_eof -tls1_3 -connect 127.0.0.1:1994 \
+    -noservername -sess_out session_no_sni.dat || true
+--- response_body eval
+qr/200 OK/
+
+
+
+=== TEST 31: reuse the session without sni on test.com, no client certificate
+--- yaml_config
+apisix:
+  node_listen: 1984
+  ssl:
+    fallback_sni: "localhost"
+--- max_size: 1048576
+--- exec
+echo "GET /hello HTTP/1.1\r\nHost: test.com\r\n" | \
+    openssl s_client -ign_eof -tls1_3 -connect 127.0.0.1:1994 -servername test.com \
+    -sess_in session_no_sni.dat
+--- response_body eval
+qr/Reused, TLSv1\.3.*400 Bad Request/s
+--- error_log
+client certificate was not present
+
+
+
+=== TEST 32: request test.com with client certificate and save tls session to reuse
+--- max_size: 1048576
+--- exec
+echo "GET /hello HTTP/1.1\r\nHost: test.com\r\n" | \
+    timeout 1 openssl s_client -ign_eof -tls1_3 -connect 127.0.0.1:1994 \
+    -servername test.com -cert t/certs/mtls_client.crt -key t/certs/mtls_client.key \
+    -sess_out session_mtls.dat || true
+--- response_body eval
+qr/200 OK/
+
+
+
+=== TEST 33: reuse the verified session on test.com
+--- max_size: 1048576
+--- exec
+echo "GET /hello HTTP/1.1\r\nHost: test.com\r\n" | \
+    timeout 1 openssl s_client -ign_eof -tls1_3 -connect 127.0.0.1:1994 \
+    -servername test.com -sess_in session_mtls.dat || true
+--- response_body eval
+qr/Reused, TLSv1\.3.*200 OK/s
+--- no_error_log
+client certificate was not present
