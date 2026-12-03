@@ -93,8 +93,8 @@ local function find_consumer(ctx, conf)
         return nil, nil, "Invalid API key in request"
     end
 
-    -- a secret reference is resolved after schema validation and can yield ""
-    if consumer.auth_conf.key == "" then
+    -- a secret ref can resolve to "" after schema validation, never match it
+    if key == "" then
         err = "empty key configured for consumer: " .. consumer.consumer_name
         if auth_utils.is_running_under_multi_auth(ctx) then
             return nil, nil, err
