@@ -244,6 +244,8 @@ the routes that match on address instead.
 
 A route can carry `sni` or `snis`, not both.
 
+The client certificate requirement (`client.ca`) is set on the SSL object, which is selected by the SNI of the handshake. A route without `sni` or `snis` matches connections handshaked with any SNI the listener serves, including SNIs whose SSL object has no `client.ca`. To require a client certificate for a route, set its `sni` or `snis` to the SNIs of an SSL object that configures `client.ca`.
+
 ## Proxy to TLS over TCP upstream
 
 APISIX also supports proxying to TLS over TCP upstream.
