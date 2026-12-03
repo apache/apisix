@@ -56,6 +56,8 @@ Secret references (`$secret://...`, `$env://...`, `$ENV://...`) can be used in t
 
 When a configuration field uses a secret reference like `$secret://...` or `$env://...`, schema validation constraints (such as `enum`, `pattern`, `minLength`, `maxLength`) on that field are automatically bypassed during configuration loading. The resolved value is used directly at runtime without re-validation against the schema — ensure your secret values are valid for the target field.
 
+This applies to configuration only. Runtime data checked by plugins, such as the request body and headers checked by `request-validation`, must meet every schema constraint, including values that start with `$secret://` or `$env://`.
+
 :::
 
 :::note
