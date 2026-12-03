@@ -87,11 +87,15 @@ The `openid-connect` Plugin supports the integration with [OpenID Connect (OIDC)
 | session.cookie_secure | boolean | False | | | If true, set the `Secure` cookie attribute. Forwarded to lua-resty-session as `cookie_secure`. |
 | session.cookie_http_only | boolean | False | | | If true, set the `HttpOnly` cookie attribute. Forwarded to lua-resty-session as `cookie_http_only`. |
 | session.cookie_same_site | string | False | | ["Strict", "Lax", "None", "Default"] | `SameSite` cookie attribute. Forwarded to lua-resty-session as `cookie_same_site`. |
+| session.cookie_prefix | string | False | | ["__Host-", "__Secure-"] | Prefix of the session cookie name. `__Host-` needs `cookie_secure` and the path `/`. |
+| session.cookie_partitioned | boolean | False | | | Set the `Partitioned` attribute of the session cookie. |
 | session.idling_timeout | integer | False | | | Idling timeout in seconds. Forwarded to lua-resty-session as `idling_timeout`. |
 | session.rolling_timeout | integer | False | | | Rolling timeout in seconds. Forwarded to lua-resty-session as `rolling_timeout`. |
 | session.absolute_timeout | integer | False | | | Absolute session lifetime in seconds. Forwarded to lua-resty-session as `absolute_timeout`. |
 | session.cookie.lifetime | integer | False | | | Deprecated. Mapped to `session.absolute_timeout` at runtime when `absolute_timeout` is not set. Use `session.absolute_timeout` instead. |
 | session.storage | string | False | cookie | ["cookie", "redis"] | Session storage method. |
+| session.storage_cache_ttl | integer | False | 0 | >= 0 | With `storage` set to `redis`, the seconds that a worker caches the data of a session, so that not every request reads Redis. `0` disables it. A logout reaches other workers when their cached entry expires. |
+| session.storage_cache_size | integer | False | 1024 | >= 1 | With `storage_cache_ttl`, the entries of the cache of each worker. |
 | session.revocation | string | False | | ["redis"] | Session revocation backend. Set to `redis` to enable revocation for cookie sessions. Requires `session.redis` and cannot be used when `session.storage` is `redis`. |
 | session.revocation_fail_mode | string | False | open | ["open", "closed"] | When the revocation store is unreachable, `open` treats a session that cannot be checked as not revoked, while `closed` rejects it, and the refresh of a session. Logging in and logging out need the store in both modes. |
 | session.revocation_cache_ttl | integer | False | 5 | | Worker-local TTL in seconds for successful revocation lookups. `0` disables. |

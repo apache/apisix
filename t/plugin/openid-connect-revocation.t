@@ -165,6 +165,24 @@ authenticated=200 logout=302 replayed=302
                     end,
                 },
                 {
+                    name = "forwards the cookie attributes and the storage cache",
+                    session = {
+                        secret = secret,
+                        storage = "redis",
+                        redis = { host = "127.0.0.1" },
+                        cookie_prefix = "__Host-",
+                        cookie_partitioned = true,
+                        storage_cache_ttl = 5,
+                        storage_cache_size = 256,
+                    },
+                    check = function(opts)
+                        assert(opts.cookie_prefix == "__Host-")
+                        assert(opts.cookie_partitioned == true)
+                        assert(opts.storage_cache_ttl == 5)
+                        assert(opts.storage_cache_size == 256)
+                    end,
+                },
+                {
                     name = "session ids can be stored as they are",
                     session = {
                         secret = secret,
@@ -306,6 +324,16 @@ done
                         stale_ttl = 0,
                     },
                     error_field = "stale_ttl",
+                },
+                {
+                    name = "invalid cookie prefix",
+                    session = { secret = secret, cookie_prefix = "__Other-" },
+                    error_field = "cookie_prefix",
+                },
+                {
+                    name = "invalid storage cache size",
+                    session = { secret = secret, storage_cache_size = 0 },
+                    error_field = "storage_cache_size",
                 },
                 {
                     name = "invalid revocation cache size",

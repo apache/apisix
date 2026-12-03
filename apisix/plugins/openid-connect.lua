@@ -242,6 +242,29 @@ local schema = {
                     enum = {"Strict", "Lax", "None", "Default"},
                     description = "SameSite cookie attribute",
                 },
+                cookie_prefix = {
+                    type = "string",
+                    enum = {"__Host-", "__Secure-"},
+                    description = "Prefix of the session cookie name",
+                },
+                cookie_partitioned = {
+                    type = "boolean",
+                    description = "Partitioned attribute of the session cookie",
+                },
+                storage_cache_ttl = {
+                    type = "integer",
+                    minimum = 0,
+                    description =
+                        "Worker-local TTL in seconds for the data of sessions kept "
+                        .. "in the storage. 0 disables. Default is 0.",
+                },
+                storage_cache_size = {
+                    type = "integer",
+                    minimum = 1,
+                    description =
+                        "Entries of the worker-local cache of the data of sessions "
+                        .. "kept in the storage. Default is 1024.",
+                },
                 idling_timeout = {
                     type = "integer",
                     description = "idling timeout in seconds",

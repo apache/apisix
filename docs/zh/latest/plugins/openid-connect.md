@@ -86,11 +86,15 @@ import TabItem from '@theme/TabItem';
 | session.cookie_secure | boolean | 否 | | | 若为 true，则设置 Cookie 的 `Secure` 属性。作为 `cookie_secure` 透传到 lua-resty-session。 |
 | session.cookie_http_only | boolean | 否 | | | 若为 true，则设置 Cookie 的 `HttpOnly` 属性。作为 `cookie_http_only` 透传到 lua-resty-session。 |
 | session.cookie_same_site | string | 否 | | ["Strict", "Lax", "None", "Default"] | Cookie 的 `SameSite` 属性。作为 `cookie_same_site` 透传到 lua-resty-session。 |
+| session.cookie_prefix | string | 否 | | ["__Host-", "__Secure-"] | 会话 Cookie 名称的前缀。`__Host-` 要求设置 `cookie_secure` 且路径为 `/`。 |
+| session.cookie_partitioned | boolean | 否 | | | 设置会话 Cookie 的 `Partitioned` 属性。 |
 | session.idling_timeout | integer | 否 | | | 会话空闲超时时间（秒）。作为 `idling_timeout` 透传到 lua-resty-session。 |
 | session.rolling_timeout | integer | 否 | | | 会话滚动超时时间（秒）。作为 `rolling_timeout` 透传到 lua-resty-session。 |
 | session.absolute_timeout | integer | 否 | | | 会话绝对生存时间（秒）。作为 `absolute_timeout` 透传到 lua-resty-session。 |
 | session.cookie.lifetime | integer | 否 | | | 已弃用。当未设置 `session.absolute_timeout` 时，运行时会将该值映射到 `session.absolute_timeout`。请改用 `session.absolute_timeout`。 |
 | session.storage | string | 否 | cookie | ["cookie", "redis"] | 会话存储方式。 |
+| session.storage_cache_ttl | integer | 否 | 0 | >= 0 | 当 `storage` 为 `redis` 时，worker 缓存会话数据的秒数，这样并非每个请求都读取 Redis。`0` 表示禁用。登出在其他 worker 上会在其缓存条目过期后生效。 |
+| session.storage_cache_size | integer | 否 | 1024 | >= 1 | 与 `storage_cache_ttl` 配合使用，每个 worker 缓存的条目数。 |
 | session.revocation | string | 否 | | ["redis"] | 会话吊销后端。设置为 `redis` 可为 Cookie 会话启用吊销功能。必须配置 `session.redis`，且不能在 `session.storage` 为 `redis` 时使用。 |
 | session.revocation_fail_mode | string | 否 | open | ["open", "closed"] | 当吊销存储不可用时，`open` 将无法检查的会话视为未吊销，`closed` 则拒绝该会话以及会话的刷新。无论哪种模式，登录和登出都需要该存储。 |
 | session.revocation_cache_ttl | integer | 否 | 5 | | 成功吊销查询的 worker 本地缓存 TTL（秒）。`0` 禁用。 |
