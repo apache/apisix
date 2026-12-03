@@ -111,7 +111,7 @@ A node that cannot read the current keys, for example because its `apisix.data_e
 
 Each node applying the local policy registers a fingerprint of it in etcd, under `/apisix/ssl_session_ticket/policy/`, with a lease that ends about 30 seconds after the node stops. As long as the registered nodes do not all have the same policy, they all stop generating keys and rewriting the metadata, and the Admin API rejects writes to the metadata with `409`. The Control API reports `conflict` in `generator.state`, and the error log tells why. Everything resumes once all the nodes have the same configuration. Changing the policy with a rolling restart therefore pauses the rotation for a while; the published keys stay in use.
 
-A node with `enabled: false` only registers its policy once the metadata exists, so that the nodes that do not use the Plugin do not write to etcd for it. When the Plugin is enabled with a rolling restart, the first node with `enabled: true` therefore creates the keys at once, and every node uses them, before the other nodes have registered: the rotation then pauses until all of them are enabled, and the keys expire if it does not resume.
+A node with `enabled: false` only registers its policy once the metadata exists, so that the nodes that do not use the Plugin do not write to etcd for it. When the Plugin is enabled with a rolling restart, the first node with `enabled: true` therefore creates the keys at once, and every node uses them, before the other nodes have registered: the rotation then pauses until all of them are enabled, and the published keys stay in use meanwhile.
 
 ## Plugin Metadata
 
@@ -264,7 +264,7 @@ The metadata only shows what is saved, not what the nodes use. The Control API o
 
 To check that new keys are in use, or that disabled ones no longer are, query every node and compare `source_version` with the revision of the metadata, then check `status` and `fully_applied`. A worker of a previous configuration generation that is still running counts too, in `draining`.
 
-Each subsystem runs the Plugin of its own list: `plugins` for HTTP, `stream_plugins` for Stream. When a hot reload leaves the Plugin out of the list of every enabled subsystem, the node stops using the keys, as if there were none.
+Each subsystem runs the Plugin of its own list: `plugins` for HTTP, `stream_plugins` for Stream. A node applying the local policy applies it as long as the list of an enabled subsystem has the Plugin. When a hot reload leaves the Plugin out of the list of every enabled subsystem, the node stops using the keys, as if there were none.
 
 A node that cannot reach etcd keeps the keys it has, without any time limit: nothing revokes the keys of a node that stops receiving updates. To withdraw keys urgently, disable or replace them, check that every node reports it, and stop or isolate the nodes that do not.
 
