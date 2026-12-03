@@ -41,15 +41,16 @@ APISIX 要扩展注册中心其实是件非常容易的事情，其基本步骤�
 
 1. 在 `apisix/discovery/` 目录中添加注册中心客户端的实现；
 2. 实现用于初始化的 `_M.init_worker()` 函数以及用于获取服务实例节点列表的 `_M.nodes(service_name)` 函数；
-3. 将注册中心数据转换为 APISIX 格式的数据；
+3. 如果需要注册中心模块在线导出调试信息，实现 `_M.dump_data()` 函数；
+4. 将注册中心数据转换为 APISIX 格式的数据；
 
-### 以 Eureka 举例
+### 以 my_registry 为例
 
-#### 实现 eureka 客户端
+下面的步骤会添加一个名为 `my_registry` 的注册中心客户端。名字很重要：APISIX 会按 `conf/config.yaml` 里 `discovery` 下面的 key 去加载同名的客户端模块，所以目录名、模块名和配置里的 key 必须一致。Eureka 已经是内置的注册中心了，写自己的注册中心时请用一个新名字，不要复用已有的名字。
 
-首先，在 `apisix/discovery` 下创建 `eureka` 目录；
+首先，在 `apisix/discovery` 下创建 `my_registry` 目录；
 
-其次，在 `apisix/discovery/eureka` 目录中添加 [`init.lua`](https://github.com/apache/apisix/blob/master/apisix/discovery/init.lua);
+其次，在 `apisix/discovery/my_registry` 目录中添加 `init.lua`。完整的实现可以参考 [Eureka 客户端](https://github.com/apache/apisix/blob/master/apisix/discovery/eureka/init.lua)；
 
 然后在 `init.lua` 实现用于初始化的 `init_worker` 函数以及用于获取服务实例节点列表的 `nodes` 函数即可：
 
@@ -69,74 +70,26 @@ function _M.init_worker()
 end
 
 
+function _M.dump_data()
+    return {config = your_config, services = your_services, other = ... }
+end
+
+
 return _M
 ```
 
-最后，在 `apisix/discovery/eureka` 下的 `schema.lua` 里面提供 YAML 配置的 schema。
+最后，在 `apisix/discovery/my_registry` 下的 `schema.lua` 里面提供 YAML 配置的 schema。schema 声明了该客户端从 `conf/config.yaml` 读取的字段和默认值，例如 `host` 和 `fetch_interval`。
 
-#### Eureka 与 APISIX 之间数据转换逻辑
+客户端写好后，在 `conf/config.yaml` 里用它自己的 key 启用：
 
-APISIX 是通过 `upstream.nodes` 来配置上游服务的，所以使用注册中心后，通过注册中心获取服务的所有 node 后，赋值给 `upstream.nodes` 来达到相同的效果。那么 APISIX 是怎么将 Eureka 的数据转成 node 的呢？假如从 Eureka 获取如下数据：
-
-```json
-{
-  "applications": {
-      "application": [
-          {
-              "name": "USER-SERVICE",                 # 服务名称
-              "instance": [
-                  {
-                      "instanceId": "192.168.1.100:8761",
-                      "hostName": "192.168.1.100",
-                      "app": "USER-SERVICE",          # 服务名称
-                      "ipAddr": "192.168.1.100",      # 实例 IP 地址
-                      "status": "UP",                 # 状态
-                      "overriddenStatus": "UNKNOWN",  # 覆盖状态
-                      "port": {
-                          "$": 8761,                  # 端口
-                          "@enabled": "true"          # 开始端口
-                      },
-                      "securePort": {
-                          "$": 443,
-                          "@enabled": "false"
-                      },
-                      "metadata": {
-                          "management.port": "8761",
-                          "weight": 100               # 权重，需要通过 spring boot 应用的 eureka.instance.metadata-map.weight 进行配置
-                      },
-                      "homePageUrl": "http://192.168.1.100:8761/",
-                      "statusPageUrl": "http://192.168.1.100:8761/actuator/info",
-                      "healthCheckUrl": "http://192.168.1.100:8761/actuator/health",
-                      ... ...
-                  }
-              ]
-          }
-      ]
-  }
-}
+```yaml
+discovery:
+  my_registry:
+    host:
+      - "http://127.0.0.1:8500"
 ```
 
-解析 instance 数据步骤：
-
-1. 首先要选择状态为“UP”的实例：overriddenStatus 值不为 "UNKNOWN" 以 overriddenStatus 为准，否则以 status 的值为准；
-2. IP 地址：以 ipAddr 的值为 IP; 并且必须是 IPv4 或 IPv6 格式的；
-3. 端口：端口取值规则是，如果 port["@enabled"] 等于 "true" 那么使用 port["\$"] 的值；如果 securePort["@enabled"] 等于 "true" 那么使用 securePort["$"] 的值；
-4. 权重：权重取值顺序是，先判断 `metadata.weight` 是否有值，如果没有，则取配置中的 `eureka.weight` 的值，如果还没有，则取默认值`100`；
-
-这个例子转成 APISIX nodes 的结果如下：
-
-```json
-[
-  {
-    "host": "192.168.1.100",
-    "port": 8761,
-    "weight": 100,
-    "metadata": {
-      "management.port": "8761"
-    }
-  }
-]
-```
+注册中心返回的数据如何转成 APISIX 节点，可以看 [基于 Eureka 的服务发现](./discovery/eureka.md) 里面的完整例子，包括状态筛选、IP 和端口取值以及权重处理。
 
 ## 注册中心配置
 
@@ -151,143 +104,51 @@ discovery:
 
 此名称要与 `apisix/discovery/` 目录中实现对应注册中心的文件名保持一致。
 
-现已支持注册中心有：Eureka。
+APISIX 自带的注册中心客户端有：
 
-### Eureka 的配置
+- [DNS](./discovery/dns.md)
+- [Eureka](./discovery/eureka.md)
+- [Kubernetes](./discovery/kubernetes.md)
+- [Nacos](./discovery/nacos.md)
 
-在 `conf/config.yaml` 增加如下格式的配置：
-
-```yaml
-discovery:
-  eureka:
-    host: # it's possible to define multiple eureka hosts addresses of the same eureka cluster.
-      - "http://${username}:${password}@${eureka_host1}:${eureka_port1}"
-      - "http://${username}:${password}@${eureka_host2}:${eureka_port2}"
-    prefix: "/eureka/"
-    fetch_interval: 30 # 从 eureka 中拉取数据的时间间隔，默认 30 秒
-    weight: 100 # default weight for node
-    ssl_verify: true # 是否校验 https 地址的服务端证书，默认 true
-    timeout:
-      connect: 2000 # 连接 eureka 的超时时间，默认 2000ms
-      send: 2000 # 向 eureka 发送数据的超时时间，默认 2000ms
-      read: 5000 # 从 eureka 读数据的超时时间，默认 5000ms
-```
-
-对于 `https` 地址，APISIX 默认使用 `apisix.ssl.ssl_trusted_certificate` 校验 eureka 的服务端证书。如果服务端使用私有 CA，请将该 CA 加入 `apisix.ssl.ssl_trusted_certificate`。将 `ssl_verify` 设置为 `false` 可跳过校验。`ssl_verify` 对 `http` 地址不生效。
-
-通过 `discovery.eureka.host` 配置 eureka 的服务器地址。
-
-如果 eureka 的地址是 `http://127.0.0.1:8761/` ，并且不需要用户名和密码验证的话，配置如下：
-
-```yaml
-discovery:
-  eureka:
-    host:
-      - "http://127.0.0.1:8761"
-    prefix: "/eureka/"
-```
+Tars 也在 `apisix/discovery/` 里提供，但还没有单独的文档页面。每个注册中心客户端有自己的配置项，详见上面各客户端的文档页面，例如 Eureka 的配置项见[基于 Eureka 的服务发现](./discovery/eureka.md)。
 
 ## upstream 配置
 
-### 七层
+把 Upstream 指向注册中心时，设置 `discovery_type` 为客户端名字，`service_name` 为注册中心里的服务名：
 
-APISIX 是通过 `upstream.discovery_type` 选择使用的服务发现，`upstream.service_name` 与注册中心的服务名进行关联。下面是将 URL 为 "/user/\*" 的请求路由到注册中心名为 "USER-SERVICE" 的服务上例子：
-
-:::note
-
-您可以这样从 `config.yaml` 中获取 `admin_key` 并存入环境变量：
-
-```bash
-admin_key=$(yq '.deployment.admin.admin_key[0].key' conf/config.yaml | sed 's/"//g')
-```
-
-:::
-
-```shell
-$ curl http://127.0.0.1:9180/apisix/admin/routes/1 -H "X-API-KEY: $admin_key" -X PUT -i -d '
+```json
 {
-    "uri": "/user/*",
     "upstream": {
         "service_name": "USER-SERVICE",
         "type": "roundrobin",
         "discovery_type": "eureka"
     }
-}'
-
-HTTP/1.1 201 Created
-Date: Sat, 31 Aug 2019 01:17:15 GMT
-Content-Type: text/plain
-Transfer-Encoding: chunked
-Connection: keep-alive
-Server: APISIX web server
-
-{"node":{"value":{"uri":"\/user\/*","upstream": {"service_name": "USER-SERVICE", "type": "roundrobin", "discovery_type": "eureka"}},"createdIndex":61925,"key":"\/apisix\/routes\/1","modifiedIndex":61925}}
+}
 ```
-
-因为上游的接口 URL 可能会有冲突，通常会在网关通过前缀来进行区分：
-
-```shell
-$ curl http://127.0.0.1:9180/apisix/admin/routes/1 -H "X-API-KEY: $admin_key" -X PUT -i -d '
-{
-    "uri": "/a/*",
-    "plugins": {
-        "proxy-rewrite" : {
-            "regex_uri": ["^/a/(.*)", "/${1}"]
-        }
-    },
-    "upstream": {
-        "service_name": "A-SERVICE",
-        "type": "roundrobin",
-        "discovery_type": "eureka"
-    }
-}'
-
-$ curl http://127.0.0.1:9180/apisix/admin/routes/2 -H "X-API-KEY: $admin_key" -X PUT -i -d '
-{
-    "uri": "/b/*",
-    "plugins": {
-        "proxy-rewrite" : {
-            "regex_uri": ["^/b/(.*)", "/${1}"]
-        }
-    },
-    "upstream": {
-        "service_name": "B-SERVICE",
-        "type": "roundrobin",
-        "discovery_type": "eureka"
-    }
-}'
-```
-
-假如 A-SERVICE 和 B-SERVICE 都提供了一个 `/test` 的接口，通过上面的配置，可以通过 `/a/test` 访问 A-SERVICE 的 `/test` 接口，通过 `/b/test` 访问 B-SERVICE 的 `/test` 接口。
 
 **注意**：配置 `upstream.service_name` 后 `upstream.nodes` 将不再生效，而是使用从注册中心的数据来替换，即使注册中心的数据是空的。
 
-### 四层
+七层和四层路由都支持服务发现。完整的 Eureka 例子，包括七层和四层的写法，见[基于 Eureka 的服务发现](./discovery/eureka.md)。
 
-eureka 服务发现也支持在四层中使用，配置方式与七层的类似。
+## 在线调试接口
+
+有时我们需要在运行时导出注册中心客户端内存里的数据快照来调试，如果实现了 `_M.dump_data()` 函数：
+
+```lua
+function _M.dump_data()
+    return {config = your_config, services = your_services}
+end
+```
+
+就可以调用下面的接口：
 
 ```shell
-$ curl http://127.0.0.1:9180/apisix/admin/stream_routes/1 -H "X-API-KEY: $admin_key" -X PUT -i -d '
-{
-    "remote_addr": "127.0.0.1",
-    "upstream": {
-        "scheme": "tcp",
-        "discovery_type": "eureka",
-        "service_name": "APISIX-EUREKA",
-        "type": "roundrobin"
-    }
-}'
-HTTP/1.1 200 OK
-Date: Fri, 30 Dec 2022 03:52:19 GMT
-Content-Type: application/json
-Transfer-Encoding: chunked
-Connection: keep-alive
-Server: APISIX/3.0.0
-Access-Control-Allow-Origin: *
-Access-Control-Allow-Credentials: true
-Access-Control-Expose-Headers: *
-Access-Control-Max-Age: 3600
-X-API-VERSION: v3
+GET /v1/discovery/{discovery_type}/dump
+```
 
-{"key":"\/apisix\/stream_routes\/1","value":{"remote_addr":"127.0.0.1","upstream":{"hash_on":"vars","type":"roundrobin","discovery_type":"eureka","scheme":"tcp","pass_host":"pass","service_name":"APISIX-EUREKA"},"id":"1","create_time":1672106762,"update_time":1672372339}}
+例如：
+
+```shell
+curl http://127.0.0.1:9090/v1/discovery/eureka/dump
 ```
