@@ -50,6 +50,7 @@ local resource        = require("apisix.resource")
 local trusted_addresses_util = require("apisix.utils.trusted-addresses")
 local session_ticket_state = require("apisix.session_ticket.state")
 local session_ticket_consumer = require("apisix.ssl.session_ticket")
+local session_ticket_generator = require("apisix.plugins.ssl-session-ticket.generator")
 local tracer          = require("apisix.tracer")
 
 local discovery = require("apisix.discovery.init").discovery
@@ -165,6 +166,7 @@ function _M.http_init_worker()
 
     plugin.init_worker()
     session_ticket_consumer.init_worker()
+    session_ticket_generator.init_worker()
     router.http_init_worker()
     require("apisix.http.service").init_worker()
     plugin_config.init_worker()

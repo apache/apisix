@@ -508,3 +508,73 @@ routes: []
 --- response_body
 null nil
 --- timeout: 15
+
+
+
+=== TEST 13: the privileged agent generates while only the Stream list has the plugin
+The HTTP subsystem loads the Stream list without running its plugins, so the
+generator does not depend on the init of the plugin.
+--- yaml_config
+apisix:
+  id: ssl-session-ticket-test
+  node_listen: 1984
+  proxy_mode: http&stream
+  stream_proxy:
+    tcp:
+      - 9100
+  enable_resolv_search_opt: false
+  # the plugin lists are then watched in /plugins
+  enable_admin: false
+deployment:
+  role: traditional
+  role_traditional:
+    config_provider: etcd
+--- extra_yaml_config
+plugin_attr:
+  ssl-session-ticket:
+    enabled: true
+--- stream_conf_enable
+--- config
+    location /t {
+        content_by_lua_block {
+            local h = require("lib.ssl_session_ticket")
+            local core = require("apisix.core")
+            local plugin = require("apisix.plugin")
+            local generated = function(s)
+                return s.state == "ready" and s.origin.source == "generated"
+            end
+
+            h.delete_record()
+            local snap = h.wait_state(generated, 15)
+            ngx.say("both lists: ", snap.state, " ", snap.origin.source)
+
+            h.load_plugins(false, true)
+            h.delete_record()
+            h.wait_state(function(s) return s.state == "empty" end)
+            snap = h.wait_state(generated, 15)
+            ngx.say("Stream only, generated again: ", snap.state, " ", snap.origin.source)
+            local st = h.wait_generator(function(s) return s.state == "ok" end)
+            ngx.say("generator: ", st.executes, " ", st.state)
+
+            -- neither list has it
+            local times = plugin.stream_load_times
+            core.etcd.set("/plugins", setmetatable({{name = "example-plugin"}},
+                                                   core.json.array_mt))
+            local deadline = ngx.now() + 5
+            repeat
+                ngx.sleep(0.1)
+                ngx.update_time()
+            until plugin.stream_load_times > times or ngx.now() > deadline
+            st = h.wait_generator(function(s) return s.state == "idle" end)
+            ngx.say("neither list, generator: ", st.executes, " ", st.state)
+
+            core.etcd.delete("/plugins")
+            h.delete_record()
+        }
+    }
+--- response_body
+both lists: ready generated
+Stream only, generated again: ready generated
+generator: true ok
+neither list, generator: false idle
+--- timeout: 60

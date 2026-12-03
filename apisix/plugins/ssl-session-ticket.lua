@@ -36,7 +36,6 @@ local tonumber = tonumber
 
 local plugin_name = record.name
 local timer_name = "plugin#" .. plugin_name
-local generator_timer_name = "plugin#" .. plugin_name .. "#generator"
 local unload_timer_name = "plugin#" .. plugin_name .. "#unload"
 -- how often an unchanged publishing failure is logged again
 local FAILURE_LOG_INTERVAL = 60
@@ -281,17 +280,7 @@ function _M.init()
     end
     timers.register_timer(timer_name, sync)
 
-    if not generator.executes_policy() then
-        return
-    end
-
-    -- the HTTP subsystem of the privileged agent only: the agent process runs
-    -- the init_worker of the Stream subsystem too
-    if ngx.config.subsystem == "http" then
-        timers.register_timer(generator_timer_name, generator.tick, true)
-    end
-
-    if ngx.worker.id() == 0 then
+    if generator.executes_policy() and ngx.worker.id() == 0 then
         local policy, err = record.policy()
         if not policy then
             core.log.error(err)
@@ -302,7 +291,6 @@ end
 
 local function unregister_timers()
     timers.unregister_timer(timer_name)
-    timers.unregister_timer(generator_timer_name, true)
 end
 
 
@@ -351,7 +339,6 @@ local function after_unload()
     unregister_timers()
     if ngx.config.subsystem == "http" then
         state.set_status(HTTP_RUNS, false)
-        generator.stopped()
     end
 
     -- otherwise the keys stay in use, and the next run retries

@@ -30,8 +30,10 @@
 
 local core         = require("apisix.core")
 local plugin       = require("apisix.plugin")
+local timers       = require("apisix.timers")
 local resty_random = require("resty.random")
 local state        = require("apisix.session_ticket.state")
+local status       = require("apisix.session_ticket.status")
 local record       = require("apisix.plugins.ssl-session-ticket.record")
 local ngx          = ngx
 local type         = type
@@ -443,7 +445,21 @@ function _M.run(now)
 end
 
 
+local TIMER_NAME = "plugin#" .. record.name .. "#generator"
 local next_round = 0
+local running = false
+
+
+-- Whether this node runs the plugin: the HTTP subsystem loads the Stream list
+-- too, without running it.
+local function plugin_runs()
+    if plugin.plugins_hash[record.name] then
+        return true
+    end
+
+    return plugin.stream_plugins_hash[record.name] ~= nil
+           and status.enabled_subsystems().stream == true
+end
 
 
 --- The periodic job of the privileged agent.
@@ -454,7 +470,30 @@ function _M.tick()
     end
     next_round = now + ROUND_INTERVAL
 
+    if not plugin_runs() then
+        if running then
+            running = false
+            _M.stopped()
+        end
+        return
+    end
+
+    running = true
     _M.run(now)
+end
+
+
+--- Execute the local policy in the HTTP subsystem of the privileged agent,
+-- whichever plugin list has the plugin: the agent process runs the
+-- init_worker of the Stream subsystem too.
+function _M.init_worker()
+    if ngx.config.subsystem ~= "http" or not ngx.shared[state.DICT_NAME]
+       or not _M.executes_policy()
+    then
+        return
+    end
+
+    timers.register_timer(TIMER_NAME, _M.tick, true)
 end
 
 
