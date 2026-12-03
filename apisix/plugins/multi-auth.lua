@@ -71,19 +71,12 @@ function _M.rewrite(conf, ctx)
     local auth_plugins = conf.auth_plugins
     local status_code
     local errors = {}
-
-    for _, auth_plugin in pairs(auth_plugins) do
-        for auth_plugin_name, auth_plugin_conf in pairs(auth_plugin) do
-            local auth = plugin.get(auth_plugin_name)
-            if auth.clear_auth_headers then
-                auth.clear_auth_headers(auth_plugin_conf, ctx)
-            end
-        end
-    end
+    local ran = {}
 
     for k, auth_plugin in pairs(auth_plugins) do
         for auth_plugin_name, auth_plugin_conf in pairs(auth_plugin) do
             local auth = plugin.get(auth_plugin_name)
+            ran[auth_plugin_conf] = true
             -- returns 401 HTTP status code if authentication failed, otherwise returns nothing.
             local auth_code, err = auth.rewrite(auth_plugin_conf, ctx)
             if type(err) == "table" then
@@ -108,6 +101,16 @@ function _M.rewrite(conf, ctx)
             core.log.warn(error)
         end
         return 401, { message = "Authorization Failed" }
+    end
+
+    -- plugins skipped after the winner still own their upstream headers
+    for _, auth_plugin in pairs(auth_plugins) do
+        for auth_plugin_name, auth_plugin_conf in pairs(auth_plugin) do
+            local auth = plugin.get(auth_plugin_name)
+            if not ran[auth_plugin_conf] and auth.clear_auth_headers then
+                auth.clear_auth_headers(auth_plugin_conf, ctx)
+            end
+        end
     end
 end
 
