@@ -60,6 +60,12 @@ add_block_preprocessor(sub {
             }
         }
 
+        location /echo {
+            content_by_lua_block {
+                ngx.say(ngx.var.request_uri)
+            }
+        }
+
         location /azure-demo {
             content_by_lua_block {
                 $inside_lua_block
@@ -494,3 +500,46 @@ invocation /api successful
     }
 --- response_body
 passed
+
+
+
+=== TEST 15: create route forwarding the path to an echo function
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+            local code, body = t('/apisix/admin/routes/1',
+                 ngx.HTTP_PUT,
+                 [[{
+                        "plugins": {
+                            "azure-functions": {
+                                "function_uri": "http://localhost:8765/echo"
+                            }
+                        },
+                        "uri": "/azure/*"
+                }]]
+            )
+            if code >= 300 then
+                ngx.status = code
+            end
+            ngx.say(body)
+        }
+    }
+--- response_body
+passed
+
+
+
+=== TEST 16: encoded dot segments stay encoded in the forwarded path
+--- request
+GET /azure/%252e%252e/%252e%252e/admin/host/systemkeys/_master
+--- response_body
+/echo/%252e%252e/%252e%252e/admin/host/systemkeys/_master
+
+
+
+=== TEST 17: decoded reserved characters are encoded again in the forwarded path
+--- request
+GET /azure/a%20b/c%3Fd%23e
+--- response_body
+/echo/a%20b/c%3Fd%23e

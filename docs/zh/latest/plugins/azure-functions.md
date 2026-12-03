@@ -152,7 +152,7 @@ Hello, APISIX
 
 ### 配置路径转发
 
-`azure-functions` 插件在代理请求到 Azure Functions 上游时也支持 URL 路径转发。基本请求路径的扩展被附加到插件配置中指定的 `function_uri` 字段上。
+`azure-functions` 插件在代理请求到 Azure Functions 上游时也支持 URL 路径转发。基本请求路径的扩展被附加到插件配置中指定的 `function_uri` 字段上。扩展部分在附加前会重新进行百分号编码，因此客户端编码发送的字符在转发给函数时仍保持编码。
 
 :::info 重要
 
