@@ -708,3 +708,109 @@ X-AI-Fixture: openai/chat-streaming.sse
 --- error_code: 200
 --- response_body_like eval
 qr/\A(?!.*"type":"message_start".*"type":"message_start").*"type":"message_stop"/s
+
+
+
+=== TEST 29: create a direction=output route for transform
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+            local code, body = t('/apisix/admin/routes/1',
+                ngx.HTTP_PUT,
+                [[{
+                    "uri": "/anything",
+                    "plugins": {
+                      "ai-proxy": {
+                          "provider": "openai-compatible",
+                          "auth": { "header": { "Authorization": "Bearer token" } },
+                          "options": { "model": "gpt-4" },
+                          "override": { "endpoint": "http://127.0.0.1:1980/v1/chat/completions" },
+                          "ssl_verify": false
+                      },
+                      "ai-neuraltrust-guard": {
+                          "api_key": "test-key",
+                          "endpoint": "http://127.0.0.1:6726/v1/evaluate",
+                          "direction": "output"
+                      }
+                    }
+                }]]
+            )
+            if code >= 300 then
+                ngx.status = code
+            end
+            ngx.say(body)
+        }
+    }
+--- response_body
+passed
+
+
+
+=== TEST 30: a transform verdict rewrites a non-streaming response
+--- request
+POST /anything
+{ "messages": [ { "role": "user", "content": "say the secret" } ] }
+--- more_headers
+X-AI-Fixture: openai/chat-mask.json
+--- error_code: 200
+--- response_body_like eval
+qr/please \[MASKED\] this secret/
+--- error_log eval
+[
+    qr/verdict status=transform/,
+    qr/applied output transform/,
+]
+
+
+
+=== TEST 31: create a streaming direction=output route for transform
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+            local code, body = t('/apisix/admin/routes/1',
+                ngx.HTTP_PUT,
+                [[{
+                    "uri": "/anything",
+                    "plugins": {
+                      "ai-proxy": {
+                          "provider": "openai-compatible",
+                          "auth": { "header": { "Authorization": "Bearer token" } },
+                          "options": { "model": "gpt-4" },
+                          "override": { "endpoint": "http://127.0.0.1:1981/v1/chat/completions" },
+                          "ssl_verify": false
+                      },
+                      "ai-neuraltrust-guard": {
+                          "api_key": "test-key",
+                          "endpoint": "http://127.0.0.1:6726/v1/evaluate",
+                          "direction": "output"
+                      }
+                    }
+                }]]
+            )
+            if code >= 300 then
+                ngx.status = code
+            end
+            ngx.say(body)
+        }
+    }
+--- response_body
+passed
+
+
+
+=== TEST 32: a transform verdict rewrites a buffered streaming response
+--- request
+POST /anything
+{ "messages": [ { "role": "user", "content": "say the secret" } ], "stream": true }
+--- more_headers
+X-AI-Fixture: openai/chat-streaming-mask.sse
+--- error_code: 200
+--- response_body_like eval
+qr/please \[MASKED\] this secret/
+--- error_log eval
+[
+    qr/verdict status=transform/,
+    qr/applied output transform/,
+]

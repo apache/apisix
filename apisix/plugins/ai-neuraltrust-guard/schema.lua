@@ -19,8 +19,9 @@ local binding = require("apisix.plugins.ai-protocols.binding")
 
 -- Field names match the NeuralTrust console snippet (api_key, endpoint,
 -- direction, action, block_on, fail_open, fail_mode, timeout, ssl_verify,
--- payload_format, send_consumer_id). The default endpoint is the public SaaS
--- URL verified against a live collector. `transformed_payload` is not applied.
+-- payload_format, send_consumer_id, apply_transform). The default endpoint is
+-- the public SaaS URL verified against a live collector. A transform verdict
+-- is applied when apply_transform is true (the default).
 local schema = {
     type = "object",
     properties = {
@@ -65,9 +66,18 @@ local schema = {
             default = { "block", "ask" },
             description = "TrustGuard statuses that deny the traffic. "
                           .. "allow, report and skip always pass. transform "
-                          .. "is not applied to the body; it passes unless "
-                          .. "listed here. ask cannot prompt the caller, so "
-                          .. "the default treats it as a block.",
+                          .. "is applied to the body when apply_transform is "
+                          .. "true, unless listed here (then it is denied). "
+                          .. "ask cannot prompt the caller, so the default "
+                          .. "treats it as a block.",
+        },
+        apply_transform = {
+            type = "boolean",
+            default = true,
+            description = "When TrustGuard returns status=transform and it "
+                          .. "is not listed in block_on, rewrite the request "
+                          .. "or response with transformed_payload. false = "
+                          .. "log the verdict and forward the original body.",
         },
         fail_open = {
             type = "boolean",

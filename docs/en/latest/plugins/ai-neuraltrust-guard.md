@@ -38,7 +38,7 @@ import TabItem from '@theme/TabItem';
 
 The `ai-neuraltrust-guard` Plugin calls the [NeuralTrust TrustGuard](https://docs.neuraltrust.ai/trustguard/api/evaluate) evaluate API (`POST /v1/evaluate`) and enforces the returned `status` at the gateway. TrustGuard is an AI firewall: detectors such as Prompt Guard, Toxicity Detection, Custom Moderation and Data Loss Prevention are configured on the collector in the NeuralTrust console, not on the gateway.
 
-A completed evaluation is always HTTP 200. The verdict is the `status` field: `allow`, `report`, `transform`, `ask`, `block` or `skip`. By default the Plugin **blocks** on `block` and `ask`. `allow`, `report` and `skip` pass. `transform` is logged and **not applied** to the body; add `"transform"` to `block_on` when a redaction that cannot be applied must be denied instead. `action: alert` only changes verdicts listed in `block_on`. Timeouts and HTTP errors still follow `fail_open`.
+A completed evaluation is always HTTP 200. The verdict is the `status` field: `allow`, `report`, `transform`, `ask`, `block` or `skip`. By default the Plugin **blocks** on `block` and `ask`. `allow`, `report` and `skip` pass. With `apply_transform: true` (the default), a `transform` verdict rewrites the request or the response with `transformed_payload` (the same body, with matched values replaced by tokens such as `[MASKED_CC]`, `[MASKED_IBAN]`, `[MASKED_EMAIL]`). Add `"transform"` to `block_on` to deny instead of rewriting. If the rewritten body cannot be applied, the Plugin follows `fail_open`. `action: alert` only changes verdicts listed in `block_on`. Timeouts and HTTP errors still follow `fail_open`.
 
 The Plugin should be used with [`ai-proxy`](./ai-proxy.md) or [`ai-proxy-multi`](./ai-proxy-multi.md). It runs after those plugins (priority `1027`) and uses the AI protocol context they set. Traffic that did not pass through them is handled by `fail_mode` (default `skip`).
 
@@ -55,6 +55,7 @@ The collector API key is sent as `Authorization: Bearer`. The default endpoint `
 | direction | string | False | `input` | `input`, `output`, `both` | `input` evaluates the request. `output` evaluates the LLM response. `both` evaluates the request and, only if it passed, the response. |
 | action | string | False | `block` | `block`, `alert` | `block` denies verdicts listed in `block_on`. `alert` logs them and lets the traffic through. TrustGuard errors still follow `fail_open`. |
 | block_on | array | False | `["block", "ask"]` | `block`, `ask`, `transform` | Statuses that deny the traffic. At least one entry. `ask` cannot show a confirmation dialog to the caller, so the default denies it. |
+| apply_transform | boolean | False | `true` | | When the status is `transform` and it is not listed in `block_on`, rewrite the request or response with `transformed_payload`. `false` logs the verdict and forwards the original body. |
 | fail_open | boolean | False | `false` | | When TrustGuard cannot be evaluated (timeout, connection error, non-200, invalid JSON, missing or unknown `status`). `false` denies. `true` allows. A `block` caused by `guard_failed_closed` is a verdict and follows `block_on`. |
 | fail_mode | string | False | `skip` | `skip`, `warn`, `error` | Traffic this Plugin cannot inspect (no `ai-proxy`, unsupported protocol, unreadable body). `skip` passes, `warn` passes and logs, `error` returns 500. |
 | timeout | integer | False | `5000` | >= 1 | Evaluate timeout in milliseconds. |
@@ -72,6 +73,9 @@ The collector API key is sent as `Authorization: Bearer`. The default endpoint `
 - **`input`** (default): the prompt is evaluated before it reaches the LLM. A denial uses `request_failure_message` and the LLM is not called.
 - **`output`**: the request is forwarded, then the completion is evaluated. A denial replaces the body with `response_failure_message`.
 - **`both`**: the request is evaluated first. The response is evaluated only when the request was allowed.
+
+On `transform`, an input rewrite happens before the LLM is called (roles, `tool_calls`, `tools` and other body fields are preserved). A non-streaming output rewrite replaces the assistant text in the original completion. A streaming output is buffered, evaluated once, then released as one provider-shaped SSE event with the rewritten text.
+
 
 `output` and `both` need `ai-proxy` or `ai-proxy-multi`, which assemble `llm_response_text`.
 

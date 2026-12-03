@@ -226,7 +226,6 @@ function _M.evaluate(conf, ctx, payload, direction)
         trace_id = type(data.trace_id) == "string" and data.trace_id or nil,
         request_id = type(data.request_id) == "string" and data.request_id
             or nil,
-        -- Parsed for a future phase. This plugin does not apply it.
         transformed_payload = data.transformed_payload,
     }
 end

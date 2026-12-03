@@ -817,8 +817,7 @@ function _M.parse_streaming_response(self, ctx, res, target_proto, converter, co
                 -- Client has already received partial SSE. Dispatch one final
                 -- body_filter pass now that llm_request_done is set, so plugins
                 -- that buffer the whole stream to enforce a block (e.g.
-                -- ai-lakera-guard, ai-neuraltrust-guard) can flush or replace
-                -- their buffered content
+                -- ai-lakera-guard) can flush or replace their buffered content
                 -- instead of stranding it -- otherwise the client is left with
                 -- only the keep-alive heartbeats and never receives the body.
                 -- Mirrors the normal end-of-stream path, where llm_request_done

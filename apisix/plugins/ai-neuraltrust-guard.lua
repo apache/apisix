@@ -27,7 +27,8 @@ local concat = table.concat
 
 -- TrustGuard reads a full OpenAI Chat / Responses / Anthropic body from
 -- `payload`. Other protocols have no verified provider mapping, so they are
--- sent as payload.messages. `transform` is logged and not applied.
+-- sent as payload.messages. A status of `transform` is applied to the
+-- request or response when apply_transform is true (the default).
 local PROVIDER_PROTOCOLS = {
     ["openai-chat"] = true,
     ["openai-responses"] = true,
@@ -151,15 +152,42 @@ end
 
 
 -- nil means there is nothing to evaluate and TrustGuard must not be called.
-local function build_input_payload(conf, ctx, proto, body)
-    local messages = messages_from_body(proto, body)
-    if #messages == 0 then
-        return nil
+-- get_messages flattens text parts and skips Anthropic tool_result blocks
+-- (type ~= "text"). For provider format we still forward the original body
+-- when it has messages, a system prompt, or tools, so those blocks reach
+-- TrustGuard.
+local function provider_body_has_content(body)
+    if type(body) ~= "table" then
+        return false
     end
+    if type(body.messages) == "table" and #body.messages > 0 then
+        return true
+    end
+    if type(body.system) == "string" and body.system ~= "" then
+        return true
+    end
+    if type(body.system) == "table" and #body.system > 0 then
+        return true
+    end
+    if type(body.tools) == "table" and #body.tools > 0 then
+        return true
+    end
+    return false
+end
+
+
+local function build_input_payload(conf, ctx, proto, body)
     if conf.payload_format == "provider"
         and PROVIDER_PROTOCOLS[ctx.ai_client_protocol]
     then
-        return body
+        if provider_body_has_content(body) then
+            return body
+        end
+        return nil
+    end
+    local messages = messages_from_body(proto, body)
+    if #messages == 0 then
+        return nil
     end
     return { messages = messages }
 end
@@ -171,6 +199,132 @@ local function build_output_payload(text)
             { role = "assistant", content = text },
         }, core.json.array_mt),
     }
+end
+
+
+-- Live TrustGuard returns transformed_payload in the same shape as the
+-- request `payload` (messages, model, tools, stream, ...), with matched
+-- values replaced by tokens such as [MASKED_CC], [MASKED_IBAN],
+-- [MASKED_EMAIL]. A {input: "..."} payload is returned as {input: "..."}.
+local function usable_input_transform(tp)
+    return type(tp) == "table" and type(tp.messages) == "table"
+end
+
+
+local function text_from_transformed_payload(tp)
+    if type(tp) ~= "table" then
+        return nil
+    end
+    if type(tp.messages) == "table" then
+        local fallback
+        for _, message in ipairs(tp.messages) do
+            if type(message) == "table"
+                and type(message.content) == "string"
+            then
+                if message.role == "assistant" then
+                    return message.content
+                end
+                fallback = message.content
+            end
+        end
+        if fallback then
+            return fallback
+        end
+    end
+    if type(tp.input) == "string" and tp.input ~= "" then
+        return tp.input
+    end
+    return nil
+end
+
+
+local function merge_transform(original, tp)
+    local new_body = {}
+    for key, value in pairs(original) do
+        new_body[key] = value
+    end
+    for key, value in pairs(tp) do
+        new_body[key] = value
+    end
+    return new_body
+end
+
+
+local function apply_request_transform(body, tp)
+    if not usable_input_transform(tp) then
+        return nil, "transformed_payload is missing messages"
+    end
+    local encoded, err = core.json.encode(merge_transform(body, tp))
+    if not encoded then
+        return nil, err or "failed to encode transformed request"
+    end
+    ngx.req.set_body_data(encoded)
+    return true
+end
+
+
+local function rewrite_response_json(raw_body, old_text, new_text)
+    local tab = core.json.decode(raw_body, { null_as_nil = true })
+    if type(tab) ~= "table" then
+        return nil
+    end
+    local replaced = false
+    if type(tab.choices) == "table" then
+        for _, choice in ipairs(tab.choices) do
+            if type(choice) == "table"
+                and type(choice.message) == "table"
+                and choice.message.content == old_text
+            then
+                choice.message.content = new_text
+                replaced = true
+            end
+        end
+    end
+    if not replaced and type(tab.content) == "table" then
+        for _, block in ipairs(tab.content) do
+            if type(block) == "table" and block.type == "text"
+                and block.text == old_text
+            then
+                block.text = new_text
+                replaced = true
+            end
+        end
+    end
+    if not replaced then
+        return nil
+    end
+    return core.json.encode(tab)
+end
+
+
+local function completion_body(ctx, text)
+    local proto = protocols.get(ctx.ai_client_protocol)
+    if not proto or not proto.build_deny_response then
+        return nil
+    end
+    local usage = ctx.llm_raw_usage
+        or (proto.empty_usage and proto.empty_usage())
+        or { prompt_tokens = 0, completion_tokens = 0, total_tokens = 0 }
+    return proto.build_deny_response({
+        text = text,
+        model = ctx.var.request_llm_model,
+        usage = usage,
+        stream = ctx.var.request_type == "ai_stream",
+    })
+end
+
+
+local function transform_apply_failed(ctx, conf, label, err, failure_message)
+    if conf.fail_open then
+        core.log.warn("ai-neuraltrust-guard: cannot apply transform on ",
+                      label, ": ", err,
+                      "; fail_open=true, forwarding original")
+        return
+    end
+    core.log.error("ai-neuraltrust-guard: cannot apply transform on ",
+                   label, ": ", err,
+                   "; fail_open=false, blocking ", label)
+    return conf.deny_code, deny_message(ctx, conf, failure_message)
 end
 
 
@@ -221,9 +375,16 @@ local function moderate(ctx, conf, payload, direction, label, failure_message)
     local blocking = blocks(conf, result.status)
     log_verdict(label, result, blocking)
 
-    if result.status == "transform" and not blocking then
-        core.log.info("ai-neuraltrust-guard: transform verdict is not ",
-                      "applied; transformed_payload ignored")
+    if result.status == "transform" and not blocking
+        and conf.action ~= "alert"
+    then
+        if conf.apply_transform ~= false then
+            ctx.neuraltrust_transform = result.transformed_payload
+            ctx.neuraltrust_transform_label = label
+        else
+            core.log.info("ai-neuraltrust-guard: transform verdict is not ",
+                          "applied; apply_transform=false")
+        end
     end
 
     if not blocking or conf.action == "alert" then
@@ -291,6 +452,17 @@ function _M.access(conf, ctx)
         end
         return code, message
     end
+
+    local tp = ctx.neuraltrust_transform
+    if tp then
+        ctx.neuraltrust_transform = nil
+        local ok, err = apply_request_transform(request_tab, tp)
+        if not ok then
+            return transform_apply_failed(ctx, conf, "request", err,
+                                          conf.request_failure_message)
+        end
+        core.log.info("ai-neuraltrust-guard: applied input transform")
+    end
 end
 
 
@@ -308,7 +480,32 @@ function _M.lua_body_filter(conf, ctx, headers, body)
         if not text or text == "" then
             return
         end
-        return moderate_response(ctx, conf, text)
+        local code, message = moderate_response(ctx, conf, text)
+        if code then
+            return code, message
+        end
+        local tp = ctx.neuraltrust_transform
+        if not tp then
+            return
+        end
+        ctx.neuraltrust_transform = nil
+        local new_text = text_from_transformed_payload(tp)
+        if not new_text then
+            return transform_apply_failed(ctx, conf, "response",
+                "transformed_payload has no assistant text",
+                conf.response_failure_message)
+        end
+        local rewritten = rewrite_response_json(body, text, new_text)
+        if not rewritten then
+            rewritten = completion_body(ctx, new_text)
+        end
+        if not rewritten then
+            return transform_apply_failed(ctx, conf, "response",
+                "failed to encode transformed response",
+                conf.response_failure_message)
+        end
+        core.log.info("ai-neuraltrust-guard: applied output transform")
+        return nil, rewritten
     end
 
     if ctx.var.request_type ~= "ai_stream" then
@@ -376,6 +573,38 @@ function _M.lua_body_filter(conf, ctx, headers, body)
     if code then
         ctx.neuraltrust_response_decided = "blocked"
         return ngx.OK, message
+    end
+
+    local tp = ctx.neuraltrust_transform
+    if tp then
+        ctx.neuraltrust_transform = nil
+        local new_text = text_from_transformed_payload(tp)
+        if not new_text then
+            local fail_code, fail_body = transform_apply_failed(ctx, conf,
+                "response", "transformed_payload has no assistant text",
+                conf.response_failure_message)
+            if fail_code then
+                ctx.neuraltrust_response_decided = "blocked"
+                return ngx.OK, fail_body
+            end
+            ctx.neuraltrust_response_decided = "clean"
+            return nil, concat(buffer)
+        end
+        local rewritten = completion_body(ctx, new_text)
+        if not rewritten then
+            local fail_code, fail_body = transform_apply_failed(ctx, conf,
+                "response", "failed to encode transformed response",
+                conf.response_failure_message)
+            if fail_code then
+                ctx.neuraltrust_response_decided = "blocked"
+                return ngx.OK, fail_body
+            end
+            ctx.neuraltrust_response_decided = "clean"
+            return nil, concat(buffer)
+        end
+        core.log.info("ai-neuraltrust-guard: applied output transform")
+        ctx.neuraltrust_response_decided = "transformed"
+        return ngx.OK, rewritten
     end
 
     ctx.neuraltrust_response_decided = "clean"

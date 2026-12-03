@@ -156,6 +156,23 @@ function _M.serve(opts)
         ngx.say(load_err)
         return
     end
+    -- Live API returns transformed_payload in the same shape as `payload`,
+    -- with matched strings rewritten (e.g. [MASKED_CC]). Mirror that here
+    -- by replacing the "mask-me" marker in a copy of the request payload.
+    if fixture_name == "neuraltrust/evaluate-transform.json"
+        and type(data.payload) == "table"
+    then
+        local encoded = core.json.encode(data.payload)
+        if encoded then
+            local redacted = encoded:gsub("mask%-me", "[MASKED]")
+            local tp = core.json.decode(redacted)
+            local parsed = core.json.decode(content)
+            if type(parsed) == "table" and type(tp) == "table" then
+                parsed.transformed_payload = tp
+                content = core.json.encode(parsed)
+            end
+        end
+    end
     ngx.status = 200
     ngx.print(content)
 end
