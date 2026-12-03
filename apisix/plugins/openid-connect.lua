@@ -81,12 +81,15 @@ local function build_session_opts(session_conf)
 end
 
 
--- lua-resty-session fails with one of these when the revocation store is
--- unreachable and `revocation_fail_mode` is `closed`.
+-- lua-resty-session fails with one of these when the revocation store cannot
+-- be used: opening, saving and touching a session fail with them when
+-- `revocation_fail_mode` is `closed`, and destroying a session fails with them
+-- in either mode.
 local revocation_store_errors = {
     "unable to check session revocation",
     "unable to mark session revoked",
     "unable to claim session exchange",
+    "unable to read session exchange",
     "unable to check session exchange",
     "unable to destroy exchanged session",
     "unable to revoke reused session",
@@ -335,8 +338,10 @@ local schema = {
                     type = "string",
                     enum = {"open", "closed"},
                     description =
-                        "When the revocation store is unreachable, open treats the "
-                        .. "session as not revoked and closed rejects open/save/destroy.",
+                        "When the revocation store is unreachable, open treats a "
+                        .. "session that cannot be checked as not revoked, and closed "
+                        .. "rejects it and the refresh of a session. Login and logout "
+                        .. "need the store in both modes.",
                 },
                 revocation_cache_ttl = {
                     type = "integer",
@@ -379,11 +384,19 @@ local schema = {
                         "Seconds an old session cookie can still be read after a "
                         .. "refresh saved the session under a new one. Default is 10.",
                 },
-                reuse_detection = {
+                revoke_reuse = {
                     type = "boolean",
                     description =
-                        "Revoke the session when a session cookie is used again "
-                        .. "after stale_ttl. Needs revocation.",
+                        "Revoke the sessions saved from a session cookie that is "
+                        .. "used again after stale_ttl. Needs revocation.",
+                },
+                revocation_cache_size = {
+                    type = "integer",
+                    minimum = 1,
+                    description =
+                        "Entries of the worker-local caches of the revocation "
+                        .. "lookups and of the revocation store errors. "
+                        .. "Default is 1024.",
                 },
             },
             required = {"secret"},
@@ -409,9 +422,9 @@ local schema = {
                 },
                 {
                     ["if"] = {
-                        required = {"reuse_detection"},
+                        required = {"revoke_reuse"},
                         properties = {
-                            reuse_detection = { const = true },
+                            revoke_reuse = { const = true },
                         },
                     },
                     ["then"] = {
@@ -1590,8 +1603,9 @@ local function authenticate(plugin_conf, ctx)
                 return 401
             end
 
-            -- in closed fail mode an unreachable revocation store fails opening,
-            -- saving or destroying the session: reject and keep the cookie
+            -- an unusable revocation store fails opening, saving or touching the
+            -- session (in closed fail mode), or destroying it (in any mode):
+            -- reject the request
             if is_revocation_store_error(err) then
                 if session then
                     session:close()

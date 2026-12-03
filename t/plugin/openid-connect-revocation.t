@@ -134,30 +134,32 @@ authenticated=200 logout=302 replayed=302
                     end,
                 },
                 {
-                    name = "revocation exchanges a session once, and forwards reuse detection",
+                    name = "revocation exchanges a session once, and forwards revoke_reuse",
                     session = {
                         secret = secret,
                         revocation = "redis",
                         redis = { host = "127.0.0.1" },
                         stale_ttl = 5,
-                        reuse_detection = true,
+                        revoke_reuse = true,
                     },
                     check = function(opts)
                         assert(opts.exchange_once == true)
                         assert(opts.stale_ttl == 5)
-                        assert(opts.reuse_detection == true)
+                        assert(opts.revoke_reuse == true)
                     end,
                 },
                 {
-                    name = "forwards the touch threshold and the hashing of session ids",
+                    name = "forwards the touch threshold, the cache size and the hashing of session ids",
                     session = {
                         secret = secret,
                         revocation = "redis",
                         redis = { host = "127.0.0.1" },
                         touch_threshold = 30,
                         hash_storage_key = true,
+                        revocation_cache_size = 4096,
                     },
                     check = function(opts)
+                        assert(opts.revocation_cache_size == 4096)
                         assert(opts.touch_threshold == 30)
                         assert(opts.hash_storage_key == true)
                     end,
@@ -185,7 +187,7 @@ authenticated=200 logout=302 replayed=302
                         assert(opts.revocation == nil)
                         assert(opts.revocation_fail_mode == nil)
                         assert(opts.exchange_once == nil)
-                        assert(opts.reuse_detection == nil)
+                        assert(opts.revoke_reuse == nil)
                     end,
                 },
                 {
@@ -271,7 +273,7 @@ done
                     name = "reuse detection without revocation",
                     session = {
                         secret = secret,
-                        reuse_detection = true,
+                        revoke_reuse = true,
                     },
                     error_field = "allOf",
                 },
@@ -304,6 +306,16 @@ done
                         stale_ttl = 0,
                     },
                     error_field = "stale_ttl",
+                },
+                {
+                    name = "invalid revocation cache size",
+                    session = {
+                        secret = secret,
+                        revocation = "redis",
+                        redis = { host = "127.0.0.1" },
+                        revocation_cache_size = 0,
+                    },
+                    error_field = "revocation_cache_size",
                 },
             }
 
@@ -382,18 +394,19 @@ logout=302 replayed=302 refreshed=302
         content_by_lua_block {
             local oidc = require("lib.oidc_revocation")
 
-            -- nothing listens on port 1, so every revocation lookup fails
-            local function put_route(fail_mode)
+            -- nothing listens on port 1, so every revocation lookup fails there
+            local function put_route(fail_mode, port)
                 local session = oidc.session("oidc:revocation:", {
                     revocation_fail_mode = fail_mode,
                     revocation_cache_ttl = 5,
                     revocation_error_cache_ttl = 5,
                 })
-                session.redis = { host = "127.0.0.1", port = 1 }
+                session.redis = { host = "127.0.0.1", port = port }
                 return oidc.put_route(session)
             end
 
-            local ok, err = put_route("open")
+            -- a login saves the session in the store, so it needs a store that works
+            local ok, err = put_route("open", 6379)
             if not ok then
                 return oidc.fail(err)
             end
@@ -401,6 +414,12 @@ logout=302 replayed=302 refreshed=302
             local cookie, httpc, login_err = oidc.login()
             if login_err then
                 return oidc.fail(login_err)
+            end
+
+            -- the store becomes unreachable
+            ok, err = put_route("open", 1)
+            if not ok then
+                return oidc.fail(err)
             end
 
             -- replay a few times: the worker that answers has the open-mode error cached
@@ -420,7 +439,7 @@ logout=302 replayed=302 refreshed=302
             ngx.say("open=", replay())
 
             -- same cookie name and secret, now rejecting on store errors
-            ok, err = put_route("closed")
+            ok, err = put_route("closed", 1)
             if not ok then
                 return oidc.fail(err)
             end
@@ -436,7 +455,7 @@ OIDC session revocation store unavailable
 
 
 
-=== TEST 6: a logout that fails on a Redis write can be retried with the same cookie
+=== TEST 6: a logout that fails on a Redis write is reported, and a copy of the cookie can retry it
 --- timeout: 60
 --- config
     location /t {
@@ -516,7 +535,7 @@ OIDC session revocation store unavailable
             local cookie_cleared = res.headers["Set-Cookie"] ~= nil
             local marks_after_failure = marks()
 
-            -- the browser kept its cookie, so it sends the logout again
+            -- the failed logout cleared the cookie, but this browser still has a copy
             local retry_status = oidc.status(httpc, "/logout", cookie)
 
             -- both cookies would still be valid if the retry had not revoked them
@@ -529,13 +548,13 @@ OIDC session revocation store unavailable
         }
     }
 --- response_body
-first=503 cleared=false marks_after_failure=0 retry=302 marks_after_retry_ok=true cookie=302 refreshed=302
+first=503 cleared=true marks_after_failure=0 retry=302 marks_after_retry_ok=true cookie=302 refreshed=302
 --- error_log
 failed to destroy session
 
 
 
-=== TEST 7: a logout that failed part of the way through the chain of exchanges can be retried
+=== TEST 7: a logout that failed part of the way through the chain of exchanges is reported, and a copy of the cookie can retry it
 --- config
     location /t {
         content_by_lua_block {
@@ -661,7 +680,7 @@ failed to destroy session
         }
     }
 --- response_body
-first=503 cleared=false second_revoked=true first_still_points_on=true leaf_untouched=true retry=302 cookies=302,302,302
+first=503 cleared=true second_revoked=true first_still_points_on=true leaf_untouched=true retry=302 cookies=302,302,302
 --- error_log
 failed to destroy session
 
@@ -678,7 +697,7 @@ failed to destroy session
                 rolling_timeout = 30,
                 stale_ttl = 2,
                 revocation_fail_mode = "closed",
-                reuse_detection = true,
+                revoke_reuse = true,
             }))
             if not ok then
                 return oidc.fail(err)
@@ -836,5 +855,137 @@ refreshed=200 logout=302 replayed=302 plain=0 hashed=1
     }
 --- response_body
 failed=503 cookie_replaced=false retried=200
+--- error_log
+OIDC session revocation store unavailable
+
+
+
+=== TEST 11: a logout that fails on a Redis write is reported in open fail mode too
+--- timeout: 60
+--- config
+    location /t {
+        content_by_lua_block {
+            local oidc = require("lib.oidc_revocation")
+            local redis = require("resty.redis")
+
+            local prefix = "oidc:revocation:open:"
+            local ok, err = oidc.put_route(oidc.session(prefix, {
+                rolling_timeout = 20,
+                revocation_fail_mode = "open",
+            }))
+            if not ok then
+                return oidc.fail(err)
+            end
+
+            local red = redis:new()
+            red:set_timeout(1000)
+            assert(red:connect("127.0.0.1", 6379))
+
+            -- the keys also hold the records of the exchanges, which are
+            -- "<time>:<key of the new session>", not the mark "1"
+            local function marks()
+                local count = 0
+                for _, key in ipairs(assert(red:keys(prefix .. "*"))) do
+                    if assert(red:get(key)) == "1" then
+                        count = count + 1
+                    end
+                end
+                return count
+            end
+
+            -- a Redis that is over its memory limit and does not evict still
+            -- answers reads but rejects writes
+            local maxmemory = assert(red:config("get", "maxmemory"))[2]
+            local policy = assert(red:config("get", "maxmemory-policy"))[2]
+            local function allow_writes(allowed)
+                if allowed then
+                    assert(red:config("set", "maxmemory", maxmemory))
+                    assert(red:config("set", "maxmemory-policy", policy))
+                else
+                    assert(red:config("set", "maxmemory-policy", "noeviction"))
+                    assert(red:config("set", "maxmemory", 1))
+                end
+            end
+
+            local cookie, httpc, login_err = oidc.login()
+            if login_err then
+                return oidc.fail(login_err)
+            end
+
+            -- past 75% of rolling_timeout, where a request refreshes the session and
+            -- hands out a cookie with a new session id
+            ngx.sleep(16)
+            local res, get_err = oidc.get(httpc, "/uri", cookie)
+            if not res or res.status ~= 200 then
+                return oidc.fail("refreshing request failed: ", res and res.status or get_err)
+            end
+            local refreshed_cookie = oidc.cookie(res)
+            assert(cookie ~= refreshed_cookie)
+
+            -- two distinct cookies of one login, both valid
+            for _, login_cookie in ipairs({ cookie, refreshed_cookie }) do
+                if oidc.status(httpc, "/uri", login_cookie) ~= 200 then
+                    return oidc.fail("cookie rejected before logout")
+                end
+            end
+
+            -- the first logout cannot write its marks
+            allow_writes(false)
+            res, get_err = oidc.get(httpc, "/logout", cookie)
+            allow_writes(true)
+            if not res then
+                return oidc.fail(get_err)
+            end
+            local first_status = res.status
+            local cookie_cleared = res.headers["Set-Cookie"] ~= nil
+            local marks_after_failure = marks()
+
+            -- the failed logout cleared the cookie, but this browser still has a copy
+            local retry_status = oidc.status(httpc, "/logout", cookie)
+
+            -- both cookies would still be valid if the retry had not revoked them
+            ngx.say("first=", first_status, " cleared=", tostring(cookie_cleared),
+                    " marks_after_failure=", marks_after_failure,
+                    " retry=", retry_status,
+                    " marks_after_retry_ok=", tostring(marks() >= 1),
+                    " cookie=", oidc.status(httpc, "/uri", cookie),
+                    " refreshed=", oidc.status(httpc, "/uri", refreshed_cookie))
+        }
+    }
+--- response_body
+first=503 cleared=true marks_after_failure=0 retry=302 marks_after_retry_ok=true cookie=302 refreshed=302
+--- error_log
+failed to destroy session
+
+
+
+=== TEST 12: a login needs the revocation store to be writable, in both fail modes
+--- config
+    location /t {
+        content_by_lua_block {
+            local oidc = require("lib.oidc_revocation")
+
+            -- nothing listens on port 1, so the record of the session cannot be written
+            for _, fail_mode in ipairs({ "open", "closed" }) do
+                local session = oidc.session("oidc:revocation:login:", {
+                    revocation_fail_mode = fail_mode,
+                })
+                session.redis = { host = "127.0.0.1", port = 1 }
+                local ok, err = oidc.put_route(session)
+                if not ok then
+                    return oidc.fail(err)
+                end
+
+                -- the login helper returns an error, or raises one, when the callback
+                -- does not end with a redirect
+                local called, cookie, _, login_err = pcall(oidc.login)
+                ngx.say(fail_mode, ": logged_in=", tostring(called and cookie ~= nil
+                        and login_err == nil))
+            end
+        }
+    }
+--- response_body
+open: logged_in=false
+closed: logged_in=false
 --- error_log
 OIDC session revocation store unavailable
