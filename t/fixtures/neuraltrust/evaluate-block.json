@@ -1,0 +1,43 @@
+{
+  "status": "block",
+  "transformed_payload": null,
+  "findings": [
+    {
+      "source": {
+        "kind": "detector",
+        "plugin": "prompt_guard",
+        "detector_id": "det-prompt-guard",
+        "detector_name": "Prompt Guard",
+        "policy_id": "pol-1"
+      },
+      "signal": { "type": "jailbreak", "confidence": 0.98 },
+      "outcome": { "action": "block" },
+      "not_executed": false,
+      "evidence": "SECRET_EVIDENCE_DO_NOT_LOG"
+    },
+    {
+      "source": {
+        "kind": "detector",
+        "plugin": "custom_moderation",
+        "detector_id": "det-custom",
+        "detector_name": "Custom Moderation"
+      },
+      "signal": { "type": "custom_moderation", "confidence": 0.1 },
+      "outcome": { "action": "allow" },
+      "not_executed": false
+    },
+    {
+      "source": {
+        "kind": "detector",
+        "plugin": "toxicity",
+        "detector_id": "det-toxicity",
+        "detector_name": "Toxicity Detection"
+      },
+      "signal": { "type": "toxicity", "confidence": 0.05 },
+      "outcome": { "action": "allow" },
+      "not_executed": false
+    }
+  ],
+  "trace_id": "trace-block",
+  "request_id": "req-block"
+}

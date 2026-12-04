@@ -1,0 +1,60 @@
+#
+# Licensed to the Apache Software Foundation (ASF) under one or more
+# contributor license agreements.  See the NOTICE file distributed with
+# this work for additional information regarding copyright ownership.
+# The ASF licenses this file to You under the Apache License, Version 2.0
+# (the "License"); you may not use this file except in compliance with
+# the License.  You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+
+# Linux fallback (E2E_NETWORK=host). Containers share the host network, so
+# service DNS is not used. Mac Docker Desktop should use the default bridge
+# file instead: host networking there does not publish ports on the Mac.
+
+services:
+  etcd:
+    image: bitnamilegacy/etcd:3.5.4
+    network_mode: host
+    environment:
+      ALLOW_NONE_AUTHENTICATION: "yes"
+      ETCD_ADVERTISE_CLIENT_URLS: http://127.0.0.1:2379
+      ETCD_LISTEN_CLIENT_URLS: http://127.0.0.1:2379
+
+  mock-llm:
+    image: python:3.12-alpine
+    network_mode: host
+    environment:
+      PORT: "18081"
+    command: ["python", "-u", "/app/mock_llm.py"]
+    volumes:
+      - ./mock_llm.py:/app/mock_llm.py:ro
+
+  mock-trustguard:
+    profiles: ["mock"]
+    image: python:3.12-alpine
+    network_mode: host
+    environment:
+      PORT: "18082"
+    command: ["python", "-u", "/app/mock_trustguard.py"]
+    volumes:
+      - ./mock_trustguard.py:/app/mock_trustguard.py:ro
+
+  apisix:
+    image: ${APISIX_IMAGE:-apache/apisix:3.21.0-debian}
+    network_mode: host
+    restart: on-failure
+    depends_on:
+      - etcd
+      - mock-llm
+    volumes:
+      - ${E2E_RUNTIME}/config.yaml:/usr/local/apisix/conf/config.yaml:ro
+      - ${PLUGIN_HOST_DIR}/ai-neuraltrust-guard.lua:${PLUGIN_DEST}/ai-neuraltrust-guard.lua:ro
+      - ${PLUGIN_HOST_DIR}/ai-neuraltrust-guard:${PLUGIN_DEST}/ai-neuraltrust-guard:ro

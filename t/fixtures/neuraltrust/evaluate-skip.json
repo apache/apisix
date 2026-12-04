@@ -1,0 +1,19 @@
+{
+  "status": "skip",
+  "transformed_payload": null,
+  "findings": [
+    {
+      "source": {
+        "kind": "gate",
+        "plugin": "gate",
+        "detector_name": "gate",
+        "gate_name": "observe"
+      },
+      "signal": { "type": "gate_skip", "confidence": 1 },
+      "outcome": { "action": "skip" },
+      "not_executed": false
+    }
+  ],
+  "trace_id": "trace-skip",
+  "request_id": "req-skip"
+}
