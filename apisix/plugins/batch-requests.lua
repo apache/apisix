@@ -163,7 +163,7 @@ end
 
 
 local function check_input(data)
-    local ok, err = core.schema.check(req_schema, data)
+    local ok, err = core.schema.check_data(req_schema, data)
     if not ok then
         return 400, {error_msg = "bad request body: " .. err}
     end
