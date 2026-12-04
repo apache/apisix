@@ -1038,3 +1038,300 @@ POST /v1/responses
 --- response_body
 {"message":"Request contains prohibited content"}
 --- error_code: 400
+
+
+
+=== TEST 45: configure Anthropic and OpenAI Chat guard policies
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+            local policies = {
+                history = {match_all_roles = true, match_all_conversation_history = true,
+                           allow_patterns = {"^system prompt tool result document$"}},
+                latest = {allow_patterns = {"^report ready$"}, deny_patterns = {"draft"}},
+                tools = {match_all_roles = true, allow_patterns = {"^report ready$"},
+                         deny_patterns = {"draft"}},
+                deny = {match_all_roles = true, deny_patterns = {"draft"}},
+                word = {match_all_roles = true, deny_patterns = {"\\bFinance\\b"}},
+            }
+            local routes = {}
+            for name, policy in pairs(policies) do
+                routes[name] = {uri = "/" .. name .. "/v1/messages", policy = policy}
+            end
+            routes.chat = {uri = "/chat/v1/chat/completions",
+                           policy = {deny_patterns = {"draft"}}}
+            for name, route in pairs(routes) do
+                local status, body = t("/apisix/admin/routes/guard-" .. name, ngx.HTTP_PUT, {
+                    uri = route.uri,
+                    plugins = {
+                        ["ai-prompt-guard"] = route.policy,
+                        ["proxy-rewrite"] = {uri = "/hello"},
+                    },
+                    upstream = {type = "roundrobin", nodes = {["127.0.0.1:1980"] = 1}},
+                })
+                if status ~= 200 and status ~= 201 then
+                    ngx.say(body)
+                    return
+                end
+            end
+            ngx.say("passed")
+        }
+    }
+--- response_body
+passed
+
+
+
+=== TEST 46: the allow pattern sees system, tool and turn text in order
+--- request
+POST /history/v1/messages
+{
+    "system": [{"type":"text","text":"system"},{"type":"text","text":"prompt"}],
+    "messages": [{"role":"user","content":[
+        {"type":"document","source":{"type":"text","media_type":"text/plain","data":"document"}},
+        {"type":"tool_result","tool_use_id":"sample","content":"tool result"}
+    ]}]
+}
+--- response_body
+hello world
+
+
+
+=== TEST 47: a tool result is a tool message and ignores opaque data
+--- request
+POST /tools/v1/messages
+{
+    "system": [{"type":"text","text":"draft"}],
+    "messages": [
+        {"role":"assistant","content":"draft"},
+        {"role":"user","content":[{"type":"tool_result","tool_use_id":"sample","content":[
+            {"type":"text","text":"report"},{"type":"text","text":"ready"},
+            {"type":"image","source":{"type":"base64","media_type":"image/png","data":"draft"}}
+        ]}]}
+    ]
+}
+--- response_body
+hello world
+
+
+
+=== TEST 48: document text participates in a strict allow pattern
+--- request
+POST /latest/v1/messages
+{
+    "messages": [{"role":"user","content":[
+        {"type":"text","text":"report ready"},
+        {"type":"document","source":{"type":"content","content":[{"type":"text","text":"appendix"}]}}
+    ]}]
+}
+--- error_code: 400
+--- response_body
+{"message":"Request doesn't match allow patterns"}
+
+
+
+=== TEST 49: deny matching includes text returned by a tool when all roles are selected
+--- request
+POST /deny/v1/messages
+{"messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"sample","content":"draft"}]}]}
+--- error_code: 400
+--- response_body
+{"message":"Request contains prohibited content"}
+
+
+
+=== TEST 50: a user-only policy checks the user text after a tool result in the same turn
+--- request
+POST /latest/v1/messages
+{
+    "messages": [{"role":"user","content":[
+        {"type":"tool_result","tool_use_id":"sample","content":"draft"},
+        {"type":"text","text":"report ready"}
+    ]}]
+}
+--- response_body
+hello world
+
+
+
+=== TEST 51: a user-only policy forwards a turn that only returns tool output
+--- request
+POST /latest/v1/messages
+{"messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"sample","content":"draft"}]}]}
+--- response_body
+hello world
+
+
+
+=== TEST 52: document and search result titles, context and content are inspected
+--- request eval
+[
+    'POST /deny/v1/messages
+{"messages":[{"role":"user","content":[{"type":"document","title":"draft","source":{"type":"base64","media_type":"application/pdf","data":"AAAA"}}]}]}',
+    'POST /deny/v1/messages
+{"messages":[{"role":"user","content":[{"type":"document","context":"draft","source":{"type":"text","media_type":"text/plain","data":"ok"}}]}]}',
+    'POST /deny/v1/messages
+{"messages":[{"role":"user","content":[{"type":"search_result","source":"https://example.com","title":"draft","content":[{"type":"text","text":"ok"}]}]}]}',
+    'POST /deny/v1/messages
+{"messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"sample","content":[{"type":"search_result","source":"https://example.com","title":"ok","content":[{"type":"text","text":"draft"}]}]}]}]}',
+]
+--- error_code eval
+[400, 400, 400, 400]
+--- response_body eval
+[
+    qq({"message":"Request contains prohibited content"}\n),
+    qq({"message":"Request contains prohibited content"}\n),
+    qq({"message":"Request contains prohibited content"}\n),
+    qq({"message":"Request contains prohibited content"}\n),
+]
+
+
+
+=== TEST 53: an OpenAI tool turn reaches the upstream under a user-only policy
+--- request
+POST /chat/v1/chat/completions
+{
+    "messages": [
+        {"role":"user","content":"hello"},
+        {"role":"assistant","tool_calls":[{"id":"call_1","type":"function",
+            "function":{"name":"lookup","arguments":"{}"}}]},
+        {"role":"tool","tool_call_id":"call_1","content":"draft"}
+    ]
+}
+--- response_body
+hello world
+
+
+
+=== TEST 54: an all-roles latest policy checks the tool result and text of the same Anthropic message
+--- request
+POST /deny/v1/messages
+{"messages":[
+    {"role":"user","content":"ok"},
+    {"role":"user","content":[
+        {"type":"tool_result","tool_use_id":"sample","content":"draft"},
+        {"type":"text","text":"ok"}
+    ]}
+]}
+--- error_code: 400
+--- response_body
+{"message":"Request contains prohibited content"}
+
+
+
+=== TEST 55: a trailing assistant message does not select a previous user message
+--- request eval
+[
+    'POST /chat/v1/chat/completions
+{"messages":[{"role":"user","content":"draft"},{"role":"assistant","content":"Sure"}]}',
+    'POST /latest/v1/messages
+{"messages":[{"role":"user","content":"draft"},{"role":"assistant","content":"Sure"}]}',
+]
+--- response_body eval
+["hello world\n", "hello world\n"]
+
+
+
+=== TEST 56: an earlier user message is outside a latest-message policy
+--- request
+POST /chat/v1/chat/completions
+{"messages":[{"role":"user","content":"draft"},{"role":"user","content":"ok"}]}
+--- response_body
+hello world
+
+
+
+=== TEST 57: a final tool-only or image-only message does not select earlier text
+--- request eval
+[
+    'POST /latest/v1/messages
+{"messages":[{"role":"user","content":"draft"},{"role":"user","content":[
+    {"type":"tool_result","tool_use_id":"sample","content":"draft"}]}]}',
+    'POST /deny/v1/messages
+{"system":"draft","messages":[{"role":"user","content":"draft"},{"role":"user","content":[
+    {"type":"image","source":{"type":"base64","media_type":"image/png","data":"AAAA"}}]}]}',
+]
+--- response_body eval
+["hello world\n", "hello world\n"]
+
+
+
+=== TEST 58: document fields stay separate words in user messages and tool results
+--- request eval
+[
+    'POST /word/v1/messages
+{"messages":[{"role":"user","content":[{"type":"document","title":"Quarterly","context":"Finance","source":{"type":"text","media_type":"text/plain","data":"Revenue"}}]}]}',
+    'POST /word/v1/messages
+{"messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"sample","content":[{"type":"document","title":"Quarterly","context":"Finance","source":{"type":"text","media_type":"text/plain","data":"Revenue"}}]}]}]}',
+    'POST /word/v1/messages
+{"messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"sample","content":[{"type":"text","text":"Quarterly"},{"type":"document","title":"Finance","source":{"type":"text","media_type":"text/plain","data":"Revenue"}}]}]}]}',
+]
+--- error_code eval
+[400, 400, 400]
+--- response_body eval
+[
+    qq({"message":"Request contains prohibited content"}\n),
+    qq({"message":"Request contains prohibited content"}\n),
+    qq({"message":"Request contains prohibited content"}\n),
+]
+
+
+
+=== TEST 59: an empty tool result adds no text to inspect
+--- request eval
+[
+    'POST /tools/v1/messages
+{"messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"sample","content":""},{"type":"text","text":"report ready"}]}]}',
+    'POST /tools/v1/messages
+{"messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"sample","content":[{"type":"text","text":""}]},{"type":"text","text":"report ready"}]}]}',
+    'POST /tools/v1/messages
+{"messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"sample","content":""}]}]}',
+]
+--- response_body eval
+["hello world\n", "hello world\n", "hello world\n"]
+
+
+
+=== TEST 60: empty document fields add no separators to the inspected text
+--- request eval
+[
+    'POST /tools/v1/messages
+{"messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"sample","content":[{"type":"document","title":"","context":"","source":{"type":"base64","media_type":"application/pdf","data":"AAAA"}}]},{"type":"text","text":"report ready"}]}]}',
+    'POST /tools/v1/messages
+{"messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"sample","content":[{"type":"document","title":"","context":"","source":{"type":"base64","media_type":"application/pdf","data":"AAAA"}}]}]}]}',
+    'POST /tools/v1/messages
+{"messages":[{"role":"user","content":[{"type":"document","title":"","context":"","source":{"type":"text","media_type":"text/plain","data":"report ready"}}]}]}',
+]
+--- response_body eval
+["hello world\n", "hello world\n", "hello world\n"]
+
+
+
+=== TEST 61: tool result text blocks are joined as the converter carries them, around documents kept in place
+--- request eval
+[
+    'POST /word/v1/messages
+{"messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"sample","content":[{"type":"text","text":"Quarterly"},{"type":"text","text":"Finance"}]}]}]}',
+    'POST /tools/v1/messages
+{"messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"sample","content":[{"type":"text","text":"report "},{"type":"text","text":"ready"}]}]}]}',
+    'POST /word/v1/messages
+{"messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"sample","content":[{"type":"text","text":"Quarterly"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AAAA"}},{"type":"text","text":"Finance"}]}]}]}',
+    'POST /word/v1/messages
+{"messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"sample","content":[{"type":"text","text":"Quarterly"},{"type":"document","source":{"type":"base64","media_type":"application/pdf","data":"AAAA"}},{"type":"text","text":"Finance"}]}]}]}',
+    'POST /word/v1/messages
+{"messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"sample","content":[{"type":"text","text":"Quarterly"},{"type":"text","text":"Finance"},{"type":"image","source":{"type":"url","url":"https://example.com/a.png"}}]}]}]}',
+    'POST /tools/v1/messages
+{"messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"sample","content":[{"type":"document","source":{"type":"text","media_type":"text/plain","data":"report"}},{"type":"text","text":"ready"}]}]}]}',
+]
+--- error_code eval
+[200, 200, 400, 400, 400, 200]
+--- response_body eval
+[
+    "hello world\n",
+    "hello world\n",
+    qq({"message":"Request contains prohibited content"}\n),
+    qq({"message":"Request contains prohibited content"}\n),
+    qq({"message":"Request contains prohibited content"}\n),
+    "hello world\n",
+]
