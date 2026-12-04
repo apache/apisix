@@ -780,3 +780,117 @@ apikey: $env://KEYAUTH_UNRESOLVED_SECRET
 {"message":"Invalid API key in request"}
 --- error_log
 invalid api key
+
+
+
+=== TEST 35: reject an empty key on the consumer
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+            local code, body = t('/apisix/admin/consumers',
+                ngx.HTTP_PUT,
+                [[{
+                    "username": "jack",
+                    "plugins": {
+                        "key-auth": {
+                            "key": ""
+                        }
+                    }
+                }]]
+                )
+            ngx.status = code
+            ngx.print(body)
+        }
+    }
+--- request
+GET /t
+--- error_code: 400
+--- response_body
+{"error_msg":"invalid plugins configuration: failed to check the configuration of plugin key-auth err: property \"key\" validation failed: string too short, expected at least 1, got 0"}
+
+
+
+=== TEST 36: reject an empty key on the credential
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+            local code, body = t('/apisix/admin/consumers/jack/credentials/cred_a',
+                ngx.HTTP_PUT,
+                [[{
+                    "plugins": {
+                        "key-auth": {
+                            "key": ""
+                        }
+                    }
+                }]]
+                )
+            ngx.status = code
+            ngx.print(body)
+        }
+    }
+--- request
+GET /t
+--- error_code: 400
+--- response_body
+{"error_msg":"invalid plugins configuration: failed to check the configuration of plugin key-auth err: property \"key\" validation failed: string too short, expected at least 1, got 0"}
+
+
+
+=== TEST 37: consumer key uses an env ref that resolves to an empty string
+--- main_config
+env KEYAUTH_EMPTY_KEY=;
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+            local code, body = t('/apisix/admin/consumers',
+                ngx.HTTP_PUT,
+                [[{
+                    "username": "jack",
+                    "plugins": {
+                        "key-auth": {
+                            "key": "$env://KEYAUTH_EMPTY_KEY"
+                        }
+                    }
+                }]]
+                )
+            if code >= 300 then
+                ngx.status = code
+            end
+            ngx.say(body)
+        }
+    }
+--- request
+GET /t
+--- response_body
+passed
+
+
+
+=== TEST 38: verify, empty key in the query is rejected
+--- main_config
+env KEYAUTH_EMPTY_KEY=;
+--- request
+GET /hello?apikey=
+--- error_code: 401
+--- response_body
+{"message":"Invalid API key in request"}
+--- error_log
+empty key configured for consumer: jack
+
+
+
+=== TEST 39: verify, empty key in the header is rejected
+--- main_config
+env KEYAUTH_EMPTY_KEY=;
+--- request
+GET /hello
+--- more_headers
+apikey:
+--- error_code: 401
+--- response_body
+{"message":"Invalid API key in request"}
+--- error_log
+empty key configured for consumer: jack
