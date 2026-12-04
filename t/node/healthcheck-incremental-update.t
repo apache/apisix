@@ -161,12 +161,10 @@ update checker checks
 
 
 
-=== TEST 3: surviving targets are not purged after a checks-config rebuild
-# Changing the checks config rebuilds the checker, which delayed_clear()s the old
-# one. Because the new checker shares the same shm target list, the surviving
-# nodes must keep being health-checked: they must NOT be purged once the
-# delayed-clear window elapses. A wrong rebuild order (clear after re-add) would
-# leave the live checker's targets marked and purge them here.
+=== TEST 3: surviving targets are not purged after an in-place checks-config update
+# Changing the checks config updates the checker in place via update_checks()
+# without calling delayed_clear(), so surviving nodes stay registered past the
+# delayed-clear window.
 --- config
 location /t {
     content_by_lua_block {
@@ -203,7 +201,7 @@ location /t {
         ngx.sleep(2)
 
         -- change the checks config (interval 1 -> 2) while keeping both nodes:
-        -- this rebuilds the checker through the delayed_clear path
+        -- updates the checker in place without calling delayed_clear()
         assert(t('/apisix/admin/routes/1', ngx.HTTP_PUT, cfg(2)) < 300)
         t('/hello', ngx.HTTP_GET)
 
@@ -360,14 +358,11 @@ failed to remove healthcheck target
 
 
 
-=== TEST 6: destroying a stale local checker does not purge a peer worker's live shm targets
+=== TEST 6: in-place checks update on an idle worker does not purge a peer worker's live shm targets
 # Multi-worker: after a checks-config change, a worker that did NOT serve traffic
-# keeps its old-version checker in working_pool. timer_working_pool_check then
-# destroys that stale local handle. Because the checker's shm target list is
-# shared by name, a peer worker's live checker (built for the new config) owns it.
-# The destroy path must NOT delayed_clear() that shm, or the peer's live targets
-# are purged on every worker once the delayed-clear window elapses
-# (apache/apisix#13282, multi-worker).
+# reconciles its existing checker in place via update_checks() + set_targets()
+# without calling delayed_clear(), so a peer worker's live targets remain intact
+# past the delayed-clear window (apache/apisix#13282, multi-worker).
 --- config
 location /t {
     content_by_lua_block {
@@ -405,9 +400,8 @@ location /t {
         t('/hello', ngx.HTTP_GET)
         ngx.sleep(2)
 
-        -- change the checks config but send NO request to route 1: this worker
-        -- never rebuilds, so working_pool keeps the old-version checker.
-        -- timer_working_pool_check sees the checks change and destroys it.
+        -- change the checks config but send NO request to route 1: the worker
+        -- timer updates the existing checker in place without delayed_clear().
         assert(t('/apisix/admin/routes/1', ngx.HTTP_PUT, cfg(2)) < 300)
 
         -- wait past DELAYED_CLEAR_TIMEOUT (10s) + a cleanup window
@@ -736,11 +730,9 @@ failed to remove healthcheck target
 
 
 === TEST 12: a checks-config change reconciles without traffic (no orphaned shm targets)
-# On a checks-config change, timer_working_pool_check destroys the local handle
-# but must not clear the shared shm (a peer worker may own it). If every worker
-# goes cold, nothing would rebuild and the old targets would be left neither
-# probed nor purged. timer_working_pool_check therefore enqueues a rebuild so
-# timer_create_checker reconciles the shm on its per-worker timer, without traffic
+# On a checks-config change, timer_working_pool_check marks waiting_pool dirty
+# so timer_create_checker updates the existing checker in place via
+# update_checks() + set_targets() on its per-worker timer, without traffic
 # (apache/apisix#13282).
 --- config
 location /t {
@@ -797,3 +789,158 @@ failed to create healthcheck
 failed to add healthcheck target
 failed to remove healthcheck target
 --- timeout: 8
+
+
+
+=== TEST 13: idle updates preserve resolved domain targets, default portless HTTP nodes, and isolate invalid checks
+--- config
+location /t {
+    content_by_lua_block {
+        local healthcheck = require("resty.healthcheck")
+        local t = require("lib.test_admin").test
+        local SHM = "upstream-healthcheck"
+
+        local function seed(uri)
+            local until_t = ngx.now() + 5
+            while ngx.now() < until_t do
+                local code = t(uri, ngx.HTTP_GET)
+                if code ~= 404 then
+                    return
+                end
+                ngx.sleep(0.05)
+            end
+            error("route did not match: " .. uri)
+        end
+
+        -- 1. Domain nodes: resolve localhost on request, probe 1970 unhealthy,
+        -- then update checks while idle -- resolved IP & unhealthy state must stay.
+        local function domain_cfg(interval)
+            return [[{
+                "uri": "/hello",
+                "upstream": {
+                    "type": "roundrobin",
+                    "nodes": {"localhost:1980": 1, "localhost:1970": 1},
+                    "checks": { "active": { "type": "tcp",
+                        "healthy": { "interval": ]] .. interval .. [[, "successes": 1 },
+                        "unhealthy": { "interval": 1, "tcp_failures": 1 } } }
+                }
+            }]]
+        end
+        assert(t('/apisix/admin/routes/1', ngx.HTTP_PUT, domain_cfg(1)) < 300)
+        seed('/hello')
+        local deadline = ngx.now() + 8
+        local dead_ready = false
+        while ngx.now() < deadline do
+            local list = healthcheck.get_target_list("upstream#/apisix/routes/1", SHM) or {}
+            for _, tg in ipairs(list) do
+                if tg.ip == "127.0.0.1" and tg.port == 1970 and tg.status == "unhealthy" then
+                    dead_ready = true
+                end
+            end
+            if dead_ready then
+                break
+            end
+            ngx.sleep(0.1)
+        end
+        assert(dead_ready, "domain route 1970 did not converge to unhealthy")
+
+        assert(t('/apisix/admin/routes/1', ngx.HTTP_PUT, domain_cfg(2)) < 300)
+        ngx.sleep(2.5)
+        local dlist = healthcheck.get_target_list("upstream#/apisix/routes/1", SHM) or {}
+        local kept_ip_unhealthy = false
+        local has_raw_localhost = false
+        for _, tg in ipairs(dlist) do
+            if tg.ip == "localhost" then
+                has_raw_localhost = true
+            end
+            if tg.ip == "127.0.0.1" and tg.port == 1970 and tg.status == "unhealthy" then
+                kept_ip_unhealthy = true
+            end
+        end
+        ngx.say("domain kept ip unhealthy: ", kept_ip_unhealthy and not has_raw_localhost)
+
+        -- 2. Portless HTTP node {"127.0.0.1": 1} defaults to port 80 on idle update
+        -- without throwing in timer_create_checker.
+        local function portless_cfg(interval)
+            return [[{
+                "uri": "/portless",
+                "upstream": {
+                    "type": "roundrobin",
+                    "scheme": "http",
+                    "nodes": {"127.0.0.1": 1},
+                    "checks": { "active": { "type": "tcp",
+                        "healthy": { "interval": ]] .. interval .. [[, "successes": 1 },
+                        "unhealthy": { "interval": 1, "tcp_failures": 1 } } }
+                }
+            }]]
+        end
+        assert(t('/apisix/admin/routes/2', ngx.HTTP_PUT, portless_cfg(1)) < 300)
+        seed('/portless')
+        local p_deadline = ngx.now() + 8
+        local p_ready = false
+        while ngx.now() < p_deadline do
+            local cur = healthcheck.get_target_list("upstream#/apisix/routes/2", SHM) or {}
+            if #cur == 1 then
+                p_ready = true
+                break
+            end
+            ngx.sleep(0.1)
+        end
+        assert(p_ready, "portless route 2 did not initialize target list")
+        assert(t('/apisix/admin/routes/2', ngx.HTTP_PUT, portless_cfg(2)) < 300)
+        ngx.sleep(2.5)
+        local plist = healthcheck.get_target_list("upstream#/apisix/routes/2", SHM) or {}
+        ngx.say("portless default port: ", plist[1] and plist[1].port or "nil")
+
+        -- 3. Invalid http_path with whitespace on route 3 is caught via pcall and
+        -- does not starve checker creation on route 4.
+        assert(t('/apisix/admin/routes/3', ngx.HTTP_PUT, [[{
+            "uri": "/bad_hc",
+            "upstream": {
+                "type": "roundrobin",
+                "nodes": {"127.0.0.1:1980": 1},
+                "checks": { "active": { "type": "http", "http_path": "/bad path",
+                    "healthy": { "interval": 1, "successes": 1 },
+                    "unhealthy": { "interval": 1, "http_failures": 1 } } }
+            }
+        }]]) < 300)
+        assert(t('/apisix/admin/routes/4', ngx.HTTP_PUT, [[{
+            "uri": "/good_hc",
+            "upstream": {
+                "type": "roundrobin",
+                "nodes": {"127.0.0.1:1980": 1},
+                "checks": { "active": { "type": "tcp",
+                    "healthy": { "interval": 1, "successes": 1 },
+                    "unhealthy": { "interval": 1, "tcp_failures": 1 } } }
+            }
+        }]]) < 300)
+        seed('/bad_hc')
+        seed('/good_hc')
+        local g_deadline = ngx.now() + 8
+        local glist = {}
+        while ngx.now() < g_deadline do
+            glist = healthcheck.get_target_list("upstream#/apisix/routes/4", SHM) or {}
+            if #glist == 1 then
+                break
+            end
+            ngx.sleep(0.1)
+        end
+        ngx.say("route 4 isolated ok: ", #glist == 1 and glist[1].port == 1980)
+
+        for i = 1, 4 do
+            t('/apisix/admin/routes/' .. i, ngx.HTTP_DELETE)
+        end
+    }
+}
+--- request
+GET /t
+--- response_body
+domain kept ip unhealthy: true
+portless default port: 80
+route 4 isolated ok: true
+--- error_log
+failed to create healthcheck:
+--- no_error_log
+failed to run timer_working_pool_check
+failed to run timer_create_checker
+--- timeout: 25

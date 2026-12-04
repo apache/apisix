@@ -366,6 +366,7 @@ location /t {
         state.uri = "/server_port_aa"
         local checker = state.prepare_nodes_update()
 
+        local prev_upd = state.update_checks_calls
         state.armed = "set"
         state.put(60, true, 1981)
         assert(state.wait_for(function()
@@ -374,6 +375,7 @@ location /t {
         end), "the manager timer did not finish the addition")
 
         ngx.say("same checker: ", checker == state.current)
+        ngx.say("update_checks skipped: ", state.update_checks_calls == prev_upd)
         ngx.say("shared dead-node state: ", state.shared_status(1970))
         ngx.say("dead node unhealthy: ", tostring(state.unhealthy()))
         state.traffic("healthy responses: ", "1981")
@@ -383,6 +385,7 @@ location /t {
 GET /t
 --- response_body
 same checker: true
+update_checks skipped: true
 shared dead-node state: 2
 dead node unhealthy: true
 healthy responses: 40

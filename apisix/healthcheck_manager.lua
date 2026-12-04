@@ -46,6 +46,15 @@ local DELAYED_CLEAR_TIMEOUT = 10
 local YIELD_BATCH = 32
 local RETRY_ERR_LOG_INTERVAL = 60
 local healthcheck_shdict_name = "upstream-healthcheck"
+local is_http = ngx.config and ngx.config.subsystem == "http"
+local scheme_to_port = {
+    http = 80,
+    https = 443,
+    grpc = 80,
+    grpcs = 443,
+    ws = 80,
+    wss = 443,
+}
 
 -- Per-resource error rate limiter so sustained shm/lock pressure remains
 -- immediately observable on the first failure without flooding error logs.
@@ -92,22 +101,50 @@ _M.get_healthchecker_name = get_healthchecker_name
 -- content-idempotent across workers.
 local function compute_targets(up_conf)
     local host = up_conf.checks and up_conf.checks.active and up_conf.checks.active.host
+    if host == "" then
+        host = nil
+    end
     local port = up_conf.checks and up_conf.checks.active and up_conf.checks.active.port
-    local up_hdr = up_conf.pass_host == "rewrite" and up_conf.upstream_host
+    local default_port = is_http and scheme_to_port[up_conf.scheme or "http"] or nil
+    local up_hdr = up_conf.pass_host == "rewrite" and up_conf.upstream_host ~= ""
+                   and up_conf.upstream_host or nil
 
     local targets = core.table.new(#up_conf.nodes, 0)
     for _, node in ipairs(up_conf.nodes) do
+        local node_host = node.host
+        if node.port and core.utils and core.utils.parse_ipv6(node_host)
+           and node_host:byte(1) ~= 91
+        then
+            node_host = "[" .. node_host .. "]"
+        end
+        local domain = node.domain ~= "" and node.domain or nil
         -- A health check has no client; probe domain nodes with `node.domain`
         -- as Host/SNI unless `pass_host == "rewrite"` pins `upstream_host`.
         targets[#targets + 1] = {
-            ip = node.host,
-            port = port or node.port,
+            ip = node_host,
+            port = port or node.port or default_port,
             hostname = host,
             is_healthy = true,
-            hostheader = up_hdr or node.domain,
+            hostheader = up_hdr or domain,
         }
     end
     return targets
+end
+
+
+local function has_unresolved_nodes(res_conf, upstream, is_plugin)
+    if is_plugin then
+        return false
+    end
+    if upstream.service_name and upstream.nodes == nil then
+        return true
+    end
+    if res_conf.has_domain and upstream.dns_nodes ~= nil
+       and upstream.dns_nodes == upstream.nodes
+    then
+        return true
+    end
+    return false
 end
 
 
@@ -125,20 +162,31 @@ local function create_checker(up_conf, resource_path)
         healthcheck = require("resty.healthcheck")
     end
 
-    local checker, err = healthcheck.new({
+    local new_ok, checker, err = pcall(healthcheck.new, {
         name = get_healthchecker_name(up_conf),
         shm_name = healthcheck_shdict_name,
         checks = up_conf.checks,
         events_module = "resty.events",
     })
-
+    if not new_ok then
+        report_retry_error(resource_path, "failed to create healthcheck: ", checker)
+        return nil, false, false
+    end
     if not checker then
         report_retry_error(resource_path, "failed to create healthcheck: ", err)
         return nil, false, true
     end
 
-    local ok, sync_err = checker:set_targets(compute_targets(up_conf))
-    if not ok then
+    local call_ok, sync_ok, sync_err = pcall(checker.set_targets, checker,
+                                             compute_targets(up_conf))
+    if not call_ok then
+        report_retry_error(resource_path, "failed to sync healthcheck targets for ",
+                           resource_path, ": ", sync_ok)
+        checker.dead = true
+        checker:stop()
+        return nil, false, false
+    end
+    if not sync_ok then
         report_retry_error(resource_path, "failed to sync healthcheck targets for ",
                            resource_path, ": ", sync_err)
         return checker, false, true
@@ -274,12 +322,37 @@ local function timer_create_checker()
                 goto continue
             end
 
-            if not upstream.checks or not upstream.nodes or #upstream.nodes == 0 then
+            if not upstream.checks then
                 clear_retry_error(resource_path)
                 goto continue
             end
 
+            local is_plugin = plugin_name and plugin_name ~= ""
             local existing_checker = working_pool[resource_path]
+            if has_unresolved_nodes(res_conf, upstream, is_plugin) then
+                if existing_checker and existing_checker.checker
+                   and not existing_checker.checker.dead
+                   and not core.table.deep_eq(existing_checker.checks, upstream.checks)
+                then
+                    local upd_ok, upd_err = pcall(existing_checker.checker.update_checks,
+                                                  existing_checker.checker, upstream.checks)
+                    if not upd_ok then
+                        report_retry_error(resource_path,
+                                           "failed to update healthcheck config for ",
+                                           resource_path, ": ", upd_err)
+                    else
+                        existing_checker.checks = deepcopy(upstream.checks)
+                        clear_retry_error(resource_path)
+                    end
+                end
+                goto continue
+            end
+
+            if not upstream.nodes or #upstream.nodes == 0 then
+                clear_retry_error(resource_path)
+                goto continue
+            end
+
             if existing_checker and existing_checker.checker
                and not existing_checker.checker.dead
             then
@@ -290,19 +363,22 @@ local function timer_create_checker()
                         report_retry_error(resource_path,
                                            "failed to update healthcheck config for ",
                                            resource_path, ": ", upd_err)
-                        waiting_pool[resource_path] = true
                         goto continue
                     end
                     existing_checker.checks = deepcopy(upstream.checks)
                 end
 
-                local sync_ok, sync_err = existing_checker.checker:set_targets(
-                                              compute_targets(upstream))
-                if not sync_ok then
+                local call_ok, sync_ok, sync_err = pcall(existing_checker.checker.set_targets,
+                                                         existing_checker.checker,
+                                                         compute_targets(upstream))
+                if not call_ok or not sync_ok then
                     report_retry_error(resource_path,
                                        "failed to sync healthcheck targets for ",
-                                       resource_path, ": ", sync_err)
-                    waiting_pool[resource_path] = true
+                                       resource_path, ": ",
+                                       call_ok and sync_err or sync_ok)
+                    if call_ok then
+                        waiting_pool[resource_path] = true
+                    end
                     goto continue
                 end
 
@@ -361,7 +437,8 @@ local function timer_working_pool_check()
             if res_conf and res_conf.value then
                 local ok, upstream, err
                 local plugin_name = get_plugin_name(resource_path)
-                if plugin_name and plugin_name ~= "" then
+                local is_plugin = plugin_name and plugin_name ~= ""
+                if is_plugin then
                     local _, sub_path = config_util.parse_path(resource_path)
                     local json_path = "$." .. sub_path
                     local upstream_constructor_config = jp.value(res_conf.value, json_path)
@@ -374,8 +451,9 @@ local function timer_working_pool_check()
                         end
                         err = err or upstream or "unknown error"
                         upstream = nil
-                        local err_msg = "[checking checker] unable to construct upstream for plugin: "
-                                    .. plugin_name .. ", resource path: " .. resource_path
+                        local err_msg = "[checking checker] unable to construct upstream"
+                                    .. " for plugin: " .. plugin_name
+                                    .. ", resource path: " .. resource_path
                                     .. ", json path: " .. json_path .. ", error: " .. err
                         if not ok then
                             core.log.error(err_msg)
@@ -397,6 +475,13 @@ local function timer_working_pool_check()
                                   " item version: ", item.version)
                     if item.version == current_ver then
                         need_destroy = false
+                    elseif upstream.checks
+                           and has_unresolved_nodes(res_conf, upstream, is_plugin)
+                    then
+                        need_destroy = false
+                        if not core.table.deep_eq(item.checks, upstream.checks) then
+                            waiting_pool[resource_path] = true
+                        end
                     elseif upstream.checks and upstream.nodes and #upstream.nodes > 0 then
                         need_destroy = false
                         waiting_pool[resource_path] = true
