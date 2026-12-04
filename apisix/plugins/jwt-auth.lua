@@ -26,6 +26,7 @@ local sub_str  = string.sub
 local table_insert = table.insert
 local table_concat = table.concat
 local ngx_re_gmatch = ngx.re.gmatch
+local type = type
 local plugin_name = "jwt-auth"
 
 local schema_def = require("apisix.schema_def")
@@ -242,12 +243,18 @@ local function fetch_jwt_token(conf, ctx)
     local uri_args = core.request.get_uri_args(ctx) or {}
     token = uri_args[conf.query]
     if token then
-        if conf.hide_credentials then
-            -- hide for query
-            uri_args[conf.query] = nil
-            core.request.set_uri_args(ctx, uri_args)
+        if type(token) == "table" then
+            token = token[1]
         end
-        return token
+
+        if type(token) == "string" and token ~= "" then
+            if conf.hide_credentials then
+                -- hide for query
+                uri_args[conf.query] = nil
+                core.request.set_uri_args(ctx, uri_args)
+            end
+            return token
+        end
     end
 
     local val = ctx.var["cookie_" .. conf.cookie]
