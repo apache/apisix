@@ -17,19 +17,27 @@
 local healthcheck = require("resty.healthcheck")
 local new = healthcheck.new
 local state = {
-    failures = 0, restore_failures = 0, created = 0, add_calls = 0, remove_calls = 0,
-    healthy_add_calls = 0, healthy_remove_calls = 0, stale_remove_calls = 0,
+    failures = 0,
+    restore_failures = 0,
+    created = 0,
+    set_calls = 0,
+    update_checks_calls = 0,
 }
 
 -- Fail the selected dictionary write. A staging failure rejects the proposed
--- change. A failed primary write can still commit the staged list.
+-- batch atomically; a failed primary write can still commit the staged list.
 local methods = getmetatable(ngx.shared["upstream-healthcheck"]).__index
 local shm_set = methods.set
 for _, operation in ipairs({ "set", "safe_set", "safe_add" }) do
     local original = methods[operation]
     methods[operation] = function(dict, key, value, ...)
         if state.fail_write == key then
-            state.fail_write = nil
+            if state.fail_remaining and state.fail_remaining > 1 then
+                state.fail_remaining = state.fail_remaining - 1
+            else
+                state.fail_remaining = nil
+                state.fail_write = nil
+            end
             state.failures = state.failures + 1
             if state.delete_on_failure then
                 shm_set(dict, key, nil)
@@ -64,41 +72,37 @@ healthcheck.new = function(...)
     end
     state.created = state.created + 1
     state.current = checker
-    for _, operation in ipairs({ "add", "remove" }) do
-        local method = checker[operation .. "_target"]
-        checker[operation .. "_target"] = function(self, ip, port, ...)
-            if port == 1980 then
-                local key = "healthy_" .. operation .. "_calls"
-                state[key] = state[key] + 1
-            end
-            if port == 1970 then
-                state[operation .. "_calls"] = state[operation .. "_calls"] + 1
-            end
-            if port == 1960 and operation == "remove" then
-                state.stale_remove_calls = state.stale_remove_calls + 1
-            end
-            local armed = state.armed == operation and port == (state.armed_port or 1970)
-            if armed then
-                local armed_port = state.armed_port or 1970
-                state.armed = nil
-                local list = healthcheck.get_target_list(self.name,
-                                                       "upstream-healthcheck") or {}
-                for _, target in ipairs(list) do
-                    if target.port == armed_port then
-                        state.failed_purge_time = target.purge_time
-                    end
-                end
-                state.arm_list_write(self)
-            end
-            local ok, method_err = method(self, ip, port, ...)
-            if armed then
-                state.update_committed = ok == true
-                state.republication_failed = state.restore_failures > 0
-                assert(not state.fail_write, "the selected target-list write did not run")
-            end
-            return ok, method_err
+
+    local set_targets = checker.set_targets
+    checker.set_targets = function(self, targets)
+        state.set_calls = state.set_calls + 1
+        if state.before_set_targets then
+            state.before_set_targets(self, targets)
         end
+        local armed = state.armed ~= nil
+        if armed then
+            state.armed = nil
+            state.arm_list_write(self)
+        end
+        local ok, method_err = set_targets(self, targets)
+        if state.after_set_targets then
+            state.after_set_targets(self, targets, ok, method_err)
+        end
+        if armed then
+            state.update_committed = ok == true
+            state.republication_failed = state.restore_failures > 0
+            assert(state.fail_remaining or not state.fail_write,
+                   "the selected target-list write did not run")
+        end
+        return ok, method_err
     end
+
+    local update_checks = checker.update_checks
+    checker.update_checks = function(self, checks)
+        state.update_checks_calls = state.update_checks_calls + 1
+        return update_checks(self, checks)
+    end
+
     return checker
 end
 
@@ -137,8 +141,6 @@ function state.put(interval, keep_dead, extra_port)
 end
 
 function state.seed()
-    -- The Admin API can return before this worker observes the route.
-    -- Stop sending requests once either upstream response proves a match.
     local test = require("lib.test_admin").test
     local code
     assert(state.wait_for(function()
@@ -166,12 +168,16 @@ function state.prepare_nodes_update(extra_port)
                state.current:get_target_status("127.0.0.1", extra_port) == false)
     end), "initial probes did not finish")
 
-    -- Slow down probes of healthy targets before the nodes-only change.
-    -- A probe must not repair a wrongly reset target during the retry.
+    -- Slow down probes of healthy targets in place before the nodes-only change
+    -- so active probes cannot mask a wrongly reset status during retries.
+    local prev_updates = state.update_checks_calls
     state.put(60, true, extra_port)
     assert(state.wait_for(function()
-        return state.created == 2 and state.unhealthy()
-    end), "the slow-probe checker was not ready")
+        return state.update_checks_calls > prev_updates
+               and state.current.checks.active.healthy.interval == 60
+               and state.unhealthy()
+    end), "in-place slow-probe update did not finish")
+    assert(state.created == 1, "checks update unexpectedly rebuilt the checker")
     state.delete_on_failure = true
     return state.current
 end

@@ -15,17 +15,21 @@
 -- limitations under the License.
 --
 local require = require
-local ipairs   = ipairs
-local pcall   = pcall
-local exiting      = ngx.worker.exiting
-local pairs    = pairs
+local ipairs = ipairs
+local pcall = pcall
+local ngx = ngx
+local exiting = ngx.worker.exiting
+local ngx_now = ngx.now
+local ngx_sleep = ngx.sleep
+local pairs = pairs
 local tostring = tostring
 local core = require("apisix.core")
-local config_local   = require("apisix.core.config_local")
+local config_local = require("apisix.core.config_local")
 local resource = require("apisix.resource")
 local upstream_utils = require("apisix.utils.upstream")
 local healthcheck
 local tab_clone = core.table.clone
+local deepcopy = core.table.deepcopy
 local timer_every = ngx.timer.every
 local jp = require("jsonpath")
 local config_util = require("apisix.core.config_util")
@@ -33,10 +37,48 @@ local config_util = require("apisix.core.config_util")
 local _M = {}
 -- resource_path -> {version = ver, checker = checker, checks = checks}
 local working_pool = {}
-local waiting_pool = {}      -- resource_path -> resource_ver
+-- Level-triggered dirty set: resource_path -> true. Reconciliation always
+-- converges on the latest configuration loaded for resource_path rather than
+-- binding to the version observed when the hint was enqueued.
+local waiting_pool = {}
 
 local DELAYED_CLEAR_TIMEOUT = 10
+local YIELD_BATCH = 32
+local RETRY_ERR_LOG_INTERVAL = 60
 local healthcheck_shdict_name = "upstream-healthcheck"
+
+-- Per-resource error rate limiter so sustained shm/lock pressure remains
+-- immediately observable on the first failure without flooding error logs.
+local retry_err_reports = {}
+
+
+local function report_retry_error(resource_path, ...)
+    local now = ngx_now()
+    local report = retry_err_reports[resource_path]
+    if report then
+        local since = now - report.last
+        if since >= 0 and since < RETRY_ERR_LOG_INTERVAL then
+            report.skipped = report.skipped + 1
+            return
+        end
+        local skipped = report.skipped
+        report.last = now
+        report.skipped = 0
+        if skipped > 0 then
+            core.log.error(..., " (", skipped,
+                           " similar failure(s) suppressed since last report)")
+            return
+        end
+    else
+        retry_err_reports[resource_path] = { last = now, skipped = 0 }
+    end
+    core.log.error(...)
+end
+
+
+local function clear_retry_error(resource_path)
+    retry_err_reports[resource_path] = nil
+end
 
 
 local function get_healthchecker_name(value)
@@ -45,52 +87,38 @@ end
 _M.get_healthchecker_name = get_healthchecker_name
 
 
--- Compute the desired set of health-check targets for an upstream config.
--- Returns an ordered array preserving up_conf.nodes order so that targets are
--- always added to a checker deterministically; each entry also carries a
--- "host:port:hostname:hostheader" key so the working set can be diffed cheaply
--- against a checker's current targets. The key mirrors resty.healthcheck's target
--- identity (ip+port+hostname) plus the Host header, so a checks.active.host change
--- (which changes the hostname) is treated as a different target and its stale shm
--- entry is removed instead of colliding on the same key.
+-- Compute the desired declarative target list for `checker:set_targets()`.
+-- Preserves `up_conf.nodes` order so target-list comparison in shm is
+-- content-idempotent across workers.
 local function compute_targets(up_conf)
     local host = up_conf.checks and up_conf.checks.active and up_conf.checks.active.host
     local port = up_conf.checks and up_conf.checks.active and up_conf.checks.active.port
     local up_hdr = up_conf.pass_host == "rewrite" and up_conf.upstream_host
 
-    local targets = {}
+    local targets = core.table.new(#up_conf.nodes, 0)
     for _, node in ipairs(up_conf.nodes) do
-        -- A health check has no client; the gateway probes the node by the node's own
-        -- identity (its domain), so use node.domain as the Host header regardless of
-        -- pass_host (except "rewrite", which pins an explicit Host). Otherwise a domain
-        -- node probes with the resolved ip as Host/SNI, breaking HTTPS health checks.
-        -- node.domain is nil for ip nodes.
-        local host_hdr = up_hdr or node.domain
-        local target_port = port or node.port
-        -- add_target defaults the hostname to the ip when checks.active.host is
-        -- unset, so mirror that here to match the shm entry's stored hostname
-        local hostname = host or node.host
+        -- A health check has no client; probe domain nodes with `node.domain`
+        -- as Host/SNI unless `pass_host == "rewrite"` pins `upstream_host`.
         targets[#targets + 1] = {
-            host = node.host,
-            port = target_port,
-            check_host = host,
-            host_hdr = host_hdr,
-            key = node.host .. ":" .. tostring(target_port) .. ":" .. tostring(hostname)
-                  .. ":" .. tostring(host_hdr or ""),
+            ip = node.host,
+            port = port or node.port,
+            hostname = host,
+            is_healthy = true,
+            hostheader = up_hdr or node.domain,
         }
     end
     return targets
 end
 
 
-local function create_checker(up_conf)
+local function create_checker(up_conf, resource_path)
     if not up_conf.checks then
-        return nil
+        return nil, false, false
     end
     local local_conf = config_local.local_conf()
     if local_conf and local_conf.apisix and local_conf.apisix.disable_upstream_healthcheck then
         core.log.info("healthchecker won't be created: disabled upstream healthcheck")
-        return nil
+        return nil, false, false
     end
     core.log.info("creating healthchecker for upstream: ", up_conf.resource_key)
     if not healthcheck then
@@ -105,122 +133,18 @@ local function create_checker(up_conf)
     })
 
     if not checker then
-        core.log.error("failed to create healthcheck: ", err)
-        return nil
+        report_retry_error(resource_path, "failed to create healthcheck: ", err)
+        return nil, false, true
     end
 
-    local targets = compute_targets(up_conf)
-    local targets_complete = true
-    local desired = {}
-    for _, target in ipairs(targets) do
-        desired[target.key] = true
+    local ok, sync_err = checker:set_targets(compute_targets(up_conf))
+    if not ok then
+        report_retry_error(resource_path, "failed to sync healthcheck targets for ",
+                           resource_path, ": ", sync_err)
+        return checker, false, true
     end
 
-    -- Remove stale targets from the shared shm BEFORE adding, mirroring
-    -- sync_checker_targets. resty.healthcheck keys a target by ip+port+hostname
-    -- (the Host header is not part of that identity), so a Host-header-only change
-    -- must free the old identity first -- otherwise add_target is a no-op on the
-    -- existing identity and the following remove_target then wipes the
-    -- still-desired target. The shm may also hold nodes another worker created and
-    -- this config later dropped (apache/apisix#13282, multi-worker).
-    local target_list = healthcheck.get_target_list(get_healthchecker_name(up_conf),
-                                                    healthcheck_shdict_name) or {}
-    for _, t in ipairs(target_list) do
-        local key = t.ip .. ":" .. tostring(t.port) .. ":" .. tostring(t.hostname)
-                    .. ":" .. tostring(t.hostheader or "")
-        if not desired[key] then
-            local ok, err = checker:remove_target(t.ip, t.port, t.hostname)
-            if not ok then
-                targets_complete = false
-                core.log.error("failed to remove healthcheck target: ", t.ip, ":",
-                              t.port, " err: ", err)
-            end
-        end
-    end
-
-    -- Add all desired nodes, in node order. Re-adding an already-present target is
-    -- a no-op except that it clears any pending purge_time, which is what un-marks
-    -- surviving targets after a delayed_clear() on a checks-config rebuild.
-    for _, target in ipairs(targets) do
-        local ok, err = checker:add_target(target.host, target.port, target.check_host,
-                                        true, target.host_hdr)
-        if not ok then
-            targets_complete = false
-            core.log.error("failed to add healthcheck target: ", target.host, ":",
-                          target.port, " err: ", err)
-        end
-    end
-
-    return checker, targets_complete
-end
-
-
--- Incrementally reconcile an existing checker's targets to match up_conf.
--- Used when only the upstream nodes changed but the `checks` config did not,
--- so the checker can keep running (and keep its accumulated health state)
--- instead of being destroyed and rebuilt.
--- Returns true only if every add/remove succeeded; on a partial failure the
--- caller must not treat the checker as reconciled for this version.
-local function sync_checker_targets(checker, up_conf)
-    -- index the desired targets by key so they can be diffed against current;
-    -- keep the ordered list too so adds preserve node order (deterministic)
-    local targets = compute_targets(up_conf)
-    local desired = {}
-    for _, target in ipairs(targets) do
-        desired[target.key] = target
-    end
-
-    -- index current targets the same way as desired. Read the authoritative
-    -- shm target list (the per-worker checker.targets array can lag behind a
-    -- recent add/remove event).
-    if not healthcheck then
-        healthcheck = require("resty.healthcheck")
-    end
-    local current = {}
-    local target_list = healthcheck.get_target_list(get_healthchecker_name(up_conf),
-                                                    healthcheck_shdict_name) or {}
-    for _, t in ipairs(target_list) do
-        -- target_list entries carry hostheader; map it back to our key shape
-        local key = t.ip .. ":" .. tostring(t.port) .. ":" .. tostring(t.hostname)
-                    .. ":" .. tostring(t.hostheader or "")
-        current[key] = t
-    end
-
-    local synced = true
-
-    -- Remove stale targets BEFORE adding new ones. resty.healthcheck identifies a
-    -- target by ip+port+hostname; the Host header is not part of that identity. A
-    -- Host-header-only change (e.g. pass_host/upstream_host) therefore produces a
-    -- removal of the old key and an addition of the new key for the same identity.
-    -- Removing first frees that identity so the following add_target actually
-    -- applies the new Host header instead of being a no-op on an existing target.
-    for key, t in pairs(current) do
-        if not desired[key] then
-            local ok, err = checker:remove_target(t.ip, t.port, t.hostname)
-            if not ok then
-                synced = false
-                core.log.error("failed to remove healthcheck target: ", t.ip, ":",
-                              t.port, " err: ", err)
-            end
-        end
-    end
-
-    -- Add missing targets and retry desired targets still marked for cleanup.
-    -- A failed re-add during a checks-change rebuild can leave a purge_time on
-    -- a target that this checker must keep. Re-adding it cancels that purge.
-    for _, target in ipairs(targets) do
-        if not current[target.key] or current[target.key].purge_time ~= nil then
-            local ok, err = checker:add_target(target.host, target.port, target.check_host,
-                                            true, target.host_hdr)
-            if not ok then
-                synced = false
-                core.log.error("failed to add healthcheck target: ", target.host, ":",
-                              target.port, " err: ", err)
-            end
-        end
-    end
-
-    return synced
+    return checker, true, false
 end
 
 
@@ -230,17 +154,12 @@ function _M.fetch_checker(resource_path, resource_ver)
         return working_item.checker
     end
 
-    -- The requested version differs from the working checker -- e.g. a
-    -- discovery/DNS change bumped _nodes_ver. Enqueue the new version so
-    -- timer_create_checker reconciles (or rebuilds) it, but keep returning the
-    -- existing live checker in the meantime: its accumulated health state is
-    -- still valid, so requests during the ~1s transition keep filtering
-    -- unhealthy nodes instead of falling back to "all nodes available", which
-    -- would let a node already known to be unhealthy receive traffic
-    -- (apache/apisix#13282).
-    if waiting_pool[resource_path] ~= resource_ver then
+    -- Enqueue a path-level reconciliation hint while keeping any existing live
+    -- checker active during the transition so known unhealthy nodes remain
+    -- filtered (apache/apisix#13282).
+    if not waiting_pool[resource_path] then
         core.log.info("adding ", resource_path, " to waiting pool with version: ", resource_ver)
-        waiting_pool[resource_path] = resource_ver
+        waiting_pool[resource_path] = true
     end
 
     if working_item and working_item.checker and not working_item.checker.dead then
@@ -252,19 +171,12 @@ end
 
 
 function _M.fetch_node_status(checker, ip, port, hostname)
-    -- check if the checker is valid
     if not checker or checker.dead then
         return true
     end
 
     local ok, err = checker:get_target_status(ip, port, hostname)
     if err == "target not found" then
-        -- get_target_status reads a worker-local cache that resty.healthcheck fills
-        -- asynchronously (add_target only raises an event), so right after a checker
-        -- is created a target can be missing from this worker's view even though it
-        -- is registered in the shm and being probed. Treat it as unknown (usable)
-        -- rather than unhealthy, but still log it: a target that stays missing means
-        -- the cache never converged, a real bug worth surfacing rather than swallowing.
         core.log.warn("health check target status not available yet, treat as unknown",
                       ", addr: ", ip, ":", port, ", host: ", hostname)
         return true
@@ -282,29 +194,30 @@ local function add_working_pool(resource_path, resource_ver, checker, checks)
     }
 end
 
+
 local function find_in_working_pool(resource_path, resource_ver)
     local checker = working_pool[resource_path]
     if not checker then
-        return nil  -- not found
+        return nil
     end
 
     if checker.version ~= resource_ver then
         core.log.info("version mismatch for resource: ", resource_path,
-                    " current version: ", checker.version, " requested version: ", resource_ver)
-        return nil  -- version not match
+                      " current version: ", checker.version,
+                      " requested version: ", resource_ver)
+        return nil
     end
     return checker
 end
 
 
 local function get_plugin_name(path)
-    -- Extract JSON path (after '#') or use full path
     local json_path = path:match("#(.+)$") or path
-    -- Match plugin name in the JSON path segment
     return json_path:match("^plugins%['([^']+)'%]")
         or json_path:match('^plugins%["([^"]+)"%]')
         or json_path:match("^plugins%.([^%.]+)")
 end
+
 
 local function timer_create_checker()
     if core.table.nkeys(waiting_pool) == 0 then
@@ -312,120 +225,120 @@ local function timer_create_checker()
     end
 
     local waiting_snapshot = tab_clone(waiting_pool)
-    for resource_path, resource_ver in pairs(waiting_snapshot) do
+    local processed = 0
+    for resource_path in pairs(waiting_snapshot) do
+        if exiting() then
+            return
+        end
+
         do
-            if find_in_working_pool(resource_path, resource_ver) then
-                core.log.info("resource: ", resource_path,
-                             " already in working pool with version: ",
-                               resource_ver)
+            if not waiting_pool[resource_path] then
                 goto continue
             end
+            -- Clear before reading latest config so any concurrent hint raised
+            -- while yielding on locks or batch boundaries stays queued.
+            waiting_pool[resource_path] = nil
+
             local res_conf = resource.fetch_latest_conf(resource_path)
-            if not res_conf then
+            if not res_conf or not res_conf.value then
+                clear_retry_error(resource_path)
                 goto continue
             end
+
             local ok, upstream, err
             local plugin_name = get_plugin_name(resource_path)
             if plugin_name and plugin_name ~= "" then
                 local _, sub_path = config_util.parse_path(resource_path)
                 local json_path = "$." .. sub_path
-                --- the users of the API pass the jsonpath(in resourcepath) to
-                --- upstream_constructor_config which is passed to the
-                --- callback construct_upstream to create an upstream dynamically
                 local upstream_constructor_config = jp.value(res_conf.value, json_path)
                 local plugin = require("apisix.plugins." .. plugin_name)
                 ok, upstream, err = pcall(plugin.construct_upstream, upstream_constructor_config)
                 if not ok or not upstream then
                     err = err or upstream
                     core.log.error("[creating checker] unable to construct upstream",
-                                " for plugin: ", plugin_name, ", resource path: ", resource_path,
-                                ", json path: ", json_path, ", error: ", err)
+                                   " for plugin: ", plugin_name, ", resource path: ", resource_path,
+                                   ", json path: ", json_path, ", error: ", err)
                     goto continue
                 end
                 upstream.resource_key = resource_path
             else
                 upstream = res_conf.value.upstream or res_conf.value
             end
-            local new_version = upstream_utils.version(res_conf.modifiedIndex,
-                                                             upstream._nodes_ver)
-            core.log.info("checking waiting pool for resource: ", resource_path,
-                    " current version: ", new_version, " requested version: ", resource_ver)
-            if resource_ver ~= new_version then
+
+            local latest_ver = upstream_utils.version(res_conf.modifiedIndex,
+                                                      upstream._nodes_ver)
+            if find_in_working_pool(resource_path, latest_ver) then
+                core.log.info("resource: ", resource_path,
+                              " already in working pool with version: ", latest_ver)
+                clear_retry_error(resource_path)
                 goto continue
             end
 
-            -- No nodes means there is nothing to health-check. Don't build (or
-            -- rebuild into) an empty checker here; leave any teardown to
-            -- timer_working_pool_check, which destroys the checker when the node
-            -- count drops to 0, so the two timers stay consistent.
-            if not upstream.nodes or #upstream.nodes == 0 then
+            if not upstream.checks or not upstream.nodes or #upstream.nodes == 0 then
+                clear_retry_error(resource_path)
                 goto continue
             end
 
-            -- A nodes-only change can reuse the live checker. If updating its
-            -- targets fails, keep the old version so the working-pool timer
-            -- retries without losing health filtering or requiring route traffic.
             local existing_checker = working_pool[resource_path]
             if existing_checker and existing_checker.checker
                and not existing_checker.checker.dead
-               and upstream.checks
-               and core.table.deep_eq(existing_checker.checks, upstream.checks) then
-                if sync_checker_targets(existing_checker.checker, upstream) then
-                    add_working_pool(resource_path, resource_ver, existing_checker.checker,
-                                     upstream.checks)
-                    core.log.info("reused checker with incremental targets: ",
-                                  tostring(existing_checker.checker), " for resource: ",
-                                  resource_path, " and version: ", resource_ver)
+            then
+                if not core.table.deep_eq(existing_checker.checks, upstream.checks) then
+                    local upd_ok, upd_err = pcall(existing_checker.checker.update_checks,
+                                                  existing_checker.checker, upstream.checks)
+                    if not upd_ok then
+                        report_retry_error(resource_path,
+                                           "failed to update healthcheck config for ",
+                                           resource_path, ": ", upd_err)
+                        waiting_pool[resource_path] = true
+                        goto continue
+                    end
+                    existing_checker.checks = deepcopy(upstream.checks)
+                end
+
+                local sync_ok, sync_err = existing_checker.checker:set_targets(
+                                              compute_targets(upstream))
+                if not sync_ok then
+                    report_retry_error(resource_path,
+                                       "failed to sync healthcheck targets for ",
+                                       resource_path, ": ", sync_err)
+                    waiting_pool[resource_path] = true
+                    goto continue
+                end
+
+                clear_retry_error(resource_path)
+                add_working_pool(resource_path, latest_ver, existing_checker.checker,
+                                 existing_checker.checks)
+                core.log.info("reused checker with incremental targets: ",
+                              tostring(existing_checker.checker), " for resource: ",
+                              resource_path, " and version: ", latest_ver)
+                goto continue
+            end
+
+            local checker, targets_complete, retryable = create_checker(upstream, resource_path)
+            if not checker then
+                if retryable then
+                    waiting_pool[resource_path] = true
                 end
                 goto continue
             end
 
-            -- Rebuild path: checks changed (or no checker exists). delayed_clear()
-            -- MUST run before create_checker() re-adds the targets -- the new checker
-            -- shares the same shm target list, and add_target() only un-marks a
-            -- target's purge_time when re-added *after* it was marked. Clearing first
-            -- lets surviving targets get un-marked on re-add while genuinely dropped
-            -- targets keep their purge_time; clearing after would leave live targets
-            -- marked and purge them later. The old checker is stopped only after the
-            -- new one is published, so this path never exposes a nil checker.
-            if existing_checker then
-                existing_checker.checker:delayed_clear(DELAYED_CLEAR_TIMEOUT)
-            end
-            local checker, targets_complete = create_checker(upstream)
-            if not checker then
-                -- create_checker failed (upstream healthcheck disabled or
-                -- healthcheck.new errored). The old checker's shm targets were
-                -- already delayed_clear'd above, so it can no longer health-check
-                -- reliably; tear it down and drop it from the working pool instead
-                -- of leaving a stopped/cleared checker that fetch_checker would
-                -- still hand out (it only checks .dead).
-                if existing_checker then
-                    core.log.warn("releasing existing checker after create failed: ",
-                                  tostring(existing_checker.checker), " for resource: ",
-                                  resource_path, " and version: ", existing_checker.version)
-                    existing_checker.checker.dead = true
-                    existing_checker.checker:stop()
-                    working_pool[resource_path] = nil
-                end
-                goto continue
-            end
             core.log.info("create new checker: ", tostring(checker), " for resource: ",
-                        resource_path, " and version: ", resource_ver)
-            -- Keep successful targets live, but let the existing version-mismatch
-            -- path retry registration until all additions and removals succeed.
-            local reconciled_ver = targets_complete and resource_ver or nil
-            add_working_pool(resource_path, reconciled_ver, checker, upstream.checks)
-            if existing_checker then
-                existing_checker.checker.dead = true
-                existing_checker.checker:stop()
-                core.log.info("releasing existing checker: ", tostring(existing_checker.checker),
-                              " for resource: ", resource_path, " and version: ",
-                              existing_checker.version)
+                          resource_path, " and version: ", latest_ver)
+            local reconciled_ver = targets_complete and latest_ver or nil
+            if targets_complete then
+                clear_retry_error(resource_path)
+            else
+                waiting_pool[resource_path] = true
             end
+            add_working_pool(resource_path, reconciled_ver, checker, deepcopy(upstream.checks))
         end
 
         ::continue::
-        waiting_pool[resource_path] = nil
+        processed = processed + 1
+        if processed % YIELD_BATCH == 0 then
+            ngx_sleep(0)
+        end
     end
 end
 
@@ -436,120 +349,106 @@ local function timer_working_pool_check()
     end
 
     local working_snapshot = tab_clone(working_pool)
+    local processed = 0
     for resource_path, item in pairs(working_snapshot) do
-        --- remove from working pool if resource doesn't exist
-        local res_conf = resource.fetch_latest_conf(resource_path)
-        local need_destroy = true
-        if res_conf and res_conf.value then
-            local ok, upstream, err
-            local plugin_name = get_plugin_name(resource_path)
-            if plugin_name and plugin_name ~= "" then
-                local _, sub_path = config_util.parse_path(resource_path)
-                local json_path = "$." .. sub_path
-                --- the users of the API pass the jsonpath(in resourcepath) to
-                --- upstream_constructor_config which is passed to the
-                --- callback construct_upstream to create an upstream dynamically
-                local upstream_constructor_config = jp.value(res_conf.value, json_path)
-                local plugin = require("apisix.plugins." .. plugin_name)
-                ok, upstream, err = pcall(plugin.construct_upstream, upstream_constructor_config)
-                if not ok or not upstream then
-                    -- a nil constructor config means the instance was removed, so let
-                    -- the checker be destroyed; otherwise keep it through a transient failure
-                    if upstream_constructor_config ~= nil then
-                        need_destroy = false
-                    end
-                    err = err or upstream or "unknown error"
-                    upstream = nil
-                    local err_msg = "[checking checker] unable to construct upstream for plugin: "
-                                .. plugin_name .. ", resource path: " .. resource_path
-                                .. ", json path: " .. json_path .. ", error: " .. err
-                    if not ok then
-                        core.log.error(err_msg)
+        if exiting() then
+            return
+        end
+
+        if working_pool[resource_path] == item then
+            local res_conf = resource.fetch_latest_conf(resource_path)
+            local need_destroy = true
+            if res_conf and res_conf.value then
+                local ok, upstream, err
+                local plugin_name = get_plugin_name(resource_path)
+                if plugin_name and plugin_name ~= "" then
+                    local _, sub_path = config_util.parse_path(resource_path)
+                    local json_path = "$." .. sub_path
+                    local upstream_constructor_config = jp.value(res_conf.value, json_path)
+                    local plugin = require("apisix.plugins." .. plugin_name)
+                    ok, upstream, err = pcall(plugin.construct_upstream,
+                                              upstream_constructor_config)
+                    if not ok or not upstream then
+                        if upstream_constructor_config ~= nil then
+                            need_destroy = false
+                        end
+                        err = err or upstream or "unknown error"
+                        upstream = nil
+                        local err_msg = "[checking checker] unable to construct upstream for plugin: "
+                                    .. plugin_name .. ", resource path: " .. resource_path
+                                    .. ", json path: " .. json_path .. ", error: " .. err
+                        if not ok then
+                            core.log.error(err_msg)
+                        else
+                            core.log.warn(err_msg)
+                        end
                     else
-                        core.log.warn(err_msg)
+                        upstream.resource_key = resource_path
                     end
                 else
-                    upstream.resource_key = resource_path
+                    upstream = res_conf.value.upstream or res_conf.value
                 end
-            else
-                upstream = res_conf.value.upstream or res_conf.value
-            end
-            if upstream then
-                local current_ver = upstream_utils.version(res_conf.modifiedIndex,
-                                                        upstream._nodes_ver)
-                core.log.info("checking working pool for resource: ", resource_path,
-                            " current version: ", current_ver, " item version: ", item.version)
-                if item.version == current_ver then
-                    need_destroy = false
-                elseif upstream.checks and upstream.nodes and #upstream.nodes > 0 then
-                    -- The version changed but the upstream still defines checks and
-                    -- keeps at least one node, so a same-name checker must stay alive.
-                    -- Do NOT destroy here (whether the change is nodes-only or a checks
-                    -- change): keep this checker and let timer_create_checker transition
-                    -- it -- a nodes-only change is reconciled incrementally, a checks
-                    -- change is rebuilt there by building the new checker first and only
-                    -- then stopping the old one. Destroying here would blank
-                    -- working_pool until the next timer_create_checker tick, reopening
-                    -- the nil window (fetch_checker returns nil -> health filtering
-                    -- bypassed) this PR closes; on multi-worker it would also clear the
-                    -- shared shm and purge a peer worker's live targets
-                    -- (apache/apisix#13282). Enqueue the rebuild so it runs on this
-                    -- timer even without traffic. When the node count drops to 0 we fall
-                    -- through to destroy, matching the original behaviour.
-                    need_destroy = false
-                    if waiting_pool[resource_path] ~= current_ver then
-                        waiting_pool[resource_path] = current_ver
+
+                if upstream then
+                    local current_ver = upstream_utils.version(res_conf.modifiedIndex,
+                                                               upstream._nodes_ver)
+                    core.log.info("checking working pool for resource: ", resource_path,
+                                  " current version: ", current_ver,
+                                  " item version: ", item.version)
+                    if item.version == current_ver then
+                        need_destroy = false
+                    elseif upstream.checks and upstream.nodes and #upstream.nodes > 0 then
+                        need_destroy = false
+                        waiting_pool[resource_path] = true
                     end
                 end
+            end
+
+            if need_destroy and working_pool[resource_path] == item then
+                working_pool[resource_path] = nil
+                waiting_pool[resource_path] = nil
+                clear_retry_error(resource_path)
+                item.checker.dead = true
+                item.checker:delayed_clear(DELAYED_CLEAR_TIMEOUT)
+                item.checker:stop()
+                core.log.info("try to release checker: ", tostring(item.checker),
+                              " for resource: ", resource_path,
+                              " and version : ", item.version)
             end
         end
 
-        if need_destroy then
-            -- Reached only when no same-name checker will own the shared shm target
-            -- list: the resource was deleted, or the new config has no checks/nodes.
-            -- (A version change that still has checks and nodes is handled above by
-            -- keeping the checker alive, so it never clears a peer's live targets.)
-            working_pool[resource_path] = nil
-            item.checker.dead = true
-            item.checker:delayed_clear(DELAYED_CLEAR_TIMEOUT)
-            item.checker:stop()
-            core.log.info("try to release checker: ", tostring(item.checker), " for resource: ",
-                        resource_path, " and version : ", item.version)
+        processed = processed + 1
+        if processed % YIELD_BATCH == 0 then
+            ngx_sleep(0)
         end
     end
 end
 
+
 function _M.init_worker()
-    local timer_create_checker_running = false
-    local timer_working_pool_check_running = false
-    timer_every(1, function ()
+    local timer_running = false
+    timer_every(1, function()
+        if exiting() then
+            return
+        end
+        if timer_running then
+            core.log.warn("healthcheck manager timer is already running, skipping iteration")
+            return
+        end
+        timer_running = true
+        local ok, err = pcall(timer_working_pool_check)
+        if not ok then
+            core.log.error("failed to run timer_working_pool_check: ", err)
+        end
         if not exiting() then
-            if timer_create_checker_running then
-                core.log.warn("timer_create_checker is already running, skipping this iteration")
-                return
-            end
-            timer_create_checker_running = true
-            local ok, err = pcall(timer_create_checker)
+            ok, err = pcall(timer_create_checker)
             if not ok then
                 core.log.error("failed to run timer_create_checker: ", err)
             end
-            timer_create_checker_running = false
         end
-    end)
-    timer_every(1, function ()
-        if not exiting() then
-            if timer_working_pool_check_running then
-                core.log.warn("timer_working_pool_check is already running skipping iteration")
-                return
-            end
-            timer_working_pool_check_running = true
-            local ok, err = pcall(timer_working_pool_check)
-            if not ok then
-                core.log.error("failed to run timer_working_pool_check: ", err)
-            end
-            timer_working_pool_check_running = false
-        end
+        timer_running = false
     end)
 end
+
 
 return _M

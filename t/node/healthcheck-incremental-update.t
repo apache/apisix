@@ -92,16 +92,22 @@ create new checker
 
 
 
-=== TEST 2: checks-config change still rebuilds the checker
+=== TEST 2: checks-config change updates the checker in place (no destroy-and-rebuild)
 --- extra_init_worker_by_lua
     local healthcheck = require("resty.healthcheck")
     local new = healthcheck.new
     healthcheck.new = function(...)
+        ngx.log(ngx.WARN, "create new checker")
         local obj = new(...)
         local clear = obj.delayed_clear
         obj.delayed_clear = function(...)
             ngx.log(ngx.WARN, "clear checker")
             return clear(...)
+        end
+        local update_checks = obj.update_checks
+        obj.update_checks = function(...)
+            ngx.log(ngx.WARN, "update checker checks")
+            return update_checks(...)
         end
         return obj
     end
@@ -132,7 +138,7 @@ location /t {
         assert(t('/apisix/admin/routes/1', ngx.HTTP_PUT, cfg(1)) < 300)
         t('/hello', ngx.HTTP_GET)
         ngx.sleep(2)
-        -- change the checks config -> must rebuild (delayed_clear old checker)
+        -- change the checks config -> updates checks in place without delayed_clear or rebuild
         assert(t('/apisix/admin/routes/1', ngx.HTTP_PUT, cfg(2)) < 300)
         t('/hello', ngx.HTTP_GET)
         ngx.sleep(2)
@@ -144,8 +150,13 @@ location /t {
 GET /t
 --- response_body
 done
---- error_log
+--- no_error_log
 clear checker
+--- grep_error_log eval
+qr/create new checker|update checker checks/
+--- grep_error_log_out
+create new checker
+update checker checks
 --- timeout: 8
 
 

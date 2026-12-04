@@ -25,7 +25,7 @@ run_tests();
 
 __DATA__
 
-=== TEST 1: a failed list update keeps the old node registered until its removal is retried
+=== TEST 1: a failed batch update keeps old target state intact until the retry commits atomically
 --- extra_init_worker_by_lua
     require("lib.healthcheck_retry")
 --- config
@@ -34,13 +34,12 @@ location /t {
         local state = require("lib.healthcheck_retry")
         state.uri = "/server_port_hello"
         local checker = state.prepare_nodes_update(1960)
-        local add = checker.add_target
-        checker.add_target = function(self, ip, port, ...)
-            local ok, err = add(self, ip, port, ...)
-            if ok and port == 1981 then
-                self.add_target = add
+        state.after_set_targets = function(self, _, ok)
+            if not ok then
+                state.after_set_targets = nil
                 state.old_local = self:get_target_status("127.0.0.1", 1960)
                 state.old_shared = state.shared_status(1960)
+                state.new_shared = state.shared_status(1981)
                 state.old_listed = false
                 for _, t in ipairs(state.targets()) do
                     if t.port == 1960 then
@@ -48,18 +47,16 @@ location /t {
                     end
                 end
             end
-            return ok, err
         end
-        state.armed = "remove"
-        state.armed_port = 1960
+        state.armed = "set"
         state.put(60, true, 1981)
         assert(state.wait_for(function()
             return state.failures == 1 and #state.targets() == 3
                    and state.current:get_target_status("127.0.0.1", 1960) == nil
                    and state.shared_status(1960) == nil
-        end), "removal did not finish")
-        ngx.say("after add: listed=", state.old_listed, " local=", state.old_local,
-                " shared=", state.old_shared)
+        end), "batch retry did not finish")
+        ngx.say("after failed batch: listed=", state.old_listed, " local=", state.old_local,
+                " shared=", state.old_shared, " new=", tostring(state.new_shared))
         ngx.say("same checker: ", checker == state.current)
         ngx.say("surviving dead node unhealthy: ", tostring(state.unhealthy()))
         ngx.say("removed node shared state: ", tostring(state.shared_status(1960)))
@@ -74,14 +71,14 @@ location /t {
 --- request
 GET /t
 --- response_body
-after add: listed=true local=false shared=2
+after failed batch: listed=true local=false shared=2 new=nil
 same checker: true
 surviving dead node unhealthy: true
 removed node shared state: nil
 healthy responses: 40
 shared re-added node state: 1
 --- error_log
-failed to remove healthcheck target: 127.0.0.1:1960
+failed to sync healthcheck targets for /apisix/routes/1:
 --- no_error_log
 failed to run timer_create_checker
 failed to run timer_working_pool_check
@@ -90,7 +87,7 @@ lua entry thread aborted
 
 
 
-=== TEST 2: a probe Host change takes effect after another target addition failed
+=== TEST 2: a probe Host change takes effect after an earlier batch update failed
 --- extra_init_worker_by_lua
     require("lib.healthcheck_retry")
 --- upstream_server_config
@@ -115,7 +112,6 @@ location /t {
             checks = { active = {
                 type = "http", http_path = "/host-health",
                 healthy = { interval = 1, successes = 1 },
-                -- A failed registration stays out of rotation until after the test.
                 unhealthy = { interval = 60, http_failures = 1 },
             } },
         }
@@ -127,26 +123,12 @@ location /t {
         end), "the old Host was not marked unhealthy")
         local checker = state.current
 
-        -- Let the new route reach the worker before the manager retries the failed add.
-        local add = checker.add_target
-        checker.add_target = function(self, ip, port, ...)
-            local ok, err = add(self, ip, port, ...)
-            if not ok and port == 1960 then
-                local resource = require("apisix.resource")
-                assert(state.wait_for(function()
-                    local conf = resource.fetch_latest_conf("/apisix/routes/1")
-                    return conf and conf.value.upstream.upstream_host == "new.example"
-                end), "the worker did not see the new Host")
-                self.add_target = add
-            end
-            return ok, err
-        end
-        state.armed = "add"
-        state.armed_port = 1960
+        state.armed = "set"
         state.delete_on_failure = true
         upstream.nodes["127.0.0.1:1960"] = 1
         assert(test("/apisix/admin/routes/1", ngx.HTTP_PUT, route) < 300)
-        assert(state.wait_for(function() return state.failures == 1 end), "no failed add")
+        assert(state.wait_for(function() return state.failures == 1 end), "no failed batch")
+
         upstream.nodes["127.0.0.1:1960"] = nil
         upstream.upstream_host = "new.example"
         assert(test("/apisix/admin/routes/1", ngx.HTTP_PUT, route) < 300)
@@ -176,7 +158,7 @@ same checker: true
 new registration shared state: 1
 responses per upstream: 20/20
 --- error_log
-failed to add healthcheck target: 127.0.0.1:1960
+failed to sync healthcheck targets for /apisix/routes/1:
 --- no_error_log
 failed to run timer_create_checker
 failed to run timer_working_pool_check
@@ -185,13 +167,14 @@ lua entry thread aborted
 
 
 
-=== TEST 3: a failed primary write during delayed cleanup still lets a rebuild remove old targets
+=== TEST 3: route recreate after delayed_clear staging fallback preserves unhealthy survivor and drops removed node
 --- extra_init_worker_by_lua
     require("lib.healthcheck_retry")
 --- config
 location /t {
     content_by_lua_block {
         local state = require("lib.healthcheck_retry")
+        local test = require("lib.test_admin").test
         state.uri = "/server_port_hello"
         state.put(1, true, 1960)
         state.seed()
@@ -209,10 +192,18 @@ location /t {
             state.clear_committed = ok == true
             return ok, err
         end
+
+        -- Delete route so timer_working_pool_check runs delayed_clear (falling back to staged key),
+        -- then recreate the route within the 10s window without 1960.
+        assert(test("/apisix/admin/routes/1", ngx.HTTP_DELETE) < 300)
+        assert(state.wait_for(function() return state.clear_committed ~= nil end),
+               "delayed_clear did not run")
+
         state.put(60, true)
+        state.seed()
         assert(state.wait_for(function()
             return state.created >= 2 and #state.targets() == 2 and state.unhealthy()
-        end), "the checker was not rebuilt")
+        end), "recreated route checker did not reconcile")
         ngx.say("failed writes: ", state.failures)
         ngx.say("cleanup marking committed: ", state.clear_committed)
         ngx.say("dropped shared state: ", tostring(state.shared_status(1960)))
@@ -250,13 +241,12 @@ location /t {
         local state = require("lib.healthcheck_retry")
         state.uri = "/server_port_route2"
         local checker = state.prepare_nodes_update(1960)
-        state.armed = "remove"
-        state.armed_port = 1960
+        state.armed = "set"
         state.fail_primary = true
         state.keep_primary_unavailable = true
         state.put(60, true)
         assert(state.wait_for(function() return state.update_committed ~= nil end),
-               "the selected removal did not run")
+               "the selected batch update did not run")
 
         local shm = ngx.shared["upstream-healthcheck"]
         ngx.say("primary write failures: ", state.failures)
@@ -297,7 +287,7 @@ primary absent after traffic: true
 primary republished: true
 shared re-added node state: 1
 --- no_error_log
-failed to remove healthcheck target
+failed to sync healthcheck targets
 failed to run timer_create_checker
 failed to run timer_working_pool_check
 lua entry thread aborted
