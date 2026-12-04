@@ -1309,7 +1309,9 @@ function _M.websocket_content_phase()
     -- proxy-mirror.lua does.
     local request_uri = api_ctx.var.upstream_uri
     if not request_uri or request_uri == "" then
-        request_uri = api_ctx.var.uri .. (api_ctx.var.is_args or "") .. (api_ctx.var.args or "")
+        -- $uri is decoded, encode it again for the request line
+        request_uri = core.utils.uri_safe_encode(api_ctx.var.uri)
+                      .. (api_ctx.var.is_args or "") .. (api_ctx.var.args or "")
     end
 
     local proxy, ok, connect_err
