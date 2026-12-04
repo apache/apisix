@@ -895,7 +895,7 @@ location /t {
         -- 3. Invalid http_path with whitespace on route 3 is caught via pcall and
         -- does not starve checker creation on route 4.
         assert(t('/apisix/admin/routes/3', ngx.HTTP_PUT, [[{
-            "uri": "/bad_hc",
+            "uri": "/hello1",
             "upstream": {
                 "type": "roundrobin",
                 "nodes": {"127.0.0.1:1980": 1},
@@ -905,7 +905,7 @@ location /t {
             }
         }]]) < 300)
         assert(t('/apisix/admin/routes/4', ngx.HTTP_PUT, [[{
-            "uri": "/good_hc",
+            "uri": "/server_port",
             "upstream": {
                 "type": "roundrobin",
                 "nodes": {"127.0.0.1:1980": 1},
@@ -914,8 +914,8 @@ location /t {
                     "unhealthy": { "interval": 1, "tcp_failures": 1 } } }
             }
         }]]) < 300)
-        seed('/bad_hc')
-        seed('/good_hc')
+        seed('/hello1')
+        seed('/server_port')
         local g_deadline = ngx.now() + 8
         local glist = {}
         while ngx.now() < g_deadline do
@@ -943,4 +943,5 @@ failed to create healthcheck:
 --- no_error_log
 failed to run timer_working_pool_check
 failed to run timer_create_checker
+lua entry thread aborted
 --- timeout: 25
