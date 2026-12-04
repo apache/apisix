@@ -885,6 +885,46 @@ local function restore_if_sent(api_ctx, header_name, var_name, orig)
 end
 
 
+-- Host header reduced to the form nginx gives $host: lower case, no port,
+-- no trailing dot
+local function host_header_name(http_host)
+    local host = str_lower(http_host)
+    local last
+    if str_byte(host, 1) == str_byte("[") then
+        last = str_find(host, "]", 1, true)
+    else
+        last = str_find(host, ":", 1, true)
+        last = last and last - 1
+    end
+    if last then
+        host = str_sub(host, 1, last)
+    end
+    if str_byte(host, -1) == str_byte(".") then
+        host = str_sub(host, 1, -2)
+    end
+    return host
+end
+
+
+-- nginx takes $host from an absolute-form target ("GET http://a/ HTTP/1.1")
+-- and ignores the Host header, which is what the upstream gets
+local function host_header_differs(var)
+    local http_host = var.http_host
+    if not http_host or http_host == var.host then
+        return false
+    end
+
+    local request = var.request
+    local sp = str_find(request, " ", 1, true)
+    local c = sp and str_byte(request, sp + 1)
+    if not c or c == str_byte("/") or c == str_byte("*") then
+        return false
+    end
+
+    return host_header_name(http_host) ~= var.host
+end
+
+
 local function handle_trusted_x_forwarded_headers(api_ctx)
     -- The other four originals are copied by the configuration; this one cannot be,
     -- because naming `$http_x_forwarded_for` there would pin it in `r->variables[]`
@@ -943,6 +983,12 @@ function _M.http_access_phase()
     core.ctx.set_vars_meta(api_ctx)
 
     local span = tracer.start(ngx_ctx, "apisix.phase.access", tracer.kind.server)
+
+    if host_header_differs(api_ctx.var) then
+        core.log.warn("request target host ", api_ctx.var.host,
+                      " does not match Host header ", api_ctx.var.http_host)
+        return core.response.exit(400)
+    end
 
     local verified, status = verify_https_client(api_ctx)
     if not verified then
