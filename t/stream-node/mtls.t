@@ -39,6 +39,33 @@ repeat_each(1);
 
 add_block_preprocessor(sub {
     my ($block) = @_;
+
+    # the local configuration of the shared session ticket keys
+    if (defined $block->shared_ticket_keys) {
+        $block->set_value("extra_yaml_config", <<_EOC_);
+apisix:
+  node_listen: 1984
+  proxy_mode: http&stream
+  stream_proxy:
+    tcp:
+      - 9100
+  enable_resolv_search_opt: false
+  trusted_addresses:
+    - "127.0.0.1"
+  data_encryption:
+    enable_encrypt_fields: true
+    # a private key encrypts the session ticket keys, the default ones still
+    # decrypt the SSL objects of the previous tests
+    keyring:
+      - kL6oUAWX1wOJ4QTKiSaEkoHnCs7gb3xR
+      - qeddd145sfvddff3
+      - edd1c9f0985e76a2
+plugin_attr:
+  ssl-session-ticket:
+    enabled: true
+    key_source: external
+_EOC_
+    }
 });
 
 run_tests();
@@ -316,6 +343,9 @@ GET /t
 
 
 === TEST 8: request localhost and save tls session to reuse
+The session cache of the Stream listener, see TEST 10 for the shared
+session ticket keys.
+--- legacy_ssl_session_tickets
 --- stream_enable
 --- max_size: 1048576
 --- exec
@@ -326,10 +356,60 @@ echo "" | timeout 1 openssl s_client -ign_eof -connect 127.0.0.1:2005 \
 
 
 === TEST 9: request test.com with saved tls session
+--- legacy_ssl_session_tickets
 --- stream_enable
 --- max_size: 1048576
 --- exec
 echo "" | openssl s_client -connect 127.0.0.1:2005 -servername test.com \
     -sess_in session.dat
+--- error_log
+sni in client hello mismatch hostname of ssl session, sni: test.com, hostname: localhost
+
+
+
+=== TEST 10: share the session ticket keys
+--- shared_ticket_keys
+--- config
+    location /t {
+        content_by_lua_block {
+            local h = require("lib.ssl_session_ticket")
+            local code = h.put_keys(1)
+            h.wait_state(function(s) return s.keys[1] == h.key(1) end)
+            ngx.say(code < 300)
+        }
+    }
+--- request
+GET /t
+--- response_body
+true
+
+
+
+=== TEST 11: request localhost and save the tls session, a ticket of the shared keys
+With a runtime that takes over the keys, the Stream listener resumes sessions
+with them only.
+--- shared_ticket_keys
+--- stream_enable
+--- max_size: 1048576
+--- exec
+sleep 2; rm -f session-shared.dat; echo "" | timeout 1 openssl s_client -ign_eof \
+    -connect 127.0.0.1:2005 -servername localhost -cert t/certs/mtls_client.crt \
+    -key t/certs/mtls_client.key -sess_out session-shared.dat
+--- response_body_like eval
+qr/hello world[\s\S]*ticket-name-0001|ticket-name-0001[\s\S]*hello world/
+
+
+
+=== TEST 12: a shared ticket of another SNI does not bypass the client verification
+--- shared_ticket_keys
+--- stream_enable
+--- max_size: 1048576
+--- exec
+sleep 2; echo "" | timeout 1 openssl s_client -ign_eof -connect 127.0.0.1:2005 \
+    -servername test.com -sess_in session-shared.dat
+--- response_body_like eval
+qr/Reused, TLSv/
+--- response_body_unlike eval
+qr/hello world/
 --- error_log
 sni in client hello mismatch hostname of ssl session, sni: test.com, hostname: localhost

@@ -37,6 +37,8 @@ The Admin API lets users control their deployed Apache APISIX instance. The [arc
 
 When APISIX is started, the Admin API will listen on port `9180` by default and take the API prefixed with `/apisix/admin`.
 
+When HTTP access logging is enabled, the Admin API listener writes to `nginx_config.http.access_log` using a fixed format. Each entry records the client address, timestamp, method, path, protocol, status, response size, and duration. The path omits query parameters. If you configure a JSON access log format for proxy traffic, the same destination will also receive plain-text Admin API entries.
+
 Therefore, to avoid conflicts between your designed API and `/apisix/admin`, you can modify the configuration file [`/conf/config.yaml`](https://github.com/apache/apisix/blob/master/conf/config.yaml) to modify the default listening port.
 
 APISIX supports setting the IP access allowlist of Admin API to prevent APISIX from being illegally accessed and attacked. You can configure the IP addresses to allow access in the `deployment.admin.allow_admin` option in the `./conf/config.yaml` file.
@@ -1499,6 +1501,12 @@ Plugin Metadata resource request address: /apisix/admin/plugin_metadata/{plugin_
 ### Request Body Parameters
 
 A JSON object defined according to the `metadata_schema` of the Plugin ({plugin_name}).
+
+:::note
+
+The metadata of [ssl-session-ticket](./plugins/ssl-session-ticket.md) carries TLS session ticket keys and follows its own rules. The request body only accepts the complete `keys` array, and the local `plugin_attr.ssl-session-ticket` decides whether the Admin API may write it at all (`409` otherwise). A write fails with `409` when the metadata has changed since the request read it, and the same keys in the same order write nothing. No response contains the keys.
+
+:::
 
 Example Configuration:
 
