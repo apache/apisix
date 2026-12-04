@@ -237,6 +237,15 @@ do
         llm_cache_creation_input_tokens = true,
         llm_reasoning_tokens            = true,
 
+        coraza_waf_status          = true,
+        coraza_waf_rule_ids        = true,
+        coraza_waf_anomaly_score   = true,
+        coraza_waf_matches         = true,
+        coraza_waf_body            = true,
+        coraza_waf_limits          = true,
+        coraza_waf_error           = true,
+        coraza_waf_tx_id           = true,
+
         upstream_mirror_host       = true,
         upstream_mirror_uri        = true,
         upstream_mirror_grpc_path  = true,
