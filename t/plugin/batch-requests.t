@@ -1543,3 +1543,48 @@ my $batch = "POST /apisix/batch-requests\n" . sprintf("%x\r\n%s\r\n0\r\n\r\n", l
 [200, 200, 200, 200]
 --- response_body_like eval
 [qr/"status":403/, qr/^0$/, qr/(?=.*"status":200)(?=.*"body":"hello")/s, qr/^1$/]
+
+
+=== TEST 45: do not propagate Expect to generated requests
+--- config
+    location = /t {
+        content_by_lua_block {
+            local json = require("apisix.core").json
+            local t = require("lib.test_admin").test
+
+            for _, source in ipairs({"outer", "batch", "item"}) do
+                local item = {method = "POST", path = "/echo-body", body = "hello"}
+                local batch = {pipeline = {item}, timeout = 500}
+                local headers = {}
+                if source == "outer" then
+                    headers.Expect = "100-continue"
+                elseif source == "batch" then
+                    batch.headers = {Expect = "100-continue"}
+                else
+                    item.headers = {eXpEcT = "100-continue"}
+                end
+
+                local code, message, response = t("/apisix/batch-requests",
+                    ngx.HTTP_POST, batch, nil, headers)
+                if code ~= 200 then
+                    ngx.say(source, ": ", code, " ", message)
+                else
+                    local result = json.decode(response)[1]
+                    ngx.say(source, ": ", result.status, " ", result.body)
+                end
+            end
+        }
+    }
+    location = /echo-body {
+        content_by_lua_block {
+            ngx.req.read_body()
+            ngx.print(ngx.var.http_expect or "no expectation", ": ",
+                      ngx.req.get_body_data())
+        }
+    }
+--- request
+GET /t
+--- response_body
+outer: 200 no expectation: hello
+batch: 200 no expectation: hello
+item: 200 no expectation: hello
