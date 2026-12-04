@@ -41,6 +41,8 @@ The `multi-auth` Plugin allows Consumers using different authentication methods 
 
 When every configured method fails, the request is rejected with a `401` and each method's underlying failure reason is written to the error log (for example, `key-auth failed to authenticate the request, code: 401. error: failed to find consumer: invalid api key`), which helps diagnose why a particular authentication method rejected the request.
 
+When a method authenticates the request, the Plugins listed after it do not run. The request headers those Plugins would set for the Upstream, such as the `forward_header` of `jwe-decrypt` and the identity headers of `wolf-rbac`, are removed so that client-supplied copies do not reach the Upstream.
+
 ## Attributes
 
 | Name | Type | Required | Default | Valid values | Description |

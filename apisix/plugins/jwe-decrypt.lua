@@ -214,11 +214,16 @@ local function fetch_jwe_token(conf, ctx)
 end
 
 
+-- only the decrypted plaintext may reach the upstream in forward_header
+function _M.clear_auth_headers(conf, ctx)
+    core.request.set_header(ctx, conf.forward_header, nil)
+end
+
+
 function _M.rewrite(conf, ctx)
     -- fetch token and hide credentials if necessary
     local jwe_token, err = fetch_jwe_token(conf, ctx)
-    -- only the decrypted plaintext may reach the upstream in forward_header
-    core.request.set_header(ctx, conf.forward_header, nil)
+    _M.clear_auth_headers(conf, ctx)
     if not jwe_token then
         -- If true, throw a 403 error if JWE token is missing from the request.
         -- If false, do not throw an error when JWE token is not found.
