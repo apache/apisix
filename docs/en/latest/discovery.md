@@ -23,7 +23,7 @@ title: Integration service discovery registry
 
 ## Summary
 
-When system traffic changes, the number of servers of the upstream service also increases or decreases, or the server needs to be replaced due to its hardware failure. If the gateway maintains upstream service information through configuration, the maintenance costs in the microservices architecture pattern are unpredictable. Furthermore, due to the untimely update of these information, will also bring a certain impact for the business, and the impact of human error operation can not be ignored. So it is very necessary for the gateway to automatically get the latest list of service instances through the service registry。As shown in the figure below：
+When system traffic changes, the number of servers of the upstream service also increases or decreases, or the server needs to be replaced due to its hardware failure. If the gateway maintains upstream service information through configuration, the maintenance costs in the microservices architecture pattern are unpredictable. Furthermore, due to the untimely update of these information, will also bring a certain impact for the business, and the impact of human error operation can not be ignored. So it is very necessary for the gateway to automatically get the latest list of service instances through the service registry. As shown in the figure below：
 
 ![discovery through service registry](../../assets/images/discovery.png)
 
@@ -45,19 +45,19 @@ It is very easy for APISIX to extend the discovery client, the basic steps are a
 
 4. Convert the registry data into data in APISIX;
 
-### the example of Eureka
+### A custom provider example
 
-#### Implementation of Eureka client
+The steps below add a provider named `my_registry`. The name matters: APISIX loads the provider module that matches the key under `discovery` in `conf/config.yaml`, so the directory name, the module name, and the configuration key must all be the same. Eureka is already a built-in provider, so use a new name for your own registry instead of reusing an existing one.
 
-First, create a directory `eureka` under `apisix/discovery`;
+First, create a directory `my_registry` under `apisix/discovery`;
 
-After that, add [`init.lua`](https://github.com/apache/apisix/blob/master/apisix/discovery/init.lua) in the `apisix/discovery/eureka` directory;
+After that, add `init.lua` in the `apisix/discovery/my_registry` directory. See [the Eureka client](https://github.com/apache/apisix/blob/master/apisix/discovery/eureka/init.lua) for a complete working implementation;
 
 Then implement the `_M.init_worker()` function for initialization and the `_M.nodes(service_name)` function for obtaining the list of service instance nodes in `init.lua`:
 
   ```lua
   local _M = {
-      version = 1.0,
+      version = 0.1,
   }
 
 
@@ -79,71 +79,18 @@ Then implement the `_M.init_worker()` function for initialization and the `_M.no
   return _M
   ```
 
-Finally, provide the schema for YAML configuration in the `schema.lua` under `apisix/discovery/eureka`.
+Finally, provide the schema for YAML configuration in the `schema.lua` under `apisix/discovery/my_registry`. The schema declares the fields your provider reads from `conf/config.yaml` and their defaults, for example `host` and `fetch_interval`.
 
-#### How convert Eureka's instance data to APISIX's node?
+Once the provider is in place, enable it in `conf/config.yaml` under its own key:
 
-Here's an example of Eureka's data：
-
-```json
-{
-  "applications": {
-      "application": [
-          {
-              "name": "USER-SERVICE",                 # service name
-              "instance": [
-                  {
-                      "instanceId": "192.168.1.100:8761",
-                      "hostName": "192.168.1.100",
-                      "app": "USER-SERVICE",          # service name
-                      "ipAddr": "192.168.1.100",      # IP address
-                      "status": "UP",
-                      "overriddenStatus": "UNKNOWN",
-                      "port": {
-                          "$": 8761,
-                          "@enabled": "true"
-                      },
-                      "securePort": {
-                          "$": 443,
-                          "@enabled": "false"
-                      },
-                      "metadata": {
-                          "management.port": "8761",
-                          "weight": 100               # Setting by 'eureka.instance.metadata-map.weight' of the spring boot application
-                      },
-                      "homePageUrl": "http://192.168.1.100:8761/",
-                      "statusPageUrl": "http://192.168.1.100:8761/actuator/info",
-                      "healthCheckUrl": "http://192.168.1.100:8761/actuator/health",
-                      ... ...
-                  }
-              ]
-          }
-      ]
-  }
-}
+```yaml
+discovery:
+  my_registry:
+    host:
+      - "http://127.0.0.1:8500"
 ```
 
-Deal with the Eureka's instance data need the following steps :
-
-1. select the UP instance. When the value of `overriddenStatus` is "UP" or the value of `overriddenStatus` is "UNKNOWN" and the value of `status` is "UP".
-2. Host. The `ipAddr` is the IP address of instance; and must be IPv4 or IPv6.
-3. Port. If the value of `port["@enabled"]` is equal to "true", using the value of `port["\$"]`, If the value of `securePort["@enabled"]` is equal to "true", using the value of `securePort["\$"]`.
-4. Weight. `local weight = metadata.weight or local_conf.eureka.weight or 100`
-
-The result of this example is as follows:
-
-```json
-[
-  {
-    "host" : "192.168.1.100",
-    "port" : 8761,
-    "weight" : 100,
-    "metadata" : {
-      "management.port": "8761"
-    }
-  }
-]
-```
+To see how a registry response becomes APISIX nodes, read the worked example in [Service discovery via Eureka](./discovery/eureka.md), which covers status filtering, host and port selection, and weight handling.
 
 ## Configuration for discovery client
 
@@ -159,133 +106,34 @@ discovery:
 
 This name should be consistent with the file name of the implementation registry in the `apisix/discovery/` directory.
 
-The supported discovery client: Eureka.
+The providers shipped with APISIX are:
 
-### Configuration for Eureka
+- [Consul](./discovery/consul.md)
+- [Consul KV](./discovery/consul_kv.md)
+- [DNS](./discovery/dns.md)
+- [Eureka](./discovery/eureka.md)
+- [Kubernetes](./discovery/kubernetes.md)
+- [Nacos](./discovery/nacos.md)
 
-Add following configuration in `conf/config.yaml` ：
-
-```yaml
-discovery:
-  eureka:
-    host:                            # it's possible to define multiple eureka hosts addresses of the same eureka cluster.
-      - "http://${username}:${password}@${eureka_host1}:${eureka_port1}"
-      - "http://${username}:${password}@${eureka_host2}:${eureka_port2}"
-    prefix: "/eureka/"
-    fetch_interval: 30               # 30s
-    weight: 100                      # default weight for node
-    ssl_verify: true                 # verify the certificate of https hosts, default true
-    timeout:
-      connect: 2000                  # 2000ms
-      send: 2000                     # 2000ms
-      read: 5000                     # 5000ms
-```
-
-For `https` hosts, APISIX verifies the Eureka server certificate against `apisix.ssl.ssl_trusted_certificate` by default. If the server uses a private CA, add the CA to `apisix.ssl.ssl_trusted_certificate`. Setting `ssl_verify` to `false` skips verification. `ssl_verify` has no effect on `http` hosts.
+Tars is also available as a provider in `apisix/discovery/`, but it has no dedicated page yet. Each provider has its own configuration options; see the provider pages above, for example [Service discovery via Eureka](./discovery/eureka.md) for the Eureka options.
 
 ## Upstream setting
 
-### L7
+Point an Upstream at a registry by setting `discovery_type` to the provider name and `service_name` to the service name in the registry:
 
-Here is an example of routing a request with a URL of "/user/*" to a service which named "user-service" and use eureka discovery client in the registry :
-
-:::note
-You can fetch the `admin_key` from `config.yaml` and save to an environment variable with the following command:
-
-```bash
-admin_key=$(yq '.deployment.admin.admin_key[0].key' conf/config.yaml | sed 's/"//g')
-```
-
-:::
-
-```shell
-$ curl http://127.0.0.1:9180/apisix/admin/routes/1 -H "X-API-KEY: $admin_key" -X PUT -i -d '
+```json
 {
-    "uri": "/user/*",
     "upstream": {
         "service_name": "USER-SERVICE",
         "type": "roundrobin",
         "discovery_type": "eureka"
     }
-}'
-
-HTTP/1.1 201 Created
-Date: Sat, 31 Aug 2019 01:17:15 GMT
-Content-Type: text/plain
-Transfer-Encoding: chunked
-Connection: keep-alive
-Server: APISIX web server
-
-{"node":{"value":{"uri":"\/user\/*","upstream": {"service_name": "USER-SERVICE", "type": "roundrobin", "discovery_type": "eureka"}},"createdIndex":61925,"key":"\/apisix\/routes\/1","modifiedIndex":61925}}
+}
 ```
-
-Because the upstream interface URL may have conflict, usually in the gateway by prefix to distinguish:
-
-```shell
-$ curl http://127.0.0.1:9180/apisix/admin/routes/1 -H "X-API-KEY: $admin_key" -X PUT -i -d '
-{
-    "uri": "/a/*",
-    "plugins": {
-        "proxy-rewrite" : {
-            "regex_uri": ["^/a/(.*)", "/${1}"]
-        }
-    },
-    "upstream": {
-        "service_name": "A-SERVICE",
-        "type": "roundrobin",
-        "discovery_type": "eureka"
-    }
-}'
-
-$ curl http://127.0.0.1:9180/apisix/admin/routes/2 -H "X-API-KEY: $admin_key" -X PUT -i -d '
-{
-    "uri": "/b/*",
-    "plugins": {
-        "proxy-rewrite" : {
-            "regex_uri": ["^/b/(.*)", "/${1}"]
-        }
-    },
-    "upstream": {
-        "service_name": "B-SERVICE",
-        "type": "roundrobin",
-        "discovery_type": "eureka"
-    }
-}'
-```
-
-Suppose both A-SERVICE and B-SERVICE provide a `/test` API. The above configuration allows access to A-SERVICE's `/test` API through `/a/test` and B-SERVICE's `/test` API through `/b/test`.
 
 **Notice**：When configuring `upstream.service_name`,  `upstream.nodes` will no longer take effect, but will be replaced by 'nodes' obtained from the registry.
 
-### L4
-
-Eureka service discovery also supports use in L4, the configuration method is similar to L7.
-
-```shell
-$ curl http://127.0.0.1:9180/apisix/admin/stream_routes/1 -H "X-API-KEY: $admin_key" -X PUT -i -d '
-{
-    "remote_addr": "127.0.0.1",
-    "upstream": {
-        "scheme": "tcp",
-        "discovery_type": "eureka",
-        "service_name": "APISIX-EUREKA",
-        "type": "roundrobin"
-    }
-}'
-HTTP/1.1 200 OK
-Date: Fri, 30 Dec 2022 03:52:19 GMT
-Content-Type: application/json
-Transfer-Encoding: chunked
-Connection: keep-alive
-Server: APISIX/3.0.0
-Access-Control-Allow-Origin: *
-Access-Control-Allow-Credentials: true
-Access-Control-Expose-Headers: *
-Access-Control-Max-Age: 3600
-X-API-VERSION: v3
-
-{"key":"\/apisix\/stream_routes\/1","value":{"remote_addr":"127.0.0.1","upstream":{"hash_on":"vars","type":"roundrobin","discovery_type":"eureka","scheme":"tcp","pass_host":"pass","service_name":"APISIX-EUREKA"},"id":"1","create_time":1672106762,"update_time":1672372339}}
-```
+Both HTTP and stream routes support discovery. For a full walkthrough with Eureka, including L7 and L4 examples, see [Service discovery via Eureka](./discovery/eureka.md).
 
 ## Embedded control api for debugging
 
@@ -293,7 +141,7 @@ Sometimes we need the discovery client to export online data snapshot in memory 
 
 ```lua
 function _M.dump_data()
-    return {config = local_conf.discovery.eureka, services = applications}
+    return {config = your_config, services = your_services}
 end
 ```
 
