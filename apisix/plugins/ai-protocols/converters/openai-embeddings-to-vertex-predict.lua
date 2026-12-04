@@ -71,6 +71,17 @@ function _M.convert_response(body, ctx)
         return nil, "empty vertex response"
     end
 
+    -- pass vertex errors through in OpenAI error shape
+    if type(body.error) == "table" then
+        return {
+            error = {
+                message = body.error.message,
+                type = body.error.status,
+                code = body.error.code,
+            }
+        }
+    end
+
     local predictions = body.predictions
     if type(predictions) ~= "table" then
         return nil, "vertex response missing predictions"

@@ -18,6 +18,8 @@
 local core = require("apisix.core")
 local str_fmt = string.format
 local ngx_escape_uri = ngx.escape_uri
+local pairs = pairs
+local ipairs = ipairs
 
 local host_template_fmt =
         "%s-aiplatform.googleapis.com"
@@ -63,6 +65,29 @@ local function rewrite_chat_request_body(body, override, force)
     end
 end
 
+
+-- per-instance fields, also copied onto each instance
+local instance_options = {task_type = true, title = true}
+
+-- :predict takes only instances and parameters; the model goes in the path
+local function apply_predict_options(body, options)
+    local changed = false
+    for opt, val in pairs(options) do
+        if opt ~= "model" then
+            local name = opt == "dimensions" and "outputDimensionality" or opt
+            body.parameters = body.parameters or {}
+            body.parameters[name] = val
+            if instance_options[opt] then
+                for _, instance in ipairs(body.instances or {}) do
+                    instance[opt] = val
+                end
+            end
+            changed = true
+        end
+    end
+    return changed
+end
+
 return require("apisix.plugins.ai-providers.base").new({
     get_node = get_node,
     capabilities = {
@@ -90,6 +115,7 @@ return require("apisix.plugins.ai-providers.base").new({
                     return get_embeddings_path(conf.project_id, conf.region, model)
                 end
             end,
+            apply_model_options = apply_predict_options,
         },
     },
 })

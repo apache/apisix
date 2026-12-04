@@ -531,3 +531,85 @@ nil
     }
 --- response_body
 calls=2 distinct=true cachehit=true
+
+
+
+=== TEST 14: options go into :predict parameters, vertex errors reach the client
+--- config
+    location /predict {
+        content_by_lua_block {
+            local core = require("apisix.core")
+            ngx.req.read_body()
+            local body = core.json.decode(ngx.req.get_body_data())
+            local params = body.parameters or {}
+            if (params.outputDimensionality or 0) > 768 then
+                ngx.status = 400
+                ngx.say([[{"error":{"code":400,"status":"INVALID_ARGUMENT",]]
+                        .. [["message":"outputDimensionality value is not supported"}}]])
+                return
+            end
+            ngx.log(ngx.WARN, "predict body: model=", tostring(body.model),
+                    " dims=", tostring(params.outputDimensionality),
+                    " autoTruncate=", tostring(params.autoTruncate),
+                    " task_type=", tostring(body.instances[1].task_type))
+            local values = {}
+            for i = 1, params.outputDimensionality or 3 do
+                values[i] = 0.1
+            end
+            ngx.say(core.json.encode({predictions = {
+                {embeddings = {values = values, statistics = {token_count = 2}}}
+            }}))
+        }
+    }
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+            local http = require("resty.http")
+            local core = require("apisix.core")
+
+            local function call(options)
+                local code, body = t('/apisix/admin/routes/1', ngx.HTTP_PUT, {
+                    uri = "/embeddings",
+                    plugins = {["ai-proxy-multi"] = {instances = {{
+                        name = "vertex-embed",
+                        provider = "vertex-ai",
+                        weight = 1,
+                        auth = {header = {Authorization = "Bearer token"}},
+                        options = options,
+                        override = {endpoint = "http://127.0.0.1:" .. ngx.var.server_port
+                                               .. "/predict"},
+                    }}}},
+                })
+                if code >= 300 then
+                    ngx.say(body)
+                    return
+                end
+                ngx.sleep(0.5)
+
+                local res = http.new():request_uri("http://127.0.0.1:" .. ngx.var.server_port
+                                                   .. "/embeddings", {
+                    method = "POST",
+                    headers = {["Content-Type"] = "application/json"},
+                    body = [[{"input": "red shirt"}]],
+                })
+                local data = core.json.decode(res.body)
+                if res.status == 200 then
+                    ngx.say(res.status, " dims=", #data.data[1].embedding)
+                else
+                    ngx.say(res.status, " ", data.error.type, ": ", data.error.message)
+                end
+            end
+
+            call({model = "text-embedding-005"})
+            call({model = "text-embedding-005", dimensions = 4, autoTruncate = false,
+                  task_type = "RETRIEVAL_QUERY"})
+            call({model = "text-embedding-005", dimensions = 5000})
+        }
+    }
+--- response_body
+200 dims=3
+200 dims=4
+400 INVALID_ARGUMENT: outputDimensionality value is not supported
+--- error_log
+predict body: model=nil dims=nil autoTruncate=nil task_type=nil
+predict body: model=nil dims=4 autoTruncate=false task_type=RETRIEVAL_QUERY
