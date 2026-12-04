@@ -106,6 +106,8 @@ discovery:
 
 APISIX 自带的注册中心客户端有：
 
+- Consul
+- Consul KV
 - [DNS](./discovery/dns.md)
 - [Eureka](./discovery/eureka.md)
 - [Kubernetes](./discovery/kubernetes.md)
