@@ -24,8 +24,10 @@ local ipairs   = ipairs
 local pairs    = pairs
 local concat   = table.concat
 local tostring = tostring
+local type     = type
 
-local KEY_PREFIX = "ai-cache:l1:"
+local KEY_PREFIX = "ai-cache:v"
+local DEFAULT_KEY_VERSION = 2
 
 local _M = {}
 
@@ -132,22 +134,36 @@ local function esc(v)
 end
 
 
-local function auth_digest(ctx)
-    local inst = ctx.picked_ai_instance or {}
-    local identity = {
-        authorization = core.request.header(ctx, "Authorization"),
-        consumer = ctx.consumer_name,
-        upstream = inst.auth,
-    }
-    return hex_digest(core.json.canonical_encode(identity))
+function _M.version(conf)
+    local ck = conf.cache_key or {}
+    return ck.key_version or DEFAULT_KEY_VERSION
+end
+
+
+local function trusted_consumer(ctx)
+    local name = ctx.consumer_name
+    if type(name) == "string" and name ~= "" then
+        return name
+    end
+end
+
+
+function _M.can_cache(conf, ctx)
+    local ck = conf.cache_key or {}
+    return ck.auth_isolation == false or trusted_consumer(ctx) ~= nil
 end
 
 
 local function scope(conf, ctx)
     local ck = conf.cache_key or {}
+    local consumer = trusted_consumer(ctx)
+    if ck.auth_isolation ~= false and not consumer then
+        return nil
+    end
 
     local parts = {}
-    if not ck.share_across_routes then
+    -- Cross-route sharing needs an operator-owned, stable upstream principal.
+    if not ck.share_across_routes or not ck.upstream_principal then
         parts[#parts + 1] = "route=" .. esc(ctx.var.route_id)
     end
     if ck.include_consumer then
@@ -159,7 +175,10 @@ local function scope(conf, ctx)
         end
     end
     if ck.auth_isolation ~= false then
-        parts[#parts + 1] = "auth=" .. auth_digest(ctx)
+        parts[#parts + 1] = "principal=" .. hex_digest(consumer)
+    end
+    if ck.upstream_principal then
+        parts[#parts + 1] = "upstream=" .. esc(ck.upstream_principal)
     end
 
     if #parts == 0 then
@@ -170,13 +189,21 @@ end
 
 
 function _M.partition(conf, ctx, body, context_messages)
+    local namespace = scope(conf, ctx)
+    if not namespace then
+        return nil
+    end
     local context_repr = core.json.canonical_encode(build_repr(ctx, body, context_messages))
-    return hex_digest(scope(conf, ctx) .. "|" .. context_repr)
+    return hex_digest(_M.version(conf) .. "|" .. namespace .. "|" .. context_repr)
 end
 
 
 function _M.build(conf, ctx, fingerprint)
-    return KEY_PREFIX .. scope(conf, ctx) .. ":" .. fingerprint
+    local namespace = scope(conf, ctx)
+    if not namespace then
+        return nil
+    end
+    return KEY_PREFIX .. _M.version(conf) .. ":l1:" .. namespace .. ":" .. fingerprint
 end
 
 

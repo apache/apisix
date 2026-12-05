@@ -38,6 +38,8 @@ local _M = {
                 share_across_routes = { type = "boolean", default = false },
                 include_consumer = { type = "boolean", default = false },
                 auth_isolation = { type = "boolean", default = true },
+                key_version = { type = "integer", minimum = 2, default = 2 },
+                upstream_principal = { type = "string", minLength = 1 },
                 include_vars = {
                     type = "array",
                     items = { type = "string" },
