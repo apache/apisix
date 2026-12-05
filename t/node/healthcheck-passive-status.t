@@ -122,6 +122,8 @@ GET /t
 both backends served: true
 healthy nodes: 2
 passive http failures: 0
+--- error_log
+enabled healthcheck passive
 --- no_error_log
 [error]
 unhealthy HTTP increment
@@ -203,15 +205,13 @@ location /t {
         assert(ready, "route 2 healthcheck targets not initialized")
         ngx.sleep(0.5)
 
-        for _ = 1, 4 do
-            local httpc = http.new()
-            local res = assert(httpc:request_uri(uri, { method = "GET", keepalive = false }))
-            assert(res.status == 200, "expected masked 200, got " .. tostring(res.status))
-        end
-
         local marked = false
         local mark_deadline = ngx.now() + 6
         while ngx.now() < mark_deadline do
+            local httpc = http.new()
+            local res = assert(httpc:request_uri(uri, { method = "GET", keepalive = false }))
+            assert(res.status == 200, "expected masked 200, got " .. tostring(res.status))
+
             local list = healthcheck.get_target_list(NAME, SHM) or {}
             local ok_1980, bad_1981 = false, false
             for _, tg in ipairs(list) do
@@ -446,17 +446,15 @@ location /t {
         assert(ready, "route 4 healthcheck targets not initialized")
         ngx.sleep(0.5)
 
-        for _ = 1, 4 do
+        local dead_1970, healthy_1980 = false, false
+        local mark_deadline = ngx.now() + 6
+        while ngx.now() < mark_deadline do
             local httpc = http.new()
             local res = assert(httpc:request_uri(uri, { method = "GET", keepalive = false }))
             assert(res.status == 503 and res.body == "1980",
                    "expected rewritten 503 from fallback 1980, got "
                    .. tostring(res.status) .. ":" .. tostring(res.body))
-        end
 
-        local dead_1970, healthy_1980 = false, false
-        local mark_deadline = ngx.now() + 6
-        while ngx.now() < mark_deadline do
             local list = healthcheck.get_target_list(NAME, SHM) or {}
             dead_1970, healthy_1980 = false, false
             for _, tg in ipairs(list) do
@@ -473,6 +471,9 @@ location /t {
             end
             ngx.sleep(0.1)
         end
+        assert(dead_1970 and healthy_1980,
+               "expected 1970 unhealthy and 1980 healthy")
+        ngx.sleep(0.5)
 
         local ok_fallback = 0
         for _ = 1, 6 do
@@ -499,5 +500,290 @@ fallback responses: 6
 connect() failed
 --- no_error_log
 unhealthy HTTP increment (1/1) for '127.0.0.1(127.0.0.1:1980)'
+lua entry thread aborted
+--- timeout: 15
+
+
+
+=== TEST 5: client disconnect ("-" upstream_status, 499 downstream) does not mark node unhealthy
+--- config
+location /t {
+    content_by_lua_block {
+        local healthcheck = require("resty.healthcheck")
+        local http = require("resty.http")
+        local t = require("lib.test_admin").test
+        local NAME = "upstream#/apisix/routes/5"
+        local SHM = "upstream-healthcheck"
+        local port = ngx.var.server_port
+        local seed_uri = "http://127.0.0.1:" .. port .. "/mysleep?seconds=0.01"
+
+        assert(t('/apisix/admin/routes/5', ngx.HTTP_PUT, {
+            uri = "/mysleep",
+            upstream = {
+                type = "roundrobin",
+                retries = 0,
+                nodes = {
+                    ["127.0.0.1:1980"] = 1,
+                },
+                checks = {
+                    active = {
+                        http_path = "/hello",
+                        healthy = { interval = 100, successes = 1 },
+                        unhealthy = { interval = 100, http_failures = 5 },
+                    },
+                    passive = {
+                        unhealthy = {
+                            http_statuses = { 499, 502, 503 },
+                            http_failures = 1,
+                        },
+                    },
+                },
+            },
+        }) < 300)
+
+        local seeded = false
+        local seed_until = ngx.now() + 5
+        while ngx.now() < seed_until do
+            local httpc = http.new()
+            local res = httpc:request_uri(seed_uri, { method = "GET", keepalive = false })
+            if res and res.status == 200 then
+                seeded = true
+                break
+            end
+            ngx.sleep(0.05)
+        end
+        assert(seeded, "route 5 did not match")
+
+        local ready = false
+        local deadline = ngx.now() + 8
+        while ngx.now() < deadline do
+            local list = healthcheck.get_target_list(NAME, SHM) or {}
+            if #list == 1 then
+                ready = true
+                break
+            end
+            ngx.sleep(0.1)
+        end
+        assert(ready, "route 5 healthcheck target not initialized")
+        ngx.sleep(0.5)
+
+        for _ = 1, 3 do
+            local sock = ngx.socket.tcp()
+            assert(sock:connect("127.0.0.1", tonumber(port)))
+            assert(sock:send("GET /mysleep?seconds=0.5 HTTP/1.1\r\nHost: localhost\r\n\r\n"))
+            ngx.sleep(0.15)
+            sock:close()
+        end
+        ngx.sleep(0.6)
+
+        local list = healthcheck.get_target_list(NAME, SHM) or {}
+        local node = list[1]
+        t('/apisix/admin/routes/5', ngx.HTTP_DELETE)
+        ngx.say("node stayed healthy: ",
+                tostring(node and node.status == "healthy"
+                         and (node.counter.http_failure or 0) == 0))
+    }
+}
+--- request
+GET /t
+--- response_body
+node stayed healthy: true
+--- error_log
+enabled healthcheck passive
+--- no_error_log
+unhealthy HTTP increment
+lua entry thread aborted
+--- timeout: 15
+
+
+
+=== TEST 6: retry abort inside balancer_by_lua does not penalize uncontacted fallback peer
+--- config
+location /t {
+    content_by_lua_block {
+        local healthcheck = require("resty.healthcheck")
+        local http = require("resty.http")
+        local t = require("lib.test_admin").test
+        local NAME = "upstream#/apisix/routes/6"
+        local SHM = "upstream-healthcheck"
+        local uri = "http://127.0.0.1:" .. ngx.var.server_port .. "/server_port"
+
+        assert(t('/apisix/admin/routes/6', ngx.HTTP_PUT, {
+            uri = "/server_port",
+            plugins = {
+                ["serverless-pre-function"] = {
+                    phase = "before_proxy",
+                    functions = {
+                        [[return function(conf, ctx)
+                            if ngx.var.http_x_abort_retry == "1"
+                               and (ctx.balancer_try_count or 0) > 1
+                            then
+                                return require("apisix.core").response.exit(503)
+                            end
+                        end]],
+                    },
+                },
+            },
+            upstream = {
+                type = "roundrobin",
+                retries = 1,
+                nodes = {
+                    ["127.0.0.1:1970"] = 1,
+                    ["127.0.0.1:1980"] = 1,
+                },
+                checks = {
+                    active = {
+                        http_path = "/hello",
+                        healthy = { interval = 100, successes = 1 },
+                        unhealthy = {
+                            interval = 100,
+                            http_failures = 5,
+                            tcp_failures = 254,
+                        },
+                    },
+                    passive = {
+                        unhealthy = {
+                            http_statuses = { 502, 503 },
+                            http_failures = 1,
+                            tcp_failures = 254,
+                        },
+                    },
+                },
+            },
+        }) < 300)
+
+        local seeded = false
+        local seed_until = ngx.now() + 5
+        while ngx.now() < seed_until do
+            local httpc = http.new()
+            local res = httpc:request_uri(uri, { method = "GET", keepalive = false })
+            if res and res.status == 200 then
+                seeded = true
+                break
+            end
+            ngx.sleep(0.05)
+        end
+        assert(seeded, "route 6 did not match")
+
+        local ready = false
+        local deadline = ngx.now() + 8
+        while ngx.now() < deadline do
+            local list = healthcheck.get_target_list(NAME, SHM) or {}
+            if #list == 2 then
+                ready = true
+                break
+            end
+            ngx.sleep(0.1)
+        end
+        assert(ready, "route 6 healthcheck targets not initialized")
+        ngx.sleep(0.5)
+
+        local saw_retry_abort = false
+        for _ = 1, 6 do
+            local httpc = http.new()
+            local res = assert(httpc:request_uri(uri, {
+                method = "GET",
+                headers = { ["X-Abort-Retry"] = "1" },
+                keepalive = false,
+            }))
+            if res.status == 503 then
+                saw_retry_abort = true
+            else
+                assert(res.status == 200, "unexpected status: " .. tostring(res.status))
+            end
+        end
+        assert(saw_retry_abort, "expected at least one retry to abort with 503 in before_proxy")
+        ngx.sleep(0.5)
+
+        local list = healthcheck.get_target_list(NAME, SHM) or {}
+        local healthy_1980 = false
+        for _, tg in ipairs(list) do
+            if tg.port == 1980 and tg.status == "healthy"
+               and (tg.counter.http_failure or 0) == 0
+            then
+                healthy_1980 = true
+            end
+        end
+
+        t('/apisix/admin/routes/6', ngx.HTTP_DELETE)
+        ngx.say("fallback 1980 stayed healthy: ", healthy_1980)
+    }
+}
+--- request
+GET /t
+--- response_body
+fallback 1980 stayed healthy: true
+--- error_log
+connect() failed
+--- no_error_log
+unhealthy HTTP increment (1/1) for '127.0.0.1(127.0.0.1:1980)'
+lua entry thread aborted
+--- timeout: 15
+
+
+
+=== TEST 7: stream exhausted retry picker does not double-report passive TCP failure in stream_log_phase
+--- stream_conf_enable
+--- config
+location /t {
+    content_by_lua_block {
+        local t = require("lib.test_admin").test
+
+        assert(t('/apisix/admin/stream_routes/7', ngx.HTTP_PUT, {
+            remote_addr = "127.0.0.1",
+            upstream = {
+                type = "roundrobin",
+                retries = 2,
+                nodes = {
+                    ["127.0.0.1:1970"] = 1,
+                    ["127.0.0.1:1971"] = 1,
+                },
+                checks = {
+                    active = {
+                        type = "tcp",
+                        healthy = { interval = 100, successes = 1 },
+                        unhealthy = { interval = 100, tcp_failures = 254 },
+                    },
+                    passive = {
+                        type = "tcp",
+                        unhealthy = { tcp_failures = 5 },
+                    },
+                },
+            },
+        }) < 300)
+
+        local function hit_stream()
+            local sock = ngx.socket.tcp()
+            sock:settimeout(1000)
+            local ok = sock:connect("127.0.0.1", 1985)
+            if ok then
+                sock:send("m")
+                sock:receive()
+                sock:close()
+            end
+        end
+
+        -- Seed stream checker creation on 1s manager timer + resty.events sync.
+        ngx.sleep(0.3)
+        hit_stream()
+        ngx.sleep(2.5)
+
+        -- One stream connection with retries=2 across 2 dead nodes exhausts the
+        -- picker on try 3 (failed to pick server -> exit 502 with balancer_peer_set=false).
+        hit_stream()
+        ngx.sleep(0.5)
+
+        t('/apisix/admin/stream_routes/7', ngx.HTTP_DELETE)
+        ngx.say("stream exhausted retry handled")
+    }
+}
+--- request
+GET /t
+--- response_body
+stream exhausted retry handled
+--- error_log
+failed to pick server: failed to find valid upstream server, all upstream servers tried
+--- no_error_log
+enabled healthcheck passive
 lua entry thread aborted
 --- timeout: 15

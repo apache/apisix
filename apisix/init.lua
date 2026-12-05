@@ -1522,7 +1522,7 @@ local function healthcheck_passive(api_ctx)
         return
     end
 
-    if not api_ctx.proxy_passed or not api_ctx.balancer_ip then
+    if not api_ctx.balancer_peer_set or not api_ctx.balancer_ip then
         return
     end
 
