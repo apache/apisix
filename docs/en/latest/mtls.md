@@ -213,3 +213,7 @@ This also works in the stream (L4) subsystem: when an upstream uses the `tls`
 scheme and configures `tls.client_cert`/`tls.client_key` (or
 `tls.client_cert_id`), APISIX presents the client certificate while
 establishing the TLS connection to the upstream.
+
+## See Also
+
+- [Post-Quantum Cryptography](./post-quantum-cryptography.md) for hybrid TLS 1.3 key exchange (`X25519MLKEM768`) support in Apache APISIX 3.20.0 and later.
