@@ -38,7 +38,7 @@ Hybrid post-quantum key exchange depends on **OpenSSL 3.5 or newer** bundled ins
 
 | Apache APISIX Version | Bundled `apisix-runtime` | OpenSSL Version | Default PQC Status |
 | --- | --- | --- | --- |
-| `3.20.0` and later | `1.4.2`+ | `3.5.9`+ | Enabled by default (`X25519MLKEM768` in TLS 1.3) |
+| `3.20.0` and later | `1.4.2+` | `3.5.9+` | Enabled by default (`X25519MLKEM768` in TLS 1.3) |
 | `3.19.0` and earlier | `1.3.x` and earlier | `3.4.x` / `3.2.x` | Not available; upgrade to `3.20.0` or later |
 
 :::note
@@ -51,9 +51,9 @@ If you build APISIX from source against a custom OpenResty or OpenSSL installati
 
 | Connection Hop | TLS Implementation | Hybrid PQC Key Exchange | Notes |
 | --- | --- | --- | --- |
-| Client to APISIX (HTTPS / TLS 1.3) | OpenSSL `3.5.9`+ | `X25519MLKEM768` (default) | Requires `TLSv1.3` in `apisix.ssl.ssl_protocols` (enabled by default). |
-| APISIX to Upstream (HTTPS / TLS 1.3) | OpenSSL `3.5.9`+ | `X25519MLKEM768` (default) | Negotiated when the upstream supports TLS 1.3 and `X25519MLKEM768`; otherwise falls back automatically. |
-| APISIX to etcd (HTTPS / mTLS) | OpenSSL `3.5.9`+ and etcd Go `crypto/tls` | `X25519MLKEM768` when etcd runs on Go 1.24+ | Falls back to classical curves with older etcd binaries. |
+| Client to APISIX (HTTPS / TLS 1.3) | OpenSSL `3.5.9+` | `X25519MLKEM768` (default) | Requires `TLSv1.3` in `apisix.ssl.ssl_protocols` (enabled by default). |
+| APISIX to Upstream (HTTPS / TLS 1.3) | OpenSSL `3.5.9+` | `X25519MLKEM768` (default) | Negotiated when the upstream supports TLS 1.3 and `X25519MLKEM768`; otherwise falls back automatically. |
+| APISIX to etcd (HTTPS / mTLS) | OpenSSL `3.5.9+` and etcd Go `crypto/tls` | `X25519MLKEM768` when etcd runs on Go 1.24+ | Falls back to classical curves with older etcd binaries. |
 
 ## Scope
 
@@ -113,7 +113,7 @@ nginx_config:
     proxy_ssl_conf_command Groups X25519:prime256v1:secp384r1;
 ```
 
-For L4 Stream TLS routes, place the equivalent directives in `nginx_config.stream_configuration_snippet`.
+For TLS-terminating or TLS-originating (`scheme: tls`) L4 Stream routes, place the equivalent directives in `nginx_config.stream_configuration_snippet` (`tls_passthrough` routes forward the raw handshake untouched).
 
 To explicitly prioritize `X25519MLKEM768` with classical fallbacks:
 
@@ -121,12 +121,14 @@ To explicitly prioritize `X25519MLKEM768` with classical fallbacks:
 nginx_config:
   http_server_configuration_snippet: |
     ssl_ecdh_curve X25519MLKEM768:X25519:prime256v1:secp384r1;
-    proxy_ssl_conf_command Groups X25519MLKEM768:X25519:prime256v1:secp384r1;
+    # Prefix both X25519MLKEM768 and X25519 with `*` so OpenSSL 3.5+ sends both
+    # key shares in ClientHello and avoids a HelloRetryRequest on classical-only upstreams:
+    proxy_ssl_conf_command Groups *X25519MLKEM768:*X25519:prime256v1:secp384r1;
 ```
 
 :::note
 
-`proxy_ssl_conf_command` applies to NGINX `proxy_pass` HTTPS upstreams. For `grpcs://` upstreams (`grpc_pass`), also add `grpc_ssl_conf_command Groups X25519:prime256v1:secp384r1;` in `http_server_configuration_snippet`. For the HTTPS Admin API listener, add `ssl_ecdh_curve` in `nginx_config.http_admin_configuration_snippet`.
+`proxy_ssl_conf_command` applies only to NGINX `proxy_pass` HTTPS upstreams. For `grpcs://` upstreams (`grpc_pass`), also add `grpc_ssl_conf_command Groups X25519:prime256v1:secp384r1;` in `http_server_configuration_snippet`. For APISIX-to-etcd HTTPS/mTLS and other OpenResty Lua cosocket connections (such as `wss://` upstreams, `openid-connect`, or `lua-resty-http` plugins), add `lua_ssl_conf_command Groups X25519:prime256v1:secp384r1;` in `nginx_config.http_configuration_snippet` (and in `nginx_config.stream_configuration_snippet` if Stream proxy is enabled). For the HTTPS Admin API listener, add `ssl_ecdh_curve` in `nginx_config.http_admin_configuration_snippet`.
 
 :::
 
@@ -137,8 +139,8 @@ Adding an `ML-KEM-768` key share enlarges the TLS 1.3 `ClientHello` from roughly
 1. Run a comparative handshake test against the affected upstream from the APISIX host:
 
    ```shell
-   openssl s_client -connect "<upstream-host>:443" -tls1_3 -groups X25519MLKEM768 -brief </dev/null
-   openssl s_client -connect "<upstream-host>:443" -tls1_3 -groups X25519 -brief </dev/null
+   openssl s_client -connect "<upstream-host>:443" -servername "<upstream-sni>" -tls1_3 -groups X25519MLKEM768 -brief </dev/null
+   openssl s_client -connect "<upstream-host>:443" -servername "<upstream-sni>" -tls1_3 -groups X25519 -brief </dev/null
    ```
 
 2. If `X25519` succeeds while `X25519MLKEM768` times out or resets, upgrade or reconfigure the intermediate network device to allow multi-packet TLS 1.3 `ClientHello` messages.
