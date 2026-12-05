@@ -542,6 +542,9 @@ function _M.run(route, ctx, plugin_funcs)
         end
 
         local _, run = plugin_funcs("before_proxy")
+        if ctx._resp_source == "apisix" or ctx.stream_rejected_code then
+            return
+        end
         -- always recreate request as the request may be changed by plugins
         if run or header_changed then
             balancer.recreate_request()

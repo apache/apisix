@@ -615,10 +615,15 @@ location /t {
                     phase = "before_proxy",
                     functions = {
                         [[return function(conf, ctx)
-                            if ngx.var.http_x_abort_retry == "1"
-                               and (ctx.balancer_try_count or 0) > 1
-                            then
+                            if (ctx.balancer_try_count or 0) <= 1 then
+                                return
+                            end
+                            local mode = ngx.var.http_x_abort_retry
+                            if mode == "1" then
                                 return require("apisix.core").response.exit(503)
+                            elseif mode == "raw" then
+                                ngx.status = 503
+                                return ngx.exit(503)
                             end
                         end]],
                     },
@@ -693,6 +698,22 @@ location /t {
             end
         end
         assert(saw_retry_abort, "expected at least one retry to abort with 503 in before_proxy")
+
+        local saw_raw_retry_abort = false
+        for _ = 1, 6 do
+            local httpc = http.new()
+            local res = assert(httpc:request_uri(uri, {
+                method = "GET",
+                headers = { ["X-Abort-Retry"] = "raw" },
+                keepalive = false,
+            }))
+            if res.status == 503 then
+                saw_raw_retry_abort = true
+            else
+                assert(res.status == 200, "unexpected status: " .. tostring(res.status))
+            end
+        end
+        assert(saw_raw_retry_abort, "expected at least one retry to abort via raw ngx.exit(503)")
         ngx.sleep(0.5)
 
         local list = healthcheck.get_target_list(NAME, SHM) or {}

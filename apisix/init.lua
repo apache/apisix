@@ -1502,17 +1502,27 @@ end
 
 
 local function get_last_upstream_status(up_status)
-    if not up_status then
+    if not up_status or #up_status < 3 then
         return nil
     end
-    if #up_status == 3 then
-        return tonumber(up_status)
+
+    -- NGINX appends ", <status>" across retries and " : " when a retry aborts
+    -- inside balancer_by_lua without contacting the newly picked peer
+    -- (e.g. "502 : "), or "-" when no upstream response status was received.
+    -- Only parse a trailing 3-digit status belonging to the final attempt.
+    local b1, b2, b3 = str_byte(up_status, -3, -1)
+    if b1 < 48 or b1 > 57 or b2 < 48 or b2 > 57 or b3 < 48 or b3 > 57 then
+        return nil
     end
-    local last
-    for token in up_status:gmatch("[^%s,:]+") do
-        last = token
+
+    if #up_status > 3 then
+        local sep = str_byte(up_status, -4)
+        if sep ~= 32 and sep ~= 44 and sep ~= 58 then
+            return nil
+        end
     end
-    return last and tonumber(last) or nil
+
+    return (b1 - 48) * 100 + (b2 - 48) * 10 + (b3 - 48)
 end
 
 
