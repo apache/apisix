@@ -722,7 +722,7 @@ lua entry thread aborted
 
 
 
-=== TEST 7: stream exhausted retry picker does not double-report passive TCP failure in stream_log_phase
+=== TEST 7: stream exhausted retry picker neither double-reports nor poisons subsequent healthy stream checks
 --- stream_conf_enable
 --- config
 location /t {
@@ -752,7 +752,7 @@ location /t {
             },
         }) < 300)
 
-        local function hit_stream()
+        local function hit_dead_stream()
             local sock = ngx.socket.tcp()
             sock:settimeout(1000)
             local ok = sock:connect("127.0.0.1", 1985)
@@ -763,27 +763,100 @@ location /t {
             end
         end
 
-        -- Seed stream checker creation on 1s manager timer + resty.events sync.
-        ngx.sleep(0.3)
-        hit_stream()
+        -- Seed stream_routes/7 checker creation on 1s manager timer + resty.events sync.
+        ngx.sleep(0.5)
+        hit_dead_stream()
         ngx.sleep(2.5)
 
         -- One stream connection with retries=2 across 2 dead nodes exhausts the
-        -- picker on try 3 (failed to pick server -> exit 502 with balancer_peer_set=false).
-        hit_stream()
+        -- picker on try 3 (exit 502 with balancer_peer_set=false): stream_log_phase
+        -- must not log "enabled healthcheck passive" or poison global ngx.status.
+        hit_dead_stream()
+        ngx.sleep(0.5)
+        assert(t('/apisix/admin/stream_routes/7', ngx.HTTP_DELETE) < 300)
         ngx.sleep(0.5)
 
-        t('/apisix/admin/stream_routes/7', ngx.HTTP_DELETE)
-        ngx.say("stream exhausted retry handled")
+        -- Verify subsequent healthy stream session on 1995 observes ngx.status == 200
+        -- in stream_log_phase rather than a rawset ngx.status = 502 on global ngx.
+        assert(t('/apisix/admin/stream_routes/8', ngx.HTTP_PUT, {
+            remote_addr = "127.0.0.1",
+            upstream = {
+                type = "roundrobin",
+                retries = 0,
+                nodes = {
+                    ["127.0.0.1:1995"] = 1,
+                },
+                checks = {
+                    active = {
+                        type = "tcp",
+                        healthy = { interval = 100, successes = 1 },
+                        unhealthy = { interval = 100, tcp_failures = 254 },
+                    },
+                    passive = {
+                        type = "tcp",
+                        unhealthy = { tcp_failures = 1 },
+                    },
+                },
+            },
+        }) < 300)
+
+        local function hit_healthy_stream()
+            local sock = ngx.socket.tcp()
+            sock:settimeout(2000)
+            local ok = sock:connect("127.0.0.1", 1985)
+            if not ok then
+                return nil
+            end
+            local sent = sock:send("m")
+            if not sent then
+                sock:close()
+                return nil
+            end
+            local data = sock:receive()
+            sock:close()
+            return data
+        end
+
+        local seeded8 = false
+        local seed_until = ngx.now() + 5
+        while ngx.now() < seed_until do
+            if hit_healthy_stream() == "hello world" then
+                seeded8 = true
+                break
+            end
+            ngx.sleep(0.1)
+        end
+        assert(seeded8, "stream_routes/8 did not match")
+        ngx.sleep(2.5)
+
+        local ok_healthy = 0
+        for _ = 1, 3 do
+            if hit_healthy_stream() == "hello world" then
+                ok_healthy = ok_healthy + 1
+            end
+        end
+        ngx.sleep(0.5)
+        t('/apisix/admin/stream_routes/8', ngx.HTTP_DELETE)
+
+        ngx.say("healthy stream responses: ", ok_healthy)
     }
 }
 --- request
 GET /t
 --- response_body
-stream exhausted retry handled
+healthy stream responses: 3
 --- error_log
 failed to pick server: failed to find valid upstream server, all upstream servers tried
---- no_error_log
+unhealthy TCP increment
+--- grep_error_log eval
+qr/(create new checker: table: 0x|enabled healthcheck passive)/
+--- grep_error_log_out
+create new checker: table: 0x
+create new checker: table: 0x
 enabled healthcheck passive
+enabled healthcheck passive
+enabled healthcheck passive
+--- no_error_log
+unhealthy TCP increment (1/1) for '127.0.0.1(127.0.0.1:1995)'
 lua entry thread aborted
---- timeout: 15
+--- timeout: 25
