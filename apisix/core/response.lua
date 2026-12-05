@@ -25,8 +25,9 @@ local ngx = ngx
 local arg = ngx.arg
 local ngx_print = ngx.print
 local ngx_header = ngx.header
+local is_http = ngx.config.subsystem == "http"
 local ngx_add_header
-if ngx.config.subsystem == "http" then
+if is_http then
     local ngx_resp = require "ngx.resp"
     ngx_add_header = ngx_resp.add_header
 end
@@ -104,7 +105,7 @@ function resp_exit(code, ...)
             code, body, headers = callback_func(code, body, headers, callback_conf)
         end
 
-        if code then
+        if code and is_http then
             ngx.status = code
         end
         if headers and table.nkeys(headers) > 0 then
@@ -136,7 +137,7 @@ function resp_exit(code, ...)
         return
     end
 
-    if code then
+    if code and is_http then
         ngx.status = code
     end
 
