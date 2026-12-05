@@ -17,7 +17,7 @@
 use t::APISIX 'no_plan';
 
 repeat_each(1);
-log_level('warn');
+log_level('info');
 no_root_location();
 no_shuffle();
 workers(2);
@@ -152,7 +152,7 @@ version unchanged on noop: true
 targets after shrink: 2
 200 responses: 40
 --- no_error_log
-releasing existing checker:
+try to release checker:
 trying to remove an unknown target
 failed to run timer_create_checker
 failed to run timer_working_pool_check

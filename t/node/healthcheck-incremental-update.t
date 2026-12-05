@@ -949,6 +949,7 @@ lua entry thread aborted
 
 
 === TEST 14: DNS-discovered multi-IP domain tracks per-IP health across in-place checks updates
+--- log_level: info
 --- extra_yaml_config
 discovery:
   dns:
@@ -1008,15 +1009,18 @@ location /t {
         end
 
         assert(put_dns_route(1) < 300)
+        local seeded = false
         local seed_until = ngx.now() + 5
         while ngx.now() < seed_until do
             local httpc = http.new()
             local res = httpc:request_uri(uri, { method = "GET", keepalive = false })
             if res and res.status ~= 404 then
+                seeded = true
                 break
             end
             ngx.sleep(0.05)
         end
+        assert(seeded, "DNS route did not match /multi-ip-echo")
 
         local deadline = ngx.now() + 10
         local converged = false
@@ -1052,7 +1056,7 @@ location /t {
             end
         end
 
-        ngx.sleep(2)
+        ngx.sleep(2.5)
         for _ = 1, 10 do
             local httpc = http.new()
             local res = assert(httpc:request_uri(uri, { method = "GET", keepalive = false }))
@@ -1079,8 +1083,12 @@ GET /t
 --- response_body
 healthy ip responses: 30
 dead ip stayed unhealthy: true
+--- grep_error_log eval
+qr/create new checker: table: 0x|reused checker with incremental targets: table: 0x/
+--- grep_error_log_out
+create new checker: table: 0x
+reused checker with incremental targets: table: 0x
 --- no_error_log
-releasing existing checker:
 failed to run timer_working_pool_check
 failed to run timer_create_checker
 lua entry thread aborted
@@ -1089,6 +1097,7 @@ lua entry thread aborted
 
 
 === TEST 15: probe timeout with interval < timeout preserves unhealthy state across live updates
+--- log_level: info
 --- config
 location /t {
     content_by_lua_block {
@@ -1143,14 +1152,17 @@ location /t {
 
         -- interval (1s) < timeout (1.5s) overlaps timer ticks with a stalled probe.
         assert(put_timeout_route(1.5, 1, nil) < 300)
+        local seeded = false
         local seed_until = ngx.now() + 5
         while ngx.now() < seed_until do
             local code = t('/server_port', ngx.HTTP_GET)
             if code ~= 404 then
+                seeded = true
                 break
             end
             ngx.sleep(0.05)
         end
+        assert(seeded, "timeout route did not match /server_port")
 
         local deadline = ngx.now() + 12
         local timed_out = false
@@ -1222,8 +1234,12 @@ both healthy backends served: true
 --- error_log
 failed to receive status line from '127.0.0.1 (127.0.0.1:1986)': timeout
 unhealthy TIMEOUT increment (1/1) for '127.0.0.1(127.0.0.1:1986)'
+--- grep_error_log eval
+qr/create new checker: table: 0x|reused checker with incremental targets: table: 0x/
+--- grep_error_log_out
+create new checker: table: 0x
+reused checker with incremental targets: table: 0x
 --- no_error_log
-releasing existing checker:
 failed to run timer_working_pool_check
 failed to run timer_create_checker
 lua entry thread aborted
@@ -1232,13 +1248,14 @@ lua entry thread aborted
 
 
 === TEST 16: in-flight slow active probes do not resurrect shrunk targets or crash deleted checkers
+--- log_level: info
 --- upstream_server_config
 location = /slow-probe-shrink {
     content_by_lua_block {
         if ngx.var.server_port == "1981" then
             local shm = ngx.shared["upstream-healthcheck"]
             shm:set("test16:shrink_inflight", true)
-            local deadline = ngx.now() + 6
+            local deadline = ngx.now() + 10
             while ngx.now() < deadline and not shm:get("test16:shrink_release") do
                 ngx.sleep(0.05)
             end
@@ -1251,7 +1268,7 @@ location = /slow-probe-delete {
     content_by_lua_block {
         local shm = ngx.shared["upstream-healthcheck"]
         shm:set("test16:del_inflight", true)
-        local deadline = ngx.now() + 6
+        local deadline = ngx.now() + 10
         while ngx.now() < deadline and not shm:get("test16:del_release") do
             ngx.sleep(0.05)
         end
@@ -1299,7 +1316,7 @@ location /t {
                         active = {
                             type = "http",
                             http_path = "/slow-probe-shrink",
-                            timeout = 8,
+                            timeout = 12,
                             healthy = { interval = 1, successes = 1 },
                             unhealthy = { interval = 1, http_failures = 1 },
                         },
@@ -1356,7 +1373,7 @@ location /t {
                     active = {
                         type = "http",
                         http_path = "/slow-probe-delete",
-                        timeout = 8,
+                        timeout = 12,
                         healthy = { interval = 1, successes = 1 },
                         unhealthy = { interval = 1, http_failures = 1 },
                     },
@@ -1376,6 +1393,11 @@ location /t {
         -- Let timer_working_pool_check run delayed_clear + stop while probe is stalled.
         ngx.sleep(2.2)
         shm:set("test16:del_release", true)
+        ngx.sleep(0.3)
+        -- Force full LuaJIT GC so any unanchored stopped checker would be collected
+        -- from weak `hcs` before the 10s delayed_clear purge runs.
+        collectgarbage("collect")
+        collectgarbage("collect")
         -- Poll past DELAYED_CLEAR_TIMEOUT (10s) + CLEANUP_INTERVAL (2.5s).
         local r2_state_key = "lua-resty-healthcheck:upstream#/apisix/routes/2"
                              .. ":state:127.0.0.1:1981:127.0.0.1"
@@ -1405,4 +1427,4 @@ try to release checker:
 failed to run timer_working_pool_check
 failed to run timer_create_checker
 lua entry thread aborted
---- timeout: 35
+--- timeout: 45

@@ -204,10 +204,13 @@ expanded L4 ok: 20
 both healthy L4 backends served: true
 dead L4 stayed unhealthy: true
 shrunk L4 ok: 10
---- error_log
-reused checker with incremental targets:
+--- grep_error_log eval
+qr/create new checker: table: 0x|reused checker with incremental targets: table: 0x/
+--- grep_error_log_out
+create new checker: table: 0x
+reused checker with incremental targets: table: 0x
+reused checker with incremental targets: table: 0x
 --- no_error_log
-releasing existing checker:
 trying to remove an unknown target
 failed to run timer_working_pool_check
 failed to run timer_create_checker

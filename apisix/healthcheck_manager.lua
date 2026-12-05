@@ -43,9 +43,13 @@ local working_pool = {}
 local waiting_pool = {}
 
 local DELAYED_CLEAR_TIMEOUT = 10
+local DELAYED_CLEAR_ANCHOR_TIMEOUT = DELAYED_CLEAR_TIMEOUT + 6
 local YIELD_BATCH = 32
 local RETRY_ERR_LOG_INTERVAL = 60
 local healthcheck_shdict_name = "upstream-healthcheck"
+-- checker -> expiry timestamp so weak `hcs` in resty.healthcheck retains
+-- stopped checkers until delayed_clear() sweeps their shm entries.
+local releasing_pool = {}
 local is_http = ngx.config and ngx.config.subsystem == "http"
 local scheme_to_port = {
     http = 80,
@@ -419,7 +423,22 @@ local function timer_create_checker()
 end
 
 
+local function sweep_releasing_pool()
+    if core.table.nkeys(releasing_pool) == 0 then
+        return
+    end
+
+    local now = ngx_now()
+    for checker, expire_at in pairs(releasing_pool) do
+        if expire_at <= now then
+            releasing_pool[checker] = nil
+        end
+    end
+end
+
+
 local function timer_working_pool_check()
+    sweep_releasing_pool()
     if core.table.nkeys(working_pool) == 0 then
         return
     end
@@ -496,6 +515,7 @@ local function timer_working_pool_check()
                 item.checker.dead = true
                 item.checker:delayed_clear(DELAYED_CLEAR_TIMEOUT)
                 item.checker:stop()
+                releasing_pool[item.checker] = ngx_now() + DELAYED_CLEAR_ANCHOR_TIMEOUT
                 core.log.info("try to release checker: ", tostring(item.checker),
                               " for resource: ", resource_path,
                               " and version : ", item.version)
