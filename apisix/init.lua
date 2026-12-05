@@ -1501,14 +1501,33 @@ function _M.http_body_filter_phase()
 end
 
 
+local function get_last_upstream_status(up_status)
+    if not up_status then
+        return nil
+    end
+    if #up_status == 3 then
+        return tonumber(up_status)
+    end
+    local last
+    for token in up_status:gmatch("[^%s,:]+") do
+        last = token
+    end
+    return last and tonumber(last) or nil
+end
+
+
 local function healthcheck_passive(api_ctx)
     local checker = api_ctx.up_checker
     if not checker then
         return
     end
 
+    if not api_ctx.proxy_passed or not api_ctx.balancer_ip then
+        return
+    end
+
     local up_conf = api_ctx.upstream_conf
-    local passive = up_conf.checks and up_conf.checks.passive
+    local passive = up_conf and up_conf.checks and up_conf.checks.passive
     if not passive then
         return
     end
@@ -1519,18 +1538,20 @@ local function healthcheck_passive(api_ctx)
     local port = up_conf.checks and up_conf.checks.active
                  and up_conf.checks.active.port or api_ctx.balancer_port
 
-    local resp_status = ngx.status
-
     if not is_http then
         -- 200 is the only success status code for TCP
-        if resp_status ~= 200 then
+        if ngx.status ~= 200 then
             checker:report_tcp_failure(api_ctx.balancer_ip, port, host, nil, "passive")
         end
         return
     end
 
-    local http_statuses = passive and passive.healthy and
-                          passive.healthy.http_statuses
+    local resp_status = get_last_upstream_status(ngx_var.upstream_status)
+    if not resp_status then
+        return
+    end
+
+    local http_statuses = passive.healthy and passive.healthy.http_statuses
     core.log.info("passive.healthy.http_statuses: ",
                   core.json.delay_encode(http_statuses))
     if http_statuses then
@@ -1544,8 +1565,7 @@ local function healthcheck_passive(api_ctx)
         end
     end
 
-    http_statuses = passive and passive.unhealthy and
-                    passive.unhealthy.http_statuses
+    http_statuses = passive.unhealthy and passive.unhealthy.http_statuses
     core.log.info("passive.unhealthy.http_statuses: ",
                   core.json.delay_encode(http_statuses))
     if not http_statuses then
