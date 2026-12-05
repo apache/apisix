@@ -38,7 +38,7 @@ Apache APISIX 3.20.0 及以上版本默认在 TLS 1.3 连接中启用混合后�
 
 | Apache APISIX 版本 | 内置 `apisix-runtime` | OpenSSL 版本 | 默认 PQC 状态 |
 | --- | --- | --- | --- |
-| `3.20.0` 及以上 | `1.4.2`+ | `3.5.9`+ | 默认启用（TLS 1.3 `X25519MLKEM768`） |
+| `3.20.0` 及以上 | `1.4.2+` | `3.5.9+` | 默认启用（TLS 1.3 `X25519MLKEM768`） |
 | `3.19.0` 及更早版本 | `1.3.x` 及更早 | `3.4.x` / `3.2.x` | 不支持，需升级至 `3.20.0` 或更高版本 |
 
 :::note
@@ -51,9 +51,9 @@ Apache APISIX 3.20.0 及以上版本默认在 TLS 1.3 连接中启用混合后�
 
 | 通信链路 | TLS 实现 | 混合 PQC 密钥交换 | 说明 |
 | --- | --- | --- | --- |
-| 客户端到 APISIX（HTTPS / TLS 1.3） | OpenSSL `3.5.9`+ | `X25519MLKEM768`（默认） | 需在 `apisix.ssl.ssl_protocols` 中开启 `TLSv1.3`（默认已开启）。 |
-| APISIX 到上游服务（HTTPS / TLS 1.3） | OpenSSL `3.5.9`+ | `X25519MLKEM768`（默认） | 当上游支持 TLS 1.3 与 `X25519MLKEM768` 时自动协商，否则自动回退。 |
-| APISIX 到 etcd（HTTPS / mTLS） | OpenSSL `3.5.9`+ 与 etcd Go `crypto/tls` | etcd 运行于 Go 1.24+ 时协商 `X25519MLKEM768` | 若 etcd 基于较早 Go 版本构建，则自动回退到经典曲线。 |
+| 客户端到 APISIX（HTTPS / TLS 1.3） | OpenSSL `3.5.9+` | `X25519MLKEM768`（默认） | 需在 `apisix.ssl.ssl_protocols` 中开启 `TLSv1.3`（默认已开启）。 |
+| APISIX 到上游服务（HTTPS / TLS 1.3） | OpenSSL `3.5.9+` | `X25519MLKEM768`（默认） | 当上游支持 TLS 1.3 与 `X25519MLKEM768` 时自动协商，否则自动回退。 |
+| APISIX 到 etcd（HTTPS / mTLS） | OpenSSL `3.5.9+` 与 etcd Go `crypto/tls` | etcd 运行于 Go 1.24+ 时协商 `X25519MLKEM768` | 若 etcd 基于较早 Go 版本构建，则自动回退到经典曲线。 |
 
 ## 适用范围
 
@@ -113,7 +113,7 @@ nginx_config:
     proxy_ssl_conf_command Groups X25519:prime256v1:secp384r1;
 ```
 
-对于 L4 Stream TLS 路由，可在 `nginx_config.stream_configuration_snippet` 中设置相应指令。
+对于终结 TLS 或向上游发起 TLS（`scheme: tls`）的 L4 Stream 路由，可在 `nginx_config.stream_configuration_snippet` 中设置相应指令（`tls_passthrough` 路由会透传原始握手，不受这些指令影响）。
 
 如需显式优先启用 `X25519MLKEM768` 并保留经典曲线回退：
 
@@ -121,12 +121,13 @@ nginx_config:
 nginx_config:
   http_server_configuration_snippet: |
     ssl_ecdh_curve X25519MLKEM768:X25519:prime256v1:secp384r1;
-    proxy_ssl_conf_command Groups X25519MLKEM768:X25519:prime256v1:secp384r1;
+    # 使用 `*` 前缀同时发送 X25519MLKEM768 与 X25519 密钥共享，避免访问仅支持经典曲线的上游时触发 HelloRetryRequest：
+    proxy_ssl_conf_command Groups *X25519MLKEM768:*X25519:prime256v1:secp384r1;
 ```
 
 :::note
 
-`proxy_ssl_conf_command` 适用于 NGINX `proxy_pass` HTTPS 上游；如需限制 `grpcs://` 上游（`grpc_pass`），请在 `http_server_configuration_snippet` 中同步添加 `grpc_ssl_conf_command Groups X25519:prime256v1:secp384r1;`；如需限制 HTTPS Admin API 监听器，请在 `nginx_config.http_admin_configuration_snippet` 中配置 `ssl_ecdh_curve`。
+`proxy_ssl_conf_command` 仅适用于 NGINX `proxy_pass` HTTPS 上游；如需限制 `grpcs://` 上游（`grpc_pass`），请在 `http_server_configuration_snippet` 中同步添加 `grpc_ssl_conf_command Groups X25519:prime256v1:secp384r1;`；如需限制 APISIX 到 etcd 的 HTTPS / mTLS 以及其他 OpenResty Lua cosocket 连接（如 `wss://` 上游、`openid-connect` 或 `lua-resty-http` 插件），请在 `nginx_config.http_configuration_snippet` 中添加 `lua_ssl_conf_command Groups X25519:prime256v1:secp384r1;`（启用 Stream 代理时同步添加到 `nginx_config.stream_configuration_snippet`）；如需限制 HTTPS Admin API 监听器，请在 `nginx_config.http_admin_configuration_snippet` 中配置 `ssl_ecdh_curve`。
 
 :::
 
@@ -137,8 +138,8 @@ nginx_config:
 1. 在 APISIX 宿主机上对目标上游执行对比测试：
 
    ```shell
-   openssl s_client -connect "<upstream-host>:443" -tls1_3 -groups X25519MLKEM768 -brief </dev/null
-   openssl s_client -connect "<upstream-host>:443" -tls1_3 -groups X25519 -brief </dev/null
+   openssl s_client -connect "<upstream-host>:443" -servername "<upstream-sni>" -tls1_3 -groups X25519MLKEM768 -brief </dev/null
+   openssl s_client -connect "<upstream-host>:443" -servername "<upstream-sni>" -tls1_3 -groups X25519 -brief </dev/null
    ```
 
 2. 若 `X25519` 成功而 `X25519MLKEM768` 超时或被重置，请升级或重新配置中间网络设备，允许放行多包 TLS 1.3 `ClientHello`。
