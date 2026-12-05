@@ -180,7 +180,7 @@ end
 -- The schema requires vector_search and defaults redis.index to "ai-cache",
 -- so the validated conf always carries the value.
 local function l2_base(conf)
-    return conf.semantic.vector_search.redis.index
+    return conf.semantic.vector_search.redis.index .. ":v" .. key_mod.version(conf)
 end
 
 

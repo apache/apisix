@@ -107,7 +107,7 @@ __DATA__
             local stream = { messages = {{ role = "user", content = "hi" }}, model = "gpt-4", stream = true }
             local fp_a = key.fingerprint(ctx, base)
             local fp_b = key.fingerprint(ctx, stream)
-            local conf = { cache_key = {} }
+            local conf = { cache_key = { auth_isolation = false } }
             local pt_a = key.partition(conf, ctx, base, nil)
             local pt_b = key.partition(conf, ctx, stream, nil)
             ngx.say((fp_a ~= fp_b) and (pt_a ~= pt_b) and "ISOLATED" or "COLLISION")
@@ -207,7 +207,7 @@ json,sse,nil,nil,nil,nil,true,true,false,true,false
                         "options": { "model": "gpt-4", "stream": true },
                         "override": { "endpoint": "http://127.0.0.1:1980" }
                     },
-                    "ai-cache": { "redis_host": "127.0.0.1", "redis_port": 6379 }
+                    "ai-cache": { "redis_host": "127.0.0.1", "redis_port": 6379, "cache_key": { "auth_isolation": false } }
                 }
             }]])
             if code >= 300 then ngx.status = code end
@@ -264,7 +264,7 @@ data: \[DONE\]
                         "options": { "model": "gpt-4", "stream": true },
                         "override": { "endpoint": "http://127.0.0.1:6724/v1/chat/completions-truncated" }
                     },
-                    "ai-cache": { "redis_host": "127.0.0.1", "redis_port": 6379 }
+                    "ai-cache": { "redis_host": "127.0.0.1", "redis_port": 6379, "cache_key": { "auth_isolation": false } }
                 }
             }]])
             if code >= 300 then ngx.status = code end
@@ -310,7 +310,7 @@ X-AI-Cache-Status: MISS
                         "options": { "model": "gpt-4", "stream": true },
                         "override": { "endpoint": "http://127.0.0.1:1980" }
                     },
-                    "ai-cache": { "redis_host": "127.0.0.1", "redis_port": 6379 }
+                    "ai-cache": { "redis_host": "127.0.0.1", "redis_port": 6379, "cache_key": { "auth_isolation": false } }
                 }
             }]])
             if code >= 300 then ngx.status = code end
@@ -362,7 +362,7 @@ data: \[DONE\]
                         "options": { "model": "gpt-4" },
                         "override": { "endpoint": "http://127.0.0.1:1980" } },
                     "ai-cache": { "redis_host": "127.0.0.1", "redis_port": 6379,
-                        "cache_key": { "share_across_routes": true } } } }]])
+                        "cache_key": { "share_across_routes": true, "auth_isolation": false, "upstream_principal": "test-provider" } } } }]])
             if code >= 300 then ngx.status = code; ngx.say(code); return end
             code = t('/apisix/admin/routes/2', ngx.HTTP_PUT, [[{
                 "uri": "/iso-sse", "plugins": {
@@ -371,7 +371,7 @@ data: \[DONE\]
                         "options": { "model": "gpt-4", "stream": true },
                         "override": { "endpoint": "http://127.0.0.1:1980" } },
                     "ai-cache": { "redis_host": "127.0.0.1", "redis_port": 6379,
-                        "cache_key": { "share_across_routes": true } } } }]])
+                        "cache_key": { "share_across_routes": true, "auth_isolation": false, "upstream_principal": "test-provider" } } } }]])
             ngx.say(code < 300 and "passed" or code)
         }
     }
@@ -458,7 +458,7 @@ Content-Type: application/json
                         "max_response_bytes": 512,
                         "override": { "endpoint": "http://127.0.0.1:6724/v1/chat/completions-runaway" }
                     },
-                    "ai-cache": { "redis_host": "127.0.0.1", "redis_port": 6379 }
+                    "ai-cache": { "redis_host": "127.0.0.1", "redis_port": 6379, "cache_key": { "auth_isolation": false } }
                 }
             }]])
             if code >= 300 then ngx.status = code end
@@ -502,6 +502,7 @@ X-AI-Cache-Status: MISS
                         "options": { "model": "gpt-4o", "stream": true },
                         "override": { "endpoint": "http://127.0.0.1:1980" } },
                     "ai-cache": { "redis_host": "127.0.0.1", "redis_port": 6379,
+                        "cache_key": { "auth_isolation": false },
                         "layers": ["exact","semantic"],
                         "semantic": {
                             "similarity_threshold": 0.9,
@@ -559,7 +560,7 @@ data: \[DONE\]
                             "options": { "model": "gpt-4o"]] .. stream_opt .. [[ },
                             "override": { "endpoint": "http://127.0.0.1:1980" } },
                         "ai-cache": { "redis_host": "127.0.0.1", "redis_port": 6379,
-                            "cache_key": { "share_across_routes": true },
+                            "cache_key": { "share_across_routes": true, "auth_isolation": false, "upstream_principal": "test-provider" },
                             "layers": ["exact","semantic"],
                             "semantic": {
                                 "similarity_threshold": 0.9,
@@ -636,7 +637,7 @@ Content-Type: application/json
                         "max_response_bytes": 256,
                         "override": { "endpoint": "http://127.0.0.1:1980" }
                     },
-                    "ai-cache": { "redis_host": "127.0.0.1", "redis_port": 6379 }
+                    "ai-cache": { "redis_host": "127.0.0.1", "redis_port": 6379, "cache_key": { "auth_isolation": false } }
                 }
             }]])
             if code >= 300 then ngx.status = code end
@@ -684,7 +685,7 @@ X-AI-Cache-Status: MISS
                 var = { route_id = "1" },
             }
             local msgs = {{ role = "user", content = "hi" }}
-            local conf = { cache_key = {} }
+            local conf = { cache_key = { auth_isolation = false } }
             local function fp(stream_val)
                 local body = { messages = msgs, model = "gpt-4" }
                 if stream_val ~= nil then body.stream = stream_val end
@@ -718,7 +719,7 @@ CANONICAL
                         "options": { "model": "gpt-4", "stream": true },
                         "override": { "endpoint": "http://127.0.0.1:6724/v1/chat/completions-error-sse" }
                     },
-                    "ai-cache": { "redis_host": "127.0.0.1", "redis_port": 6379 }
+                    "ai-cache": { "redis_host": "127.0.0.1", "redis_port": 6379, "cache_key": { "auth_isolation": false } }
                 }
             }]])
             if code >= 300 then ngx.status = code end
@@ -780,7 +781,7 @@ plugins:
                              "override":{"endpoint":"http://127.0.0.1:6724/v1/chat/completions-flaky-once"}}
                         ]
                     },
-                    "ai-cache": { "redis_host": "127.0.0.1", "redis_port": 6379 }
+                    "ai-cache": { "redis_host": "127.0.0.1", "redis_port": 6379, "cache_key": { "auth_isolation": false } }
                 }
             }]])
             if code >= 300 then ngx.status = code end
@@ -855,7 +856,7 @@ data: \[DONE\]
                         "override": { "endpoint": "http://127.0.0.1:1980" },
                         "ssl_verify": false
                     },
-                    "ai-cache": { "redis_host": "127.0.0.1", "redis_port": 6379 }
+                    "ai-cache": { "redis_host": "127.0.0.1", "redis_port": 6379, "cache_key": { "auth_isolation": false } }
                 }
             }]])
             if code >= 300 then ngx.status = code end
