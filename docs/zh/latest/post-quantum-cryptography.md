@@ -15,7 +15,7 @@ keywords:
   - FIPS 203
   - TLS 1.3
   - OpenSSL 3.5
-description: 了解 Apache APISIX API 网关 3.20.0+ 如何默认支持抗量子与后量子 TLS 1.3 混合密钥交换（X25519MLKEM768）、验证协商组并排查兼容性。
+description: 了解 Apache APISIX API 网关 3.20.0+ 默认抗量子与后量子 TLS 1.3（X25519MLKEM768）验证与排查。
 ---
 
 <!--
