@@ -101,19 +101,19 @@ export ADMIN_KEY=your-secure-api-key
 
 访问 Dashboard，以 `http://127.0.0.1:9180/ui` 为例。
 
-在未配置 Admin API Key 时，设置模态框将会弹出：
+首次访问 Dashboard 时，设置模态框将会弹出：
 
 ![Apache APISIX Dashboard - Need Admin Key](../../assets/images/dashboard-need-admin-key.png)
 
-如果不小心关闭了设置模态框，也可以点击导航栏右侧的按钮 <img src="../../assets/images/dashboard-settings-btn-icon.png" alt="Apache APISIX Dashboard - Settings btn icon" width="25px" /> 再次打开。
+如果跳过了设置模态框，也可以点击导航栏右侧的按钮 <img src="../../assets/images/dashboard-settings-btn-icon.png" alt="Apache APISIX Dashboard - Settings btn icon" width="25px" /> 再次打开。
 
 ![Apache APISIX Dashboard - Reopen Settings Modal](../../assets/images/dashboard-reopen-settings-modal.png)
 
-接下来，填入上一小节中配置的 Admin API Key，Dashboard 会自动发起请求。如配置错误，Dashboard 仍将在右上角显示 `failed to check token`：
+接下来，填入上一小节中配置的 Admin API Key，然后点击 `Confirm`。如配置错误，设置模态框保持打开，并在输入框下方显示 `The Admin API rejected the Admin Key.`：
 
 ![Apache APISIX Dashboard - Admin Key is wrong](../../assets/images/dashboard-admin-key-is-wrong.png)
 
-如配置正确，Dashboard 将不再显示 `failed to check token`。此时，点击 `X` 或空白处，关闭设置模态框，即可正常使用。
+如配置正确，设置模态框将自动关闭，即可正常使用 Dashboard：
 
 ![Apache APISIX Dashboard - Admin Key is correct](../../assets/images/dashboard-admin-key-is-correct.png)
 

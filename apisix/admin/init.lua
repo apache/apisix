@@ -96,7 +96,8 @@ local function check_token(ctx)
 
     local req_token = ctx.var.arg_api_key or ctx.var.http_x_api_key
                       or ctx.var.cookie_x_api_key
-    if not req_token then
+    -- an empty token, such as `?api_key=` or an empty X-API-KEY header, is no token
+    if not req_token or req_token == "" then
         return false, "missing apikey"
     end
 
@@ -231,6 +232,11 @@ local function run()
     if req_body then
         local data, err = core.json.decode(req_body)
         if err then
+            if resource.sensitive_body and resource.sensitive_body(seg_id) then
+                core.log.error("invalid request body of ", seg_res, "/", seg_id, ", err: ", err)
+                core.response.exit(400, {error_msg = "invalid request body: " .. err})
+            end
+
             core.log.error("invalid request body: ", req_body, " err: ", err)
             core.response.exit(400, {error_msg = "invalid request body: " .. err,
                                      req_body = req_body})

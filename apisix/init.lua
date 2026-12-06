@@ -48,6 +48,9 @@ local debug           = require("apisix.debug")
 local pubsub_kafka    = require("apisix.pubsub.kafka")
 local resource        = require("apisix.resource")
 local trusted_addresses_util = require("apisix.utils.trusted-addresses")
+local session_ticket_state = require("apisix.session_ticket.state")
+local session_ticket_consumer = require("apisix.ssl.session_ticket")
+local session_ticket_generator = require("apisix.plugins.ssl-session-ticket.generator")
 local tracer          = require("apisix.tracer")
 
 local discovery = require("apisix.discovery.init").discovery
@@ -113,6 +116,9 @@ function _M.http_init(args)
         end
     end
 
+    -- best effort, init_worker retries and reports a failure
+    session_ticket_state.init()
+
     xrpc.init()
 end
 
@@ -148,6 +154,8 @@ function _M.http_init_worker()
 
     require("apisix.debug").init_worker()
 
+    session_ticket_state.init_worker()
+
     if core.config.init_worker then
         local ok, err = core.config.init_worker()
         if not ok then
@@ -157,6 +165,8 @@ function _M.http_init_worker()
     end
 
     plugin.init_worker()
+    session_ticket_consumer.init_worker()
+    session_ticket_generator.init_worker()
     router.http_init_worker()
     require("apisix.http.service").init_worker()
     plugin_config.init_worker()
@@ -191,6 +201,7 @@ end
 
 
 function _M.http_exit_worker()
+    session_ticket_consumer.exit_worker()
     -- TODO: we can support stream plugin later - currently there is not `destroy` method
     -- in stream plugins
     plugin.exit_worker()
@@ -210,6 +221,9 @@ end
 
 
 function _M.ssl_client_hello_phase()
+    -- the session ticket keys of this connection follow its context
+    session_ticket_consumer.client_hello()
+
     local sni, err = apisix_ssl.server_name(true)
     if not sni or type(sni) ~= "string" then
         local advise = "please check if the client requests via IP or uses an outdated " ..
@@ -1011,8 +1025,7 @@ function _M.http_access_phase()
     end
     match_span:finish(ngx_ctx)
 
-    core.log.info("matched route: ",
-                  core.json.delay_encode(api_ctx.matched_route, true))
+    core.log.info("matched route: ", api_ctx.matched_route.value.id)
 
     local enable_websocket = route.value.enable_websocket
 
@@ -1083,6 +1096,7 @@ function _M.http_access_phase()
                 end
             end
 
+            local route_plugins = route.value.plugins
             route, changed = plugin.merge_consumer_route(
                 route,
                 api_ctx.consumer,
@@ -1096,10 +1110,10 @@ function _M.http_access_phase()
             if changed then
                 api_ctx.matched_route = route
                 core.table.clear(api_ctx.plugins)
-                local phase = "rewrite_in_consumer"
-                api_ctx.plugins = plugin.filter(api_ctx, route, api_ctx.plugins, nil, phase)
-                -- rerun rewrite phase for newly added plugins in consumer
-                plugin.run_plugin(phase, api_ctx.plugins, api_ctx)
+                api_ctx.plugins = plugin.filter(api_ctx, route, api_ctx.plugins)
+                api_ctx.plugins_before_consumer_merge = route_plugins
+                plugin.run_plugin("rewrite_in_consumer", api_ctx.plugins, api_ctx)
+                api_ctx.plugins_before_consumer_merge = nil
             end
         end
         plugin.run_global_rules(api_ctx, global_rules, conf_version, "access")
@@ -1756,6 +1770,9 @@ function _M.stream_init(args)
         end
     end
 
+    -- best effort, init_worker retries and reports a failure
+    session_ticket_state.init()
+
     xrpc.init()
 end
 
@@ -1783,6 +1800,12 @@ function _M.stream_init_worker()
     -- already be initialized here
     require("apisix.events").init_worker()
 
+    -- the background timers of the plugins, e.g. the reconciliation of
+    -- ssl-session-ticket
+    require("apisix.timers").init_worker()
+
+    session_ticket_state.init_worker()
+
     -- must run before core.config.init_worker() and router.stream_init_worker():
     -- it patches the resource schemas (e.g. allowing modifiedIndex) that
     -- those two synchronously validate data against as part of their own
@@ -1798,6 +1821,7 @@ function _M.stream_init_worker()
     end
 
     plugin.init_worker()
+    session_ticket_consumer.init_worker()
     xrpc.init_worker()
     apisix_secret.init_worker()
     router.stream_init_worker()
@@ -1882,14 +1906,12 @@ function _M.stream_preread_phase(tls_passthrough, behind_mixed_hop)
         return ngx_exit(1)
     end
 
-    core.log.info("matched route: ",
-                  core.json.delay_encode(api_ctx.matched_route, true))
-
     local matched_route = api_ctx.matched_route
     if not matched_route then
         return ngx_exit(1)
     end
 
+    core.log.info("matched route: ", matched_route.value.id)
 
     local up_id = matched_route.value.upstream_id
     if up_id then

@@ -16,12 +16,16 @@
 --
 local pcall   = pcall
 local require = require
+local ipairs  = ipairs
+local type    = type
 local core    = require("apisix.core")
 local resource = require("apisix.admin.resource")
 local plugin_encrypt_conf = require("apisix.plugin").encrypt_conf
+local ticket_record = require("apisix.plugins.ssl-session-ticket.record")
+local ticket_generator = require("apisix.plugins.ssl-session-ticket.generator")
 
 local injected_mark = "injected metadata_schema"
-
+local ticket_name = ticket_record.name
 
 local function validate_plugin(name)
     local pkg_name = "apisix.plugins." .. name
@@ -49,6 +53,17 @@ end
 local function check_conf(plugin_name, conf)
     if not plugin_name then
         return nil, {error_msg = "missing plugin name"}
+    end
+
+    if plugin_name == ticket_name then
+        -- a complete record, as given in a standalone configuration; the
+        -- errors never contain key material
+        local ok, err = ticket_record.check_standalone(conf)
+        if not ok then
+            return nil, {error_msg = "invalid configuration: " .. err}
+        end
+
+        return plugin_name
     end
 
     local ok, plugin_object = validate_plugin(plugin_name)
@@ -103,7 +118,7 @@ local function encrypt_conf(plugin_name, conf)
 end
 
 
-return resource.new({
+local _M = resource.new({
     name = "plugin_metadata",
     kind = "plugin_metadata",
     schema = core.schema.plugin_metadata,
@@ -111,3 +126,151 @@ return resource.new({
     encrypt_conf = encrypt_conf,
     unsupported_methods = {"post", "patch"}
 })
+
+
+-- The ssl-session-ticket metadata only carries the complete set of keys. The
+-- local policy decides whether the Admin API may write it at all, and APISIX
+-- adds the `origin` envelope itself. No response ever contains key material.
+
+
+local function redact_node(node)
+    if type(node) == "table" and type(node.value) == "table" then
+        node.value = ticket_record.redact(node.value)
+    end
+end
+
+
+local function redact(body)
+    if type(body) ~= "table" then
+        return
+    end
+
+    if type(body.node) == "table" then
+        if type(body.node.nodes) == "table" then
+            for _, node in ipairs(body.node.nodes) do
+                if type(node.value) == "table" and node.value.id == ticket_name then
+                    redact_node(node)
+                end
+            end
+
+        else
+            redact_node(body.node)
+        end
+    end
+
+    if type(body.list) == "table" then
+        for _, item in ipairs(body.list) do
+            if type(item.value) == "table" and item.value.id == ticket_name then
+                redact_node(item)
+            end
+        end
+    end
+end
+
+
+local function external_policy()
+    local policy, err = ticket_record.policy()
+    if not policy then
+        return nil, 503, {error_msg = err}
+    end
+
+    if policy.key_source ~= "external" then
+        return nil, 409, {
+            error_msg = "the keys of " .. ticket_name .. " are maintained by the built-in "
+                        .. "generator because plugin_attr." .. ticket_name
+                        .. ".key_source is " .. policy.key_source .. "; set it to external "
+                        .. "to manage the keys through the Admin API"
+        }
+    end
+
+    -- the nodes must agree on the policy before anything is written
+    local conflict, desc = ticket_generator.policy_conflict(
+                                ticket_record.policy_fingerprint(policy))
+    if conflict == nil then
+        return nil, 503, {error_msg = desc}
+    end
+
+    if conflict then
+        return nil, 409, {error_msg = "writes are paused: " .. desc}
+    end
+
+    return policy
+end
+
+
+local function put_ticket_keys(conf, args)
+    if args and args.ttl then
+        return 400, {error_msg = "ttl is not supported for " .. ticket_name}
+    end
+
+    local policy, code, body = external_policy()
+    if not policy then
+        return code, body
+    end
+
+    if conf == nil then
+        return 400, {error_msg = "missing configurations"}
+    end
+
+    local keys, err = ticket_record.check_request(conf)
+    if not keys then
+        return 400, {error_msg = "invalid configuration: " .. err}
+    end
+
+    local value
+    value, err = ticket_record.build(keys, {source = "external", disabled = not policy.enabled})
+    if not value then
+        core.log.error("failed to build ", ticket_name, " metadata: ", err)
+        return 503, {error_msg = err}
+    end
+
+    local res, set_err = core.etcd.set(ticket_record.etcd_key, value)
+    if not res then
+        core.log.error("failed to put ", ticket_name, " metadata to etcd: ", set_err)
+        return 503, {error_msg = set_err}
+    end
+
+    redact(res.body)
+    return res.status, res.body
+end
+
+
+function _M:get(id, conf, sub_path)
+    local code, body = resource.get(self, id, conf, sub_path)
+    if id == nil or id == ticket_name then
+        redact(body)
+    end
+
+    return code, body
+end
+
+
+function _M:put(id, conf, sub_path, args)
+    if id == ticket_name then
+        return put_ticket_keys(conf, args)
+    end
+
+    return resource.put(self, id, conf, sub_path, args)
+end
+
+
+function _M:delete(id, conf, sub_path, uri_args)
+    if id == ticket_name then
+        local policy, code, body = external_policy()
+        if not policy then
+            return code, body
+        end
+    end
+
+    return resource.delete(self, id, conf, sub_path, uri_args)
+end
+
+
+-- the body of the ssl-session-ticket metadata carries key material: never echo
+-- it or log it, not even when it is not valid JSON
+function _M.sensitive_body(id)
+    return id == ticket_name
+end
+
+
+return _M

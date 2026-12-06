@@ -40,6 +40,10 @@ The `consumer-restriction` Plugin enables access controls based on Consumer name
 
 The Plugin needs to work with authentication plugins, such as [`key-auth`](./key-auth.md) and [`jwt-auth`](./jwt-auth.md), which means you should always create at least one [Consumer](../terminology/consumer.md) in your use case. See examples below for more details.
 
+Consumer-name restrictions use the authenticated Consumer identity, not the individual Credential. Multiple Credentials attached to one Consumer therefore receive the same result from a consumer-name rule. Use separate Consumers when Credentials need different access policies.
+
+When the same Plugin is configured on both a Consumer and its matched Route or Service, the Consumer configuration replaces the Route or Service configuration as a whole for that Consumer. Lists are not automatically joined or intersected. Global Rules are evaluated separately. A `consumer-restriction` Global Rule and the effective Route, Service, or Consumer configuration can both reject a request.
+
 ## Attributes
 
 | Name | Type | Required | Default | Valid values | Description |
@@ -371,6 +375,14 @@ kubectl apply -f consumer-restriction-ic.yaml
 
 </Tabs>
 
+Send a request without a Credential:
+
+```shell
+curl -i "http://127.0.0.1:9080/get"
+```
+
+You should receive an `HTTP/1.1 401 Unauthorized` response from the authentication Plugin because it cannot identify a Consumer.
+
 Send a request to the Route as Consumer `JohnDoe`:
 
 ```shell
@@ -390,6 +402,45 @@ curl -i "http://127.0.0.1:9080/get" -H 'apikey: jane-key'
 ```
 
 You should receive an `HTTP/1.1 200 OK` response, showing the Consumer access is permitted.
+
+### Override a Route Configuration for One Consumer
+
+The Route in the previous example allows only `JaneDoe`. Add `consumer-restriction` to `JohnDoe` and allow its own Consumer name:
+
+```shell
+curl "http://127.0.0.1:9180/apisix/admin/consumers" -X PUT \
+  -H "X-API-KEY: ${admin_key}" \
+  -d '{
+    "username": "JohnDoe",
+    "plugins": {
+      "consumer-restriction": {
+        "whitelist": [
+          "JohnDoe"
+        ]
+      }
+    }
+  }'
+```
+
+Repeat the request with `john-key`:
+
+```shell
+curl -i "http://127.0.0.1:9080/get" -H 'apikey: john-key'
+```
+
+You should now receive an `HTTP/1.1 200 OK` response. The Consumer configuration is the effective `consumer-restriction` configuration for this request, so the gateway does not intersect it with the Route whitelist.
+
+A `consumer-restriction` Global Rule is not replaced by the Consumer configuration. If you configure the Plugin in a Global Rule as well, the request must pass both the Global Rule and the effective Route, Service, or Consumer configuration.
+
+Restore `JohnDoe` without the Consumer-level Plugin before continuing with the other examples:
+
+```shell
+curl "http://127.0.0.1:9180/apisix/admin/consumers" -X PUT \
+  -H "X-API-KEY: ${admin_key}" \
+  -d '{
+    "username": "JohnDoe"
+  }'
+```
 
 ### Restrict Access by Consumers and HTTP Methods
 
