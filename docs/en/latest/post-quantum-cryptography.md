@@ -1,14 +1,19 @@
 ---
-title: Post-Quantum Cryptography
+title: Post-Quantum Cryptography for API Gateway
 keywords:
   - Apache APISIX
   - API Gateway
   - Post-Quantum Cryptography
   - PQC
+  - quantum-safe
   - X25519MLKEM768
   - ML-KEM
+  - ML-KEM-768
+  - FIPS 203
   - TLS 1.3
-description: Learn how Apache APISIX 3.20.0 and later support hybrid post-quantum TLS 1.3 key exchange (X25519MLKEM768), how to verify and audit negotiated groups, and how to handle legacy network devices.
+  - OpenSSL 3.5
+  - hybrid key exchange
+description: Enable hybrid post-quantum TLS 1.3 (X25519MLKEM768) in the Apache APISIX API gateway, verify negotiated groups, and handle legacy network devices.
 ---
 
 <!--
@@ -55,7 +60,7 @@ If you build APISIX from source against a custom OpenResty or OpenSSL installati
 | APISIX to Upstream (HTTPS / TLS 1.3) | OpenSSL `3.5.9+` | `X25519MLKEM768` (default) | Negotiated when the upstream supports TLS 1.3 and `X25519MLKEM768`; otherwise falls back automatically. |
 | APISIX to etcd (HTTPS / mTLS) | OpenSSL `3.5.9+` and etcd Go `crypto/tls` | `X25519MLKEM768` when etcd runs on Go 1.24+ | Falls back to classical curves with older etcd binaries. |
 
-## Scope
+## What PQC Covers: Key Exchange vs. Certificates
 
 - **TLS 1.3 Key Exchange**: APISIX protects TLS 1.3 key agreement via hybrid `X25519MLKEM768` (NIST FIPS 203 `ML-KEM-768` combined with `X25519`). TLS 1.2 connections continue to use classical ECDHE curves.
 - **Certificates and Signatures**: Classical RSA and ECDSA certificates are used for TLS authentication while post-quantum digital signature standards (NIST FIPS 204 `ML-DSA` and FIPS 205 `SLH-DSA`) mature across public certificate authorities and client ecosystems.
@@ -145,6 +150,20 @@ Adding an `ML-KEM-768` key share enlarges the TLS 1.3 `ClientHello` from roughly
 
 2. If `X25519` succeeds while `X25519MLKEM768` times out or resets, upgrade or reconfigure the intermediate network device to allow multi-packet TLS 1.3 `ClientHello` messages.
 3. While remediating the network path, use `proxy_ssl_conf_command Groups X25519:prime256v1:secp384r1;` in `nginx_config.http_server_configuration_snippet` as a temporary workaround.
+
+## Frequently Asked Questions
+
+### Will enabling X25519MLKEM768 break legacy clients or upstreams?
+
+No. Compliant TLS 1.3 peers that do not support `X25519MLKEM768` fall back automatically to classical curves such as `X25519` or `prime256v1`, and TLS 1.2 clients continue using classical ECDHE. Connection issues happen only when a legacy firewall, load balancer, or DPI appliance drops a multi-packet `ClientHello`.
+
+### Does Apache APISIX support post-quantum TLS certificates (ML-DSA)?
+
+Not yet. Apache APISIX protects TLS 1.3 key exchange with hybrid `X25519MLKEM768` against Harvest-Now, Decrypt-Later (HNDL) threats, while TLS authentication continues to use classical RSA and ECDSA certificates until NIST FIPS 204 (`ML-DSA`) and FIPS 205 (`SLH-DSA`) gain broad public CA and client support.
+
+### What is the performance impact of hybrid post-quantum TLS 1.3?
+
+Hybrid `X25519MLKEM768` adds modest CPU overhead and roughly 1.1 KB of key-share data per new TLS 1.3 handshake. With HTTP keep-alive and upstream connection pooling enabled, steady-state API gateway throughput and latency remain virtually unchanged.
 
 ## Related Documentation
 
