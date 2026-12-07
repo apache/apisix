@@ -446,6 +446,16 @@ test: runtime
 	@$(call func_echo_success_status, "$@ -> [ Done ]")
 
 
+### rust-module : Build ngx_http_apisix_rs_module.so against apisix-runtime-dev
+APISIX_RUNTIME_DEV ?= /usr/local/openresty/dev
+.PHONY: rust-module
+rust-module:
+	@$(call func_echo_status, "$@ -> [ Start ]")
+	NGINX_BUILD_DIR=$(APISIX_RUNTIME_DEV)/nginx/objs cargo build --release --locked --manifest-path rust/Cargo.toml
+	cp rust/target/release/libngx_http_apisix_rs_module.so rust/target/release/ngx_http_apisix_rs_module.so
+	@$(call func_echo_success_status, "$@ -> [ Done ]")
+
+
 ### license-check : Check project source code for Apache License
 .PHONY: license-check
 license-check:

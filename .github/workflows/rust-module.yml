@@ -1,0 +1,49 @@
+name: Rust Module
+
+# Build ngx_http_apisix_rs_module.so (rust/) against apisix-runtime-dev from
+# the apisix-runtime 2.x release pinned in ci/runtime.lock, then check that
+# nginx of that runtime loads it.
+
+on:
+  push:
+    branches: [apisix-v4-dev]
+    paths:
+      - 'rust/**'
+      - 'ci/runtime.lock'
+      - 'ci/linux-install-runtime-2.sh'
+      - 'ci/rust-module-check.sh'
+      - 'Makefile'
+      - '.github/workflows/rust-module.yml'
+  pull_request:
+    branches: [apisix-v4-dev]
+    paths:
+      - 'rust/**'
+      - 'ci/runtime.lock'
+      - 'ci/linux-install-runtime-2.sh'
+      - 'ci/rust-module-check.sh'
+      - 'Makefile'
+      - '.github/workflows/rust-module.yml'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/apisix-v4-dev' && github.run_number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install apisix-runtime 2.x and apisix-runtime-dev
+        run: ./ci/linux-install-runtime-2.sh
+
+      - name: Build ngx_http_apisix_rs_module
+        run: make rust-module
+
+      - name: Check the module
+        run: ./ci/rust-module-check.sh

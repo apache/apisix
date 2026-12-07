@@ -100,3 +100,5 @@ dump.rdb
 ci/pod/otelcol-contrib/data-otlp.json
 # bytecode from importing the .py test drivers
 t/plugin/__pycache__/
+# Rust build output
+rust/target
