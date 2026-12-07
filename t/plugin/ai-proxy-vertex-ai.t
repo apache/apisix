@@ -616,7 +616,7 @@ predict body: model=nil dims=4 autoTruncate=false task_type=RETRIEVAL_QUERY
 
 
 
-=== TEST 15: options.parameters keeps its shape when the client supplies the model
+=== TEST 15: options.parameters keeps its shape, dimensions wins on conflict
 --- config
     location /predict {
         content_by_lua_block {
@@ -674,11 +674,14 @@ predict body: model=nil dims=4 autoTruncate=false task_type=RETRIEVAL_QUERY
             call({parameters = {outputDimensionality = 5, autoTruncate = false}})
             call({parameters = {outputDimensionality = 5, autoTruncate = false},
                   dimensions = 4})
+            call({outputDimensionality = 6, dimensions = 4})
         }
     }
 --- response_body
 200 dims=5
 200 dims=4
+200 dims=4
 --- error_log
 predict params: dims=5 autoTruncate=false nested=nil
 predict params: dims=4 autoTruncate=false nested=nil
+predict params: dims=4 autoTruncate=nil nested=nil

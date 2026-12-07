@@ -82,10 +82,9 @@ local function apply_predict_options(body, options)
         end
     end
     for opt, val in pairs(options) do
-        if opt ~= "model" and opt ~= "parameters" then
-            local name = opt == "dimensions" and "outputDimensionality" or opt
+        if opt ~= "model" and opt ~= "parameters" and opt ~= "dimensions" then
             body.parameters = body.parameters or {}
-            body.parameters[name] = val
+            body.parameters[opt] = val
             if instance_options[opt] then
                 for _, instance in ipairs(body.instances or {}) do
                     instance[opt] = val
@@ -93,6 +92,12 @@ local function apply_predict_options(body, options)
             end
             changed = true
         end
+    end
+    -- set last so it wins over a flat outputDimensionality
+    if options.dimensions ~= nil then
+        body.parameters = body.parameters or {}
+        body.parameters.outputDimensionality = options.dimensions
+        changed = true
     end
     return changed
 end
