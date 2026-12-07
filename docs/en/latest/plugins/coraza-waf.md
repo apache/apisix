@@ -98,6 +98,8 @@ Each worker builds a rule set for each distinct configuration when the configura
 
 The Admin API checks the schema and `custom_rules`, but does not compile the rules. Rules with a syntax error, such as an invalid regular expression, are accepted by the Admin API and rejected by the workers as above. Check the error log after changing `custom_rules`.
 
+A configuration with `$secret://` or `$env://` references is checked and built once the references are resolved, at its first request, in either mode. If the resolved values are invalid or the rules do not compile, its requests get `configure_failed` and follow `on_inspection_error`.
+
 :::
 
 ## Variables

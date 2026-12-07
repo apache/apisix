@@ -98,6 +98,8 @@ plugin_attr:
 
 Admin API 会检查 schema 和 `custom_rules`，但不会编译规则。存在语法错误（例如正则表达式无效）的规则会被 Admin API 接受，然后按上表被 worker 拒绝。修改 `custom_rules` 后请检查错误日志。
 
+包含 `$secret://` 或 `$env://` 引用的配置，在两种模式下都会在首个请求时解析引用，再检查并构建规则集。解析后的值无效或规则无法编译时，其请求的错误为 `configure_failed`，并按 `on_inspection_error` 处理。
+
 :::
 
 ## 变量

@@ -16,6 +16,8 @@
 #
 BEGIN {
     $ENV{CORAZA_WAF_TAG} = "attack-sqli";
+    $ENV{CORAZA_WAF_RULE_ID} = "10901";
+    $ENV{CORAZA_WAF_BAD_RANGE} = "10903-10902";
 }
 
 use t::APISIX 'no_plan';
@@ -71,6 +73,8 @@ __DATA__
                 {on_build_pending = "queue"},
                 {build_wait_timeout = 0},
                 {build_wait_timeout = 601},
+                {crs = {disabled_rule_ids = {"$env://CORAZA_WAF_RULE_ID"}}},
+                {crs = {target_exclusions = {{rule_ids = {"$env://CORAZA_WAF_RULE_ID"}, target = "ARGS"}}}},
             }
             for i, conf in ipairs(cases) do
                 local ok, err = plugin.check_schema(conf)
@@ -107,6 +111,8 @@ __DATA__
 26: property "on_build_pending" validation failed: matches none of the enum values
 27: property "build_wait_timeout" validation failed: expected 0 to be greater than 0
 28: property "build_wait_timeout" validation failed: expected 601 to be at most 600
+29: ok
+30: ok
 
 
 
@@ -2748,3 +2754,91 @@ enabled: 200 error nil consumer_scope
 coraza-waf: consumer_scope
 --- no_error_log
 attempt to index
+
+
+
+=== TEST 90: a route loaded while the plugin was disabled is checked at its first request once it is enabled
+--- extra_yaml_config
+plugins:
+  - real-ip
+  - serverless-post-function
+--- config
+    location /t {
+        content_by_lua_block {
+            local core = require("apisix.core")
+            local t = require("lib.test_admin").test
+            local waf = require("lib.coraza_waf")
+            local confs = {
+                {},
+                {crs = {disabled_rule_ids = {"10999-10901"}}},
+            }
+            for i, conf in ipairs(confs) do
+                local code, body = waf.route(i, nil, {uri = "/hello" .. (i == 1 and "" or "1")})
+                assert(code < 300, body)
+                -- the Admin API does not take a disabled plugin: add it in
+                -- etcd, where another node may have written it
+                local res = assert(core.etcd.get("/routes/" .. i))
+                local route = res.body.node.value
+                route.plugins["coraza-waf"] = conf
+                assert(core.etcd.set("/routes/" .. i, route))
+            end
+            ngx.sleep(0.5)
+
+            local path = require("apisix.core.profile"):yaml_path("config")
+            local f = assert(io.open(path))
+            local yaml = f:read("*a"):gsub("  %- serverless%-post%-function",
+                                           "  - serverless-post-function\n  - coraza-waf")
+            f:close()
+            f = assert(io.open(path, "w"))
+            f:write(yaml)
+            f:close()
+            local code, body = t("/apisix/admin/plugins/reload", ngx.HTTP_PUT)
+            assert(code < 300, body)
+            ngx.sleep(1)
+            waf.show("empty", waf.hit("/hello"))
+            waf.show("invalid", waf.hit("/hello1"))
+            t("/apisix/admin/routes/1", ngx.HTTP_DELETE)
+            t("/apisix/admin/routes/2", ngx.HTTP_DELETE)
+        }
+    }
+--- response_body
+empty: 200 pass nil nil
+invalid: 200 error nil configure_failed
+--- error_log
+coraza-waf: configure_failed: invalid configuration: invalid range 10999-10901 in crs.disabled_rule_ids
+--- no_error_log
+attempt to index
+
+
+
+=== TEST 91: rule IDs from environment variables are checked once resolved
+--- config
+    location /t {
+        content_by_lua_block {
+            local waf = require("lib.coraza_waf")
+            local code, body = waf.route(1, {
+                crs = {disabled_rule_ids = {"$env://CORAZA_WAF_RULE_ID"}},
+                custom_rules = {waf.rule(10901), waf.rule(10902)},
+            })
+            assert(code < 300, body)
+            code, body = waf.route(2, {
+                crs = {target_exclusions = {{rule_ids = {"$env://CORAZA_WAF_BAD_RANGE"},
+                                             target = "ARGS"}}},
+                custom_rules = {waf.rule(10903)},
+            }, {uri = "/hello1"})
+            assert(code < 300, body)
+            ngx.sleep(0.5)
+            waf.show("resolved", waf.hit("/hello"))
+            waf.show("invalid range", waf.hit("/hello1"))
+            local t = require("lib.test_admin").test
+            t("/apisix/admin/routes/1", ngx.HTTP_DELETE)
+            t("/apisix/admin/routes/2", ngx.HTTP_DELETE)
+        }
+    }
+--- response_body
+resolved: 200 detected 10902 nil
+invalid range: 200 error nil configure_failed
+--- error_log
+invalid range 10903-10902 in crs.target_exclusions[1].rule_ids
+--- no_error_log
+attempt to compare

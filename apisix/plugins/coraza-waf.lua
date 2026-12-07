@@ -29,6 +29,7 @@ local plugin = require("apisix.plugin")
 local process = require("ngx.process")
 local directives = require("apisix.plugins.coraza-waf.directives")
 local request = require("apisix.plugins.coraza-waf.request")
+local secret = require("apisix.secret")
 local ngx = ngx
 local package = package
 local type = type
@@ -371,13 +372,27 @@ local function build(p)
 end
 
 
-local function prepare(conf)
+local check_conf
+
+
+-- checked is true when check_schema() has just checked conf
+local function prepare(conf, checked)
     local p = prepared[conf]
     if not p then
-        p = {
-            directives = directives.build(conf),
-            media_type_allowed = request.media_type_matcher(conf.request_body.content_types),
-        }
+        -- A configuration can reach a request unchecked: one loaded while the
+        -- plugin was disabled, then enabled by a plugin reload, or a copy
+        -- with resolved $secret:// and $env:// references. The check fills
+        -- its defaults as well.
+        local err = not checked and check_conf(conf)
+        if err then
+            p = { failure = { reason = "configure_failed",
+                              err = "invalid configuration: " .. err } }
+        else
+            p = {
+                directives = directives.build(conf),
+                media_type_allowed = request.media_type_matcher(conf.request_body.content_types),
+            }
+        end
         prepared[conf] = p
     end
 
@@ -398,19 +413,19 @@ local BUILD_PHASES = { init_worker = true, timer = true }
 
 local function check_ranges(ids, field)
     for _, id in ipairs(ids or {}) do
-        local lo, hi = directives.parse_range(id)
-        if lo > hi then
-            return "invalid range " .. id .. " in " .. field
+        -- the schema skips a reference, which is checked once resolved
+        if not secret.is_secret_ref(id) then
+            local lo, hi = directives.parse_range(id)
+            if lo > hi then
+                return "invalid range " .. id .. " in " .. field
+            end
         end
     end
 end
 
 
-function _M.check_schema(conf, schema_type)
-    if schema_type == core.schema.TYPE_CONSUMER then
-        return false, "coraza-waf is not supported on consumers"
-    end
-
+-- Checks conf and fills its defaults. Returns nil, or the error.
+function check_conf(conf)
     -- the validator fills nested defaults only into objects that exist
     if conf.crs == nil then
         conf.crs = {}
@@ -421,32 +436,43 @@ function _M.check_schema(conf, schema_type)
 
     local ok, err = core.schema.check(schema, conf)
     if not ok then
-        return false, err
+        return err
     end
 
     local crs = conf.crs
     if crs.detection_paranoia_level
        and crs.detection_paranoia_level < crs.paranoia_level then
-        return false, "crs.detection_paranoia_level must not be lower than "
-                      .. "crs.paranoia_level"
+        return "crs.detection_paranoia_level must not be lower than crs.paranoia_level"
     end
 
     err = check_ranges(crs.disabled_rule_ids, "crs.disabled_rule_ids")
     if err then
-        return false, err
+        return err
     end
     for i, excl in ipairs(crs.target_exclusions or {}) do
         err = check_ranges(excl.rule_ids, "crs.target_exclusions[" .. i .. "].rule_ids")
         if err then
-            return false, err
+            return err
         end
     end
 
     for i, rule in ipairs(conf.custom_rules or {}) do
         err = directives.check_custom_rule(rule)
         if err then
-            return false, "custom_rules[" .. i .. "] " .. err
+            return "custom_rules[" .. i .. "] " .. err
         end
+    end
+end
+
+
+function _M.check_schema(conf, schema_type)
+    if schema_type == core.schema.TYPE_CONSUMER then
+        return false, "coraza-waf is not supported on consumers"
+    end
+
+    local err = check_conf(conf)
+    if err then
+        return false, err
     end
 
     -- A configuration that reaches an HTTP worker gets its rule set, or
@@ -455,9 +481,11 @@ function _M.check_schema(conf, schema_type)
     -- previous version keeps serving. In async mode such rules fail the
     -- build, and the requests get configure_failed. A missing library or a
     -- build that does not start does not fail the check either: the requests
-    -- get the inspection error.
-    if BUILD_PHASES[get_phase()] and process.type() == "worker" then
-        local f = prepare(conf).failure
+    -- get the inspection error. A configuration with references builds its
+    -- resolved copy, at its first request.
+    if BUILD_PHASES[get_phase()] and process.type() == "worker"
+       and not secret.has_secret_ref(conf) then
+        local f = prepare(conf, true).failure
         if f then
             if f.reason == "configure_failed" and not async then
                 return false, "failed to build the rule set: " .. f.err
