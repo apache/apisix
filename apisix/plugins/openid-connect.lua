@@ -54,14 +54,14 @@ local UNHANDLED_REDIRECT_URI_ERR = "unhandled request to the redirect_uri"
 local MAX_AUTH_FLOW_RESTARTS = 3
 
 
--- the session confs already warned about the deprecated alias, so that the
--- warning is logged once per conf and not on every request
-local lifetime_alias_warned = setmetatable({}, {__mode = "k"})
-
 -- Session config is passed as-is to resty.session.start(); the only
 -- translation is the legacy session.cookie.lifetime alias from the
 -- lua-resty-session 3.x schema, which is mapped to absolute_timeout
 -- when the latter is unset.
+-- the session confs already warned about the deprecated alias, so that the
+-- warning is logged once per conf and not on every request
+local lifetime_alias_warned = setmetatable({}, {__mode = "k"})
+
 local function build_session_opts(session_conf)
     if not session_conf then
         return nil
