@@ -19,9 +19,11 @@
 # and tested with: the apisix-runtime and apisix-runtime-dev packages of an
 # api7/apisix-build-tools release, pinned by version, SHA-256 and the ABI
 # fingerprint of that runtime build. ci/linux-install-runtime-2.sh reads it.
+# The fingerprint covers the target too, so each architecture has its own.
 APISIX_RUNTIME_2_VERSION=__VERSION__
-APISIX_RUNTIME_2_ABI=__ABI__
+APISIX_RUNTIME_2_ABI_AMD64=__ABI_AMD64__
 APISIX_RUNTIME_2_DEB_SHA256_AMD64=__RUNTIME_AMD64__
 APISIX_RUNTIME_2_DEV_DEB_SHA256_AMD64=__DEV_AMD64__
+APISIX_RUNTIME_2_ABI_ARM64=__ABI_ARM64__
 APISIX_RUNTIME_2_DEB_SHA256_ARM64=__RUNTIME_ARM64__
 APISIX_RUNTIME_2_DEV_DEB_SHA256_ARM64=__DEV_ARM64__

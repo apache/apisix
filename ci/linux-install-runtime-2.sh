@@ -52,8 +52,9 @@ rm -f "${debs[@]}"
 
 manifest=/usr/local/openresty/dev/build-manifest.json
 abi=$(sed -n 's/.*"abi_fingerprint": "\([0-9a-f]*\)".*/\1/p' "$manifest")
-if [ "$abi" != "$APISIX_RUNTIME_2_ABI" ]; then
-    echo "apisix-runtime-dev has ABI fingerprint $abi, ci/runtime.lock pins $APISIX_RUNTIME_2_ABI" >&2
+abi_var="APISIX_RUNTIME_2_ABI_${arch_var}"
+if [ "$abi" != "${!abi_var}" ]; then
+    echo "apisix-runtime-dev has ABI fingerprint $abi, ci/runtime.lock pins ${!abi_var}" >&2
     exit 1
 fi
 echo "installed apisix-runtime $version, ABI $abi"
