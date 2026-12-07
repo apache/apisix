@@ -18,6 +18,8 @@ BEGIN {
     $ENV{CORAZA_WAF_TAG} = "attack-sqli";
     $ENV{CORAZA_WAF_RULE_ID} = "10901";
     $ENV{CORAZA_WAF_BAD_RANGE} = "10903-10902";
+    $ENV{CORAZA_WAF_RULE} = 'SecRule REQUEST_HEADERS:X-Test "@streq v1" "id:10931,phase:1,pass,log"';
+    $ENV{CORAZA_WAF_BAD_RULE} = "SecRuleEngine On";
 }
 
 use t::APISIX 'no_plan';
@@ -75,6 +77,7 @@ __DATA__
                 {build_wait_timeout = 601},
                 {crs = {disabled_rule_ids = {"$env://CORAZA_WAF_RULE_ID"}}},
                 {crs = {target_exclusions = {{rule_ids = {"$env://CORAZA_WAF_RULE_ID"}, target = "ARGS"}}}},
+                {custom_rules = {"$env://CORAZA_WAF_BAD_RULE"}},
             }
             for i, conf in ipairs(cases) do
                 local ok, err = plugin.check_schema(conf)
@@ -113,6 +116,7 @@ __DATA__
 28: property "build_wait_timeout" validation failed: expected 601 to be at most 600
 29: ok
 30: ok
+31: ok
 
 
 
@@ -2842,3 +2846,61 @@ invalid range: 200 error nil configure_failed
 invalid range 10903-10902 in crs.target_exclusions[1].rule_ids
 --- no_error_log
 attempt to compare
+
+
+
+=== TEST 92: a reference that does not resolve gets configure_failed and follows on_inspection_error
+--- config
+    location /t {
+        content_by_lua_block {
+            local waf = require("lib.coraza_waf")
+            for i, on_error in ipairs({"pass", "reject"}) do
+                local code, body = waf.route(i, {
+                    crs = {target_exclusions = {{rule_ids = {"$env://CORAZA_WAF_MISSING"},
+                                                 target = "ARGS"}}},
+                    custom_rules = {waf.rule(10921)},
+                    on_inspection_error = on_error,
+                }, {uri = i == 1 and "/hello" or "/hello1"})
+                assert(code < 300, body)
+            end
+            ngx.sleep(0.5)
+            waf.show("pass", waf.hit("/hello"))
+            waf.show("reject", waf.hit("/hello1"))
+            local t = require("lib.test_admin").test
+            t("/apisix/admin/routes/1", ngx.HTTP_DELETE)
+            t("/apisix/admin/routes/2", ngx.HTTP_DELETE)
+        }
+    }
+--- response_body
+pass: 200 error nil configure_failed
+reject: 503 error nil configure_failed
+--- error_log
+coraza-waf: configure_failed: invalid configuration: unresolved $secret:// or $env:// reference
+--- no_error_log
+attempt to concatenate
+
+
+
+=== TEST 93: custom rules from environment variables are checked once resolved
+--- config
+    location /t {
+        content_by_lua_block {
+            local waf = require("lib.coraza_waf")
+            local code, body = waf.route(1, {custom_rules = {"$env://CORAZA_WAF_RULE"}})
+            assert(code < 300, body)
+            code, body = waf.route(2, {custom_rules = {"$env://CORAZA_WAF_BAD_RULE"}},
+                                   {uri = "/hello1"})
+            assert(code < 300, body)
+            ngx.sleep(0.5)
+            waf.show("resolved", waf.hit("/hello"))
+            waf.show("not allowed", waf.hit("/hello1"))
+            local t = require("lib.test_admin").test
+            t("/apisix/admin/routes/1", ngx.HTTP_DELETE)
+            t("/apisix/admin/routes/2", ngx.HTTP_DELETE)
+        }
+    }
+--- response_body
+resolved: 200 detected 10931 nil
+not allowed: 200 error nil configure_failed
+--- error_log
+invalid configuration: custom_rules[1] must start with SecRule, SecAction or SecMarker

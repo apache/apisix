@@ -383,7 +383,15 @@ local function prepare(conf, checked)
         -- plugin was disabled, then enabled by a plugin reload, or a copy
         -- with resolved $secret:// and $env:// references. The check fills
         -- its defaults as well.
-        local err = not checked and check_conf(conf)
+        local err
+        if not checked then
+            -- a reference left in a resolved copy failed to resolve
+            if secret.has_secret_ref(conf) then
+                err = "unresolved $secret:// or $env:// reference"
+            else
+                err = check_conf(conf)
+            end
+        end
         if err then
             p = { failure = { reason = "configure_failed",
                               err = "invalid configuration: " .. err } }
@@ -457,9 +465,11 @@ function check_conf(conf)
     end
 
     for i, rule in ipairs(conf.custom_rules or {}) do
-        err = directives.check_custom_rule(rule)
-        if err then
-            return "custom_rules[" .. i .. "] " .. err
+        if not secret.is_secret_ref(rule) then
+            err = directives.check_custom_rule(rule)
+            if err then
+                return "custom_rules[" .. i .. "] " .. err
+            end
         end
     end
 end
