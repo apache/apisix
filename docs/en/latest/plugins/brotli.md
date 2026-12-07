@@ -42,7 +42,7 @@ security updates:
 # Debian / Ubuntu
 sudo apt-get install -y brotli libbrotli1
 # RHEL / CentOS / Rocky
-sudo yum install -y brotli libbrotli
+sudo yum install -y brotli
 ```
 
 The Plugin loads the libraries through LuaJIT's FFI, which resolves the

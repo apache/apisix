@@ -41,7 +41,7 @@ description: 这个文档包含有关 Apache APISIX brotli 插件的相关信息
 # Debian / Ubuntu
 sudo apt-get install -y brotli libbrotli1
 # RHEL / CentOS / Rocky
-sudo yum install -y brotli libbrotli
+sudo yum install -y brotli
 ```
 
 该插件通过 LuaJIT FFI 加载共享库，加载时使用不带版本号的 soname（`libbrotlienc.so`）。

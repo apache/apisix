@@ -134,11 +134,19 @@ install_nodejs () {
 }
 
 install_brotli () {
-    sudo apt-get -qy update
-    sudo apt-get install -y --no-install-recommends brotli libbrotli1
+    if command -v apt-get > /dev/null 2>&1; then
+        sudo apt-get -qy update
+        sudo apt-get install -y --no-install-recommends brotli libbrotli1
+    else
+        # redhat-ci.sh runs this in UBI, which keeps the shared libraries in
+        # `brotli` on UBI 8 and splits them into `libbrotli` on UBI 9, where
+        # `brotli` pulls it in as a dependency. Asking for `brotli` covers both.
+        sudo yum install -y brotli
+    fi
 
     # brotli-ffi calls ffi.load("brotlienc"), which resolves the unversioned
-    # soname. The distro ships that symlink in libbrotli-dev, so create it here.
+    # soname. The distro ships that symlink in its -devel package, so create
+    # it here instead of pulling build headers onto the runner.
     local lib so dir
     for lib in brotlicommon brotlidec brotlienc; do
         so=$(ldconfig -p | awk -v n="lib${lib}.so.1" '$1 == n { print $NF; exit }')
@@ -150,6 +158,16 @@ install_brotli () {
         sudo ln -sf "lib${lib}.so.1" "${dir}/lib${lib}.so"
     done
     sudo ldconfig
+
+    # The soname check above passes on a pre-existing brotli, so prove the
+    # packages we just asked for are really here and working.
+    printf 'brotli round trip\n' > /tmp/brotli-check
+    if [ "$(brotli --stdout /tmp/brotli-check | brotli --decompress --stdout)" \
+         != "brotli round trip" ]; then
+        echo "brotli round trip failed" >&2
+        exit 1
+    fi
+    rm -f /tmp/brotli-check
 }
 
 set_coredns() {
