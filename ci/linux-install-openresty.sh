@@ -61,33 +61,15 @@ else
     sudo apt-get -y update --fix-missing
     sudo apt-get install -y build-essential gcc g++ cpanminus libxml2-dev libxslt-dev
 
-    if [ "$APISIX_RUNTIME" != "1.5.1" ]; then
-        echo "Please update the apisix-runtime-debug checksum for APISIX_RUNTIME=$APISIX_RUNTIME" >&2
+    # built by .github/workflows/build-apisix-runtime.yml
+    RUNTIME_DEB_DIR=${RUNTIME_DEB_DIR:-./apisix-runtime-deb}
+    debs=("$RUNTIME_DEB_DIR"/apisix-runtime-debug_*.deb)
+    if [ ! -f "${debs[0]}" ] || [ "${#debs[@]}" -ne 1 ]; then
+        echo "Expected exactly one apisix-runtime-debug deb in $RUNTIME_DEB_DIR" >&2
         exit 1
     fi
 
-    case "$ARCH" in
-        x86_64|amd64)
-            DEB_ARCH="amd64"
-            EXPECTED_SHA256="f4a40eab84afe77213cea78b0db1432c8df1ce7d130756da90cbda0b5fee291a"
-            ;;
-        arm64|aarch64)
-            DEB_ARCH="arm64"
-            EXPECTED_SHA256="94acfcb9a769d535b2c2ffff864a21f1381973eb0ae929d020adfefafa887a01"
-            ;;
-        *)
-            echo "Unsupported architecture: $ARCH" >&2
-            exit 1
-            ;;
-    esac
-
-    DEB_NAME="apisix-runtime-debug_${APISIX_RUNTIME}-0.debianbookworm-slim_${DEB_ARCH}.deb"
-    RELEASE_URL="https://github.com/api7/apisix-build-tools/releases/download/apisix-runtime%2F${APISIX_RUNTIME}/${DEB_NAME}"
-
-    wget --no-verbose --tries=3 --retry-connrefused "$RELEASE_URL" -O "/tmp/$DEB_NAME"
-    echo "$EXPECTED_SHA256  /tmp/$DEB_NAME" | sha256sum -c -
-    sudo apt-get install -y "/tmp/$DEB_NAME"
-    rm -f "/tmp/$DEB_NAME"
+    sudo apt-get install -y "$(realpath "${debs[0]}")"
 fi
 
 # patch lua-resty-events
