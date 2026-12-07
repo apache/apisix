@@ -55,7 +55,7 @@ function install_dependencies_with_yum() {
     fi
     sudo yum install -y  \
         gcc gcc-c++ curl wget unzip xz gnupg perl-ExtUtils-Embed cpanminus patch libyaml-devel \
-        perl perl-devel pcre pcre-devel pcre2 pcre2-devel openldap-devel \
+        perl perl-devel pcre pcre-devel pcre2 pcre2-devel \
         openresty-zlib-devel openresty-pcre-devel libxml2-devel libxslt-devel zlib-devel
 }
 
