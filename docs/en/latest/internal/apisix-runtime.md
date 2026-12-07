@@ -244,6 +244,6 @@ The v4 release notes should cover these user-visible changes:
   - fetches the pinned apisix-runtime-dev into a cache directory;
   - rebuilds it from local runtime sources when C code changes, without overwriting the installed tree.
 - **`ngx_http_apisix_api.h`**, the versioned public API of apisix-nginx-module and the v4 patches.
-- **Lua tests on apisix-runtime 2.x.** The existing CI of `apisix-v4-dev` still uses apisix-runtime 1.x.
+- **CI for `apisix-v4-dev`.** Most workflows, including the Lua test suite, the license check and code lint, run only for `master` and `release/**`, so they do not run for `apisix-v4-dev` yet. Enable them for this branch, and run the Lua tests on apisix-runtime 2.x.
 - **Rust dependency checks** with cargo-deny and cargo-audit.
 - **Package repositories.** Before the v4 release, decide whether the apisix-runtime 2.x packages are published to the same package repositories as 1.x. If they are, a host that installed only apisix-runtime would be upgraded to 2.x.
