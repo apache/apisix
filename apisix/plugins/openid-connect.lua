@@ -81,10 +81,8 @@ local function build_session_opts(session_conf)
 end
 
 
--- lua-resty-session fails with one of these when the revocation store cannot
--- be used: opening, saving and touching a session fail with them when
--- `revocation_fail_mode` is `closed`, and destroying a session fails with them
--- in either mode.
+-- errors of lua-resty-session for an unusable revocation store: in `closed` fail
+-- mode on open, save and touch, and in either mode on destroy
 local revocation_store_errors = {
     "unable to check session revocation",
     "unable to mark session revoked",
@@ -1100,10 +1098,9 @@ function _M.check_schema(conf)
     end
 
     if conf.session and conf.session.revocation then
-        -- revocation needs it, so that the cookies rotated by a refresh are revoked too
+        -- so that the cookies of a refresh are revoked too
         conf.session.exchange_once = true
-        -- the revocation store holds the keys of live sessions, which are hashes
-        -- of their IDs unless the user chooses otherwise
+        -- hash the session IDs in the revocation store unless chosen otherwise
         if conf.session.hash_storage_key == nil then
             conf.session.hash_storage_key = true
         end
@@ -1626,9 +1623,7 @@ local function authenticate(plugin_conf, ctx)
                 return 401
             end
 
-            -- an unusable revocation store fails opening, saving or touching the
-            -- session (in closed fail mode), or destroying it (in any mode):
-            -- reject the request
+            -- an unusable revocation store: reject the request
             if is_revocation_store_error(err) then
                 if session then
                     session:close()
