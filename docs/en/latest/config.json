@@ -321,6 +321,7 @@
           "type": "category",
           "label": "internal",
           "items": [
+            "internal/apisix-runtime",
             "internal/plugin-runner",
             "internal/testing-framework"
           ]
