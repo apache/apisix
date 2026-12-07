@@ -1,14 +1,21 @@
 ---
-title: 后量子密码学
+title: API 网关后量子密码与抗量子 TLS（PQC）
 keywords:
   - Apache APISIX
   - API 网关
   - 后量子密码学
+  - 后量子密码
+  - 抗量子
+  - 抗量子加密
+  - 抗量子 TLS
   - PQC
   - X25519MLKEM768
   - ML-KEM
+  - ML-KEM-768
+  - FIPS 203
   - TLS 1.3
-description: 了解 Apache APISIX 3.20.0 及以上版本如何默认支持 TLS 1.3 混合后量子密钥交换（X25519MLKEM768）、如何验证与记录协商组，以及如何排查老旧网络设备兼容性问题。
+  - OpenSSL 3.5
+description: 了解 Apache APISIX API 网关 3.20.0+ 默认抗量子与后量子 TLS 1.3（X25519MLKEM768）验证与排查。
 ---
 
 <!--
@@ -55,7 +62,7 @@ Apache APISIX 3.20.0 及以上版本默认在 TLS 1.3 连接中启用混合后�
 | APISIX 到上游服务（HTTPS / TLS 1.3） | OpenSSL `3.5.9+` | `X25519MLKEM768`（默认） | 当上游支持 TLS 1.3 与 `X25519MLKEM768` 时自动协商，否则自动回退。 |
 | APISIX 到 etcd（HTTPS / mTLS） | OpenSSL `3.5.9+` 与 etcd Go `crypto/tls` | etcd 运行于 Go 1.24+ 时协商 `X25519MLKEM768` | 若 etcd 基于较早 Go 版本构建，则自动回退到经典曲线。 |
 
-## 适用范围
+## 支持范围：密钥交换与证书
 
 - **TLS 1.3 密钥交换**：APISIX 通过混合组 `X25519MLKEM768`（NIST FIPS 203 `ML-KEM-768` 结合 `X25519`）保护 TLS 1.3 密钥协商；TLS 1.2 连接继续使用经典 ECDHE 曲线。
 - **证书与数字签名**：在后量子数字签名标准（NIST FIPS 204 `ML-DSA` 与 FIPS 205 `SLH-DSA`）于公共 CA 和客户端生态普及之前，TLS 身份认证继续采用经典 RSA 与 ECDSA 证书。
@@ -144,6 +151,20 @@ nginx_config:
 
 2. 若 `X25519` 成功而 `X25519MLKEM768` 超时或被重置，请升级或重新配置中间网络设备，允许放行多包 TLS 1.3 `ClientHello`。
 3. 改造期间，可在 `nginx_config.http_server_configuration_snippet` 中临时加入 `proxy_ssl_conf_command Groups X25519:prime256v1:secp384r1;` 作为应急绕过方案。
+
+## 常见问题
+
+### 默认启用 X25519MLKEM768 会导致老旧客户端或上游断开吗？
+
+不会。符合标准的 TLS 1.3 对端如果不支持 `X25519MLKEM768`，会自动回退到 `X25519` 或 `prime256v1` 等经典曲线，TLS 1.2 连接则继续走经典 ECDHE。只有在中间存在丢弃多包 `ClientHello` 的老旧防火墙、负载均衡器或 DPI 设备时，才会出现握手超时。
+
+### Apache APISIX 目前支持后量子 TLS 证书（ML-DSA）吗？
+
+暂不支持。Apache APISIX 现阶段通过混合 `X25519MLKEM768` 保护 TLS 1.3 密钥交换以防御“先窃取、后解密（HNDL）”威胁；在公共 CA 与客户端生态全面支持 NIST FIPS 204（`ML-DSA`）与 FIPS 205（`SLH-DSA`）之前，身份认证继续使用经典 RSA 与 ECDSA 证书。
+
+### 开启混合后量子 TLS 1.3 对 API 网关性能影响大吗？
+
+混合 `X25519MLKEM768` 仅在新建 TLS 1.3 握手时增加少量计算与约 1.1 KB 的密钥共享数据。在启用 HTTP Keep-Alive 与上游连接池的生产环境中，稳态吞吐与请求延迟几乎无感知变化。
 
 ## 相关文档
 
