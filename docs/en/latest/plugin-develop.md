@@ -271,6 +271,21 @@ conf:
 }
 ```
 
+Treat `conf` as read-only once `check_schema` has returned: `check_schema` may fill in defaults or normalise fields, but the same table is then shared by every route, service, plugin config and consumer that it is merged into, and `plugin.conf_version(conf)` hashes its fields. Facts about the current request belong in `ctx`. To cache state derived from the conf at request time, such as a resolved address or a compiled expression, use `plugin.set_runtime_state(conf, key, value)` instead of assigning `conf[key]`. The value can still be read as `conf[key]`, but `pairs()`, JSON encoding and `conf_version` do not see it, so the version of the conf does not depend on which request wrote the state first:
+
+```lua
+local plugin = require("apisix.plugin")
+
+function _M.access(conf, ctx)
+    if not conf._resolved_host then
+        plugin.set_runtime_state(conf, "_resolved_host", resolve(conf.host))
+    end
+    ......
+end
+```
+
+Runtime fields are set only through `plugin.set_runtime_state`, and their keys always start with `_`; the helper raises an error for any other key. The parent resource of a plugin conf (the route, service, consumer and so on that it belongs to) is one of them: read it from `conf._meta._parent`, which carries `resource_key` and `resource_version`.
+
 #### ctx parameter
 
 The `ctx` parameter caches data information related to the request. You can use `core.log.warn(core.json.encode(ctx, true))` to output it to `error.log` for viewing, as shown below :
@@ -378,7 +393,7 @@ By default, APISIX has `data_encryption` enabled with [two default keys](https:/
 ```yaml
 apisix:
     data_encryption:
-        enable: true
+        enable_encrypt_fields: true
         keyring:
             - ...
 ```
@@ -388,6 +403,20 @@ Each key doubles as the IV, so its length selects the cipher: a key of 16 charac
 APISIX will try to decrypt the data with keys in the order of the keys in the keyring (only for parameters declared in `encrypt_fields`). If the decryption fails, the next key will be tried until the decryption succeeds.
 
 If none of the keys in `keyring` can decrypt the data, the original data is used.
+
+### Encryption marker
+
+The Admin API stores every value it encrypts in plugin configurations and plugin metadata with the `$ENC$v1$` prefix (the marker) followed by the ciphertext described above, so the stored value says by itself that it is encrypted.
+
+When `enable_encrypt_fields` is on, APISIX decrypts every string value carrying the marker in plugin configurations (routes, services, plugin configs, consumers, credentials, consumer groups, global rules and stream routes) and in plugin metadata, whether or not the field is declared in `encrypt_fields`. The Admin API returns these values decrypted in both single-resource and list GET responses, including plugin metadata. When it is off, a marked value is used and returned as it is stored. If a marked value cannot be decrypted with the `keyring`, the error is logged and the value is used as it is, like a value declared in `encrypt_fields` that cannot be decrypted. Values without the marker go through `encrypt_fields` as before.
+
+PATCH preserves stored marked values outside the current plugin schema's `encrypt_fields` unless the request replaces or removes them. Fields in `encrypt_fields` are decrypted before merging and encrypted again before writing.
+
+:::warning
+
+A version of APISIX that does not recognize the marker uses a marked value as it is. Once resources are re-saved by a version that writes the marker, going back to a version without marker support requires restoring the data backed up before the upgrade, and this affects every encrypted field. Avoid writing through the Admin API during a rolling upgrade.
+
+:::
 
 ## Register public API
 

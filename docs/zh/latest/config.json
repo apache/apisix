@@ -1,5 +1,5 @@
 {
-  "version": "3.19.0",
+  "version": "3.21.0",
   "sidebar": [
     {
       "type": "category",
@@ -73,7 +73,8 @@
             "plugins/ai-prompt-decorator",
             "plugins/ai-prompt-template",
             "plugins/ai-rag",
-            "plugins/ai-request-rewrite"
+            "plugins/ai-request-rewrite",
+            "plugins/openapi-to-mcp"
           ]
         },
         {
@@ -90,7 +91,8 @@
             "plugins/ext-plugin-pre-req",
             "plugins/ext-plugin-post-req",
             "plugins/ext-plugin-post-resp",
-            "plugins/ocsp-stapling"
+            "plugins/ocsp-stapling",
+            "plugins/ssl-session-ticket"
           ]
         },
         {
@@ -241,8 +243,7 @@
             "plugins/dubbo-proxy",
             "plugins/mqtt-proxy",
             "plugins/websocket-proxy",
-            "plugins/http-dubbo",
-            "plugins/openapi-to-mcp"
+            "plugins/http-dubbo"
           ]
         }
       ]
@@ -378,6 +379,10 @@
         {
           "type": "doc",
           "id": "ssl-protocol"
+        },
+        {
+          "type": "doc",
+          "id": "post-quantum-cryptography"
         },
         {
           "type": "doc",

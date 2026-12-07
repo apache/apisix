@@ -326,3 +326,7 @@ Server: APISIX/2.14.1
 ```
 
 APISIX proxied the request to the `/get` path of the upstream `httpbin.org` and returned `HTTP/1.1 200 OK`. The whole process is working fine using CA bundle instead of CA certificate.
+
+## See Also
+
+- [Post-Quantum Cryptography for API Gateway](./post-quantum-cryptography.md)

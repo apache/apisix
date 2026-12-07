@@ -345,6 +345,9 @@ install: runtime
 	$(ENV_INSTALL) -d $(ENV_INST_LUADIR)/apisix/plugins/serverless
 	$(ENV_INSTALL) apisix/plugins/serverless/*.lua $(ENV_INST_LUADIR)/apisix/plugins/serverless/
 
+	$(ENV_INSTALL) -d $(ENV_INST_LUADIR)/apisix/plugins/ssl-session-ticket
+	$(ENV_INSTALL) apisix/plugins/ssl-session-ticket/*.lua $(ENV_INST_LUADIR)/apisix/plugins/ssl-session-ticket/
+
 	$(ENV_INSTALL) -d $(ENV_INST_LUADIR)/apisix/plugins/syslog
 	$(ENV_INSTALL) apisix/plugins/syslog/*.lua $(ENV_INST_LUADIR)/apisix/plugins/syslog/
 
@@ -359,9 +362,15 @@ install: runtime
 
 	$(ENV_INSTALL) -d $(ENV_INST_LUADIR)/apisix/plugins/xml-signer
 	$(ENV_INSTALL) apisix/plugins/xml-signer/*.lua $(ENV_INST_LUADIR)/apisix/plugins/xml-signer/
+  
+	$(ENV_INSTALL) -d $(ENV_INST_LUADIR)/apisix/session_ticket
+	$(ENV_INSTALL) apisix/session_ticket/*.lua $(ENV_INST_LUADIR)/apisix/session_ticket/
 
 	$(ENV_INSTALL) -d $(ENV_INST_LUADIR)/apisix/plugins/zipkin
 	$(ENV_INSTALL) apisix/plugins/zipkin/*.lua $(ENV_INST_LUADIR)/apisix/plugins/zipkin/
+
+	$(ENV_INSTALL) -d $(ENV_INST_LUADIR)/apisix/ssl
+	$(ENV_INSTALL) apisix/ssl/*.lua $(ENV_INST_LUADIR)/apisix/ssl/
 
 	$(ENV_INSTALL) -d $(ENV_INST_LUADIR)/apisix/ssl/router
 	$(ENV_INSTALL) apisix/ssl/router/*.lua $(ENV_INST_LUADIR)/apisix/ssl/router/
