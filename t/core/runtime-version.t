@@ -24,11 +24,11 @@ run_tests();
 
 __DATA__
 
-=== TEST 1: nginx is 1.31.8 or newer
+=== TEST 1: nginx is 1.31.9 or newer
 --- config
     location /t {
         content_by_lua_block {
-            if ngx.config.nginx_version >= 1031008 then
+            if ngx.config.nginx_version >= 1031009 then
                 ngx.say("OK")
             else
                 ngx.say("BAD: nginx ", ngx.config.nginx_version)
@@ -52,6 +52,26 @@ OK
             else
                 ngx.say("BAD: ", version.version_text)
             end
+        }
+    }
+--- request
+GET /t
+--- response_body
+OK
+
+
+
+=== TEST 3: the runtime takes over the session ticket keys of the business HTTPS listener
+--- config
+    location /t {
+        content_by_lua_block {
+            local ticket = require("resty.apisix.ssl_session_ticket")
+            local contexts, err = ticket.contexts()
+            if not contexts then
+                ngx.say("BAD: ", err)
+                return
+            end
+            ngx.say(#contexts > 0 and contexts[1].registered and "OK" or "BAD: not registered")
         }
     }
 --- request

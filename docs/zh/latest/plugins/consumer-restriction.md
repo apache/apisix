@@ -40,6 +40,10 @@ import TabItem from '@theme/TabItem';
 
 该插件需要与认证插件配合使用，例如 [`key-auth`](./key-auth.md) 和 [`jwt-auth`](./jwt-auth.md)，这意味着在使用场景中至少需要创建一个[消费者](../terminology/consumer.md)。详情请参见下方示例。
 
+基于消费者名称的访问限制使用认证后的消费者身份，而不是单个凭证。同一消费者下的多个凭证在此类规则中会得到相同的结果。如果不同凭证需要不同的访问策略，请为它们创建不同的消费者。
+
+如果消费者与匹配的路由或服务配置了同名插件，则对于该消费者，消费者级别的配置会整体替换路由或服务级别的配置。列表不会自动合并或取交集。全局规则单独执行，因此 `consumer-restriction` 全局规则和最终生效的路由、服务或消费者级别配置都可以拒绝请求。
+
 ## 属性
 
 | 名称 | 类型 | 必选项 | 默认值 | 有效值 | 描述 |
@@ -371,6 +375,14 @@ kubectl apply -f consumer-restriction-ic.yaml
 
 </Tabs>
 
+发送不带凭证的请求：
+
+```shell
+curl -i "http://127.0.0.1:9080/get"
+```
+
+由于认证插件无法识别消费者，你应收到 `HTTP/1.1 401 Unauthorized` 响应。
+
 以消费者 `JohnDoe` 的身份向路由发送请求：
 
 ```shell
@@ -390,6 +402,45 @@ curl -i "http://127.0.0.1:9080/get" -H 'apikey: jane-key'
 ```
 
 你应收到 `HTTP/1.1 200 OK` 响应，表示该消费者访问被允许。
+
+### 为一个消费者覆盖路由配置
+
+上一个示例中的路由仅允许 `JaneDoe` 访问。为 `JohnDoe` 添加 `consumer-restriction`，并允许其自己的消费者名称：
+
+```shell
+curl "http://127.0.0.1:9180/apisix/admin/consumers" -X PUT \
+  -H "X-API-KEY: ${admin_key}" \
+  -d '{
+    "username": "JohnDoe",
+    "plugins": {
+      "consumer-restriction": {
+        "whitelist": [
+          "JohnDoe"
+        ]
+      }
+    }
+  }'
+```
+
+再次使用 `john-key` 发送请求：
+
+```shell
+curl -i "http://127.0.0.1:9080/get" -H 'apikey: john-key'
+```
+
+此时你应收到 `HTTP/1.1 200 OK` 响应。对于此请求，消费者级别的配置是最终生效的 `consumer-restriction` 配置，网关不会将它与路由白名单取交集。
+
+消费者级别的配置不会替换 `consumer-restriction` 全局规则。如果还在全局规则中配置了该插件，则请求必须同时通过全局规则和最终生效的路由、服务或消费者级别配置。
+
+继续执行其他示例前，移除 `JohnDoe` 的消费者级别插件：
+
+```shell
+curl "http://127.0.0.1:9180/apisix/admin/consumers" -X PUT \
+  -H "X-API-KEY: ${admin_key}" \
+  -d '{
+    "username": "JohnDoe"
+  }'
+```
 
 ### 通过消费者名称和 HTTP 方法限制访问
 

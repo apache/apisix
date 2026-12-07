@@ -16,9 +16,11 @@
 --
 
 local jsonschema = require("jsonschema")
+local yaml = require("lyaml")
 local pairs = pairs
 local pcall = pcall
 local require = require
+local type = type
 local schema_def = require("apisix.schema_def")
 
 
@@ -228,6 +230,11 @@ local config_schema = {
                 ssl = {
                     type = "object",
                     properties = {
+                        -- no default: unset means the shared keys, see the
+                        -- ssl-session-ticket plugin
+                        ssl_session_tickets = {
+                            type = "boolean",
+                        },
                         ssl_trusted_certificate = {
                             type = "string",
                             default = "system"
@@ -384,15 +391,6 @@ local admin_schema = {
     properties = {
         admin_key = {
             type = "array",
-            properties = {
-                items = {
-                    properties = {
-                        name = {type = "string"},
-                        key = {type = "string"},
-                        role = {type = "string"},
-                    }
-                }
-            }
         },
         admin_listen = {
             properties = {
@@ -410,7 +408,30 @@ local admin_schema = {
         admin_key_required = {
             type = "boolean",
         },
-    }
+    },
+    -- keep entry checks disabled when admin_key_required is false
+    anyOf = {
+        {
+            properties = {
+                admin_key_required = {enum = {false}},
+            },
+            required = {"admin_key_required"},
+        },
+        {
+            properties = {
+                admin_key = {
+                    items = {
+                        type = "object",
+                        properties = {
+                            key = {type = {"string", "null"}},
+                            role = {enum = {"admin", "viewer"}},
+                        },
+                        required = {"role"},
+                    },
+                },
+            },
+        },
+    },
 }
 
 local deployment_schema = {
@@ -482,10 +503,34 @@ function _M.validate(yaml_conf)
     end
 
     local role = yaml_conf.deployment.role
-    local validator = jsonschema.generate_validator(deployment_schema[role])
+    local validator = jsonschema.generate_validator(deployment_schema[role], {
+        null = yaml.null,
+    })
     local ok, err = validator(yaml_conf.deployment)
     if not ok then
         return false, "invalid deployment " .. role .. " configuration: " .. err
+    end
+
+    -- the local policy of ssl-session-ticket: the traditional and
+    -- control_plane nodes execute it, the standalone ones apply it, the
+    -- data_plane ones backed by etcd ignore it
+    local ticket_attr = yaml_conf.plugin_attr and yaml_conf.plugin_attr["ssl-session-ticket"]
+    local provider = yaml_conf.deployment.config_provider
+    local standalone = provider == "yaml" or provider == "json"
+    if type(ticket_attr) == "table" and (role ~= "data_plane" or standalone) then
+        local ticket_schema = require("apisix.plugins.ssl-session-ticket.schema")
+        local ok, err = jsonschema.generate_validator(ticket_schema.attr)(ticket_attr)
+        if not ok then
+            return false, "invalid plugin_attr.ssl-session-ticket: " .. err
+        end
+
+        if standalone and ticket_attr.enabled == true
+           and (ticket_attr.key_source or "generated") == "generated"
+        then
+            return false, "invalid plugin_attr.ssl-session-ticket: generated keys need "
+                          .. "etcd, set key_source to external in standalone mode "
+                          .. "(config_provider " .. provider .. ")"
+        end
     end
 
     return true

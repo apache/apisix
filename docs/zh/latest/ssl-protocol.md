@@ -351,3 +351,7 @@ $ curl --tls-max 1.2 --tlsv1.2  https://test2.com:9443 -v -k -I
 * Closing connection 0
 curl: (35) error:1409442E:SSL routines:ssl3_read_bytes:tlsv1 alert protocol version
 ```
+
+## 相关文档
+
+- [后量子密码学](./post-quantum-cryptography.md)：了解 Apache APISIX 3.20.0 及以上版本的 TLS 1.3 混合密钥交换（`X25519MLKEM768`）支持。
