@@ -101,19 +101,19 @@ Restart Apache APISIX after modifying the configuration for changes to take effe
 
 Access the Dashboard, for example at `http://127.0.0.1:9180/ui/`.
 
-When the Admin API Key is not configured, the settings modal will pop up:
+When you visit the Dashboard for the first time, the settings modal will pop up:
 
 ![Apache APISIX Dashboard - Need Admin Key](../../assets/images/dashboard-need-admin-key.png)
 
-If you accidentally close the settings modal, you can click the button <img src="../../assets/images/dashboard-settings-btn-icon.png" alt="Apache APISIX Dashboard - Settings btn icon" width="25px" /> on the right side of the navigation bar to reopen it.
+If you skip the settings modal, you can click the button <img src="../../assets/images/dashboard-settings-btn-icon.png" alt="Apache APISIX Dashboard - Settings btn icon" width="25px" /> on the right side of the navigation bar to reopen it.
 
 ![Apache APISIX Dashboard - Reopen Settings Modal](../../assets/images/dashboard-reopen-settings-modal.png)
 
-Next, enter the Admin API Key configured in the previous section. The Dashboard will automatically make a request. If configured incorrectly, the Dashboard will still display `failed to check token` in the upper right corner:
+Next, enter the Admin API Key configured in the previous section and click `Confirm`. If the key is incorrect, the settings modal stays open and displays `The Admin API rejected the Admin Key.` below the input:
 
 ![Apache APISIX Dashboard - Admin Key is wrong](../../assets/images/dashboard-admin-key-is-wrong.png)
 
-If configured correctly, the Dashboard will no longer display `failed to check token`. At this point, click `X` or the blank area to close the settings modal and use normally.
+If the key is correct, the settings modal closes automatically and the Dashboard is ready to use:
 
 ![Apache APISIX Dashboard - Admin Key is correct](../../assets/images/dashboard-admin-key-is-correct.png)
 

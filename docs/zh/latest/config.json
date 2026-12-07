@@ -91,7 +91,8 @@
             "plugins/ext-plugin-pre-req",
             "plugins/ext-plugin-post-req",
             "plugins/ext-plugin-post-resp",
-            "plugins/ocsp-stapling"
+            "plugins/ocsp-stapling",
+            "plugins/ssl-session-ticket"
           ]
         },
         {
@@ -377,6 +378,10 @@
         {
           "type": "doc",
           "id": "ssl-protocol"
+        },
+        {
+          "type": "doc",
+          "id": "post-quantum-cryptography"
         },
         {
           "type": "doc",
