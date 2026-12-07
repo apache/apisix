@@ -217,6 +217,10 @@ local function set_common_header(data)
         end
 
         req.headers[real_ip_hdr] = core.request.get_remote_client_ip()
+
+        -- Let the HTTP client frame each request using its own body.
+        req.headers["content-length"] = nil
+        req.headers["transfer-encoding"] = nil
     end
 end
 
@@ -303,7 +307,7 @@ end
 
 local function batch_requests(ctx)
     local metadata = plugin.plugin_metadata(plugin_name)
-    core.log.info("metadata: ", core.json.delay_encode(metadata))
+    core.log.info("metadata of plugin ", plugin_name, " found: ", metadata ~= nil)
 
     local max_body_size
     local max_pipeline_items

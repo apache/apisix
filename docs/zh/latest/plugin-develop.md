@@ -238,6 +238,21 @@ conf:
 }
 ```
 
+`check_schema` 返回之后，请把 `conf` 当作只读：`check_schema` 可以填充默认值或规范化字段，但之后同一个 table 会被合并到它所在的每个路由、服务、插件配置和消费者中共享使用，`plugin.conf_version(conf)` 也会对它的字段计算哈希。当前请求的信息应放在 `ctx` 中。如果需要缓存请求阶段由 conf 推导出的状态，例如解析出的地址或编译后的表达式，请使用 `plugin.set_runtime_state(conf, key, value)`，而不是直接给 `conf[key]` 赋值。这样写入的值仍然可以通过 `conf[key]` 读取，但 `pairs()`、JSON 编码和 `conf_version` 都看不到它，conf 的版本因此不会取决于哪个请求先写入了状态：
+
+```lua
+local plugin = require("apisix.plugin")
+
+function _M.access(conf, ctx)
+    if not conf._resolved_host then
+        plugin.set_runtime_state(conf, "_resolved_host", resolve(conf.host))
+    end
+    ......
+end
+```
+
+运行时字段只能通过 `plugin.set_runtime_state` 设置，且 key 一律以 `_` 开头，其他 key 会让该函数直接报错。插件 conf 所属的父资源（它所在的路由、服务、消费者等）也是这样的字段：请从 `conf._meta._parent` 读取，其中包含 `resource_key` 和 `resource_version`。
+
 #### ctx 参数
 
 `ctx` 参数缓存了请求相关的数据信息，您可以通过 `core.log.warn(core.json.encode(ctx, true))` 将其输出到 `error.log` 中进行查看，如下所示：
@@ -337,7 +352,7 @@ encrypt_fields = {"clickhouse.password"}
 ```yaml
 apisix:
     data_encryption:
-        enable: true
+        enable_encrypt_fields: true
         keyring:
             - ...
 ```
@@ -347,6 +362,20 @@ apisix:
 `keyring` 是一个数组，可以指定多个 key，APISIX 会按照 keyring 中 key 的顺序，依次尝试用 key 来解密数据（只对在 `encrypt_fields` 声明的参数）。如果解密失败，会尝试下一个 key，直到解密成功。
 
 如果 `keyring` 中的 key 都无法解密数据，则使用原始数据。
+
+### 加密标记
+
+Admin API 在插件配置和插件元数据中存储加密后的值时，会加上 `$ENC$v1$` 前缀（即加密标记），后接上文所述的密文，使存储的值本身就能表明它已被加密。
+
+当 `enable_encrypt_fields` 开启时，APISIX 会解密插件配置（路由、服务、插件配置、消费者、凭证、消费者组、全局规则和 Stream 路由）及插件元数据中所有带标记的字符串值，无论该字段是否在 `encrypt_fields` 中声明。Admin API 的单项和列表 GET 均返回解密后的值，包括插件元数据。当其关闭时，带标记的值按存储的原值使用和返回。如果带标记的值无法用 `keyring` 解密，会记录错误日志并按原值使用，与 `encrypt_fields` 中声明的字段解密失败时的处理一致。不带标记的值仍按 `encrypt_fields` 处理。
+
+PATCH 会保留当前插件 schema 的 `encrypt_fields` 之外的原始标记密文，除非请求替换或删除该值。`encrypt_fields` 中的字段在合并前解密，并在写入前重新加密。
+
+:::warning
+
+不识别加密标记的 APISIX 版本会把带标记的值当作原值使用。资源被写入标记的版本重新保存后，如需回退到不支持加密标记的版本，必须恢复升级前备份的数据，且这会影响所有加密字段。请避免在滚动升级期间通过 Admin API 写入配置。
+
+:::
 
 ## 注册公共接口
 

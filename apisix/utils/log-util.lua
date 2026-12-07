@@ -41,6 +41,8 @@ local lru_log_format = core.lrucache.new({
     ttl = 300, count = 512
 })
 
+
+
 local _M = {}
 
 
@@ -233,16 +235,18 @@ local function get_full_log(ngx, conf)
 
         if conf.include_req_body_expr then
 
-            if not conf.request_expr then
-                local request_expr, err = expr.new(conf.include_req_body_expr)
+            local request_expr = conf._request_expr
+            if not request_expr then
+                local err
+                request_expr, err = expr.new(conf.include_req_body_expr)
                 if not request_expr then
                     core.log.error('generate request expr err ' .. err)
                     return log
                 end
-                conf.request_expr = request_expr
+                plugin.set_runtime_state(conf, "_request_expr", request_expr)
             end
 
-            local result = conf.request_expr:eval(ctx.var)
+            local result = request_expr:eval(ctx.var)
 
             if not result then
                 log_request_body = false
@@ -294,7 +298,7 @@ function _M.get_log_entry(plugin_name, conf, ctx)
     end
 
     local metadata = plugin.plugin_metadata(plugin_name)
-    core.log.info("metadata: ", core.json.delay_encode(metadata))
+    core.log.info("metadata of plugin ", plugin_name, " found: ", metadata ~= nil)
 
     local entry
     local customized = false
@@ -396,17 +400,19 @@ function _M.collect_body(conf, ctx)
         local log_response_body = true
 
         if conf.include_resp_body_expr then
-            if not conf.response_expr then
-                local response_expr, err = expr.new(conf.include_resp_body_expr)
+            local response_expr = conf._response_expr
+            if not response_expr then
+                local err
+                response_expr, err = expr.new(conf.include_resp_body_expr)
                 if not response_expr then
                     core.log.error('generate response expr err ' .. err)
                     return
                 end
-                conf.response_expr = response_expr
+                plugin.set_runtime_state(conf, "_response_expr", response_expr)
             end
 
             if ctx.res_expr_eval_result == nil then
-                ctx.res_expr_eval_result = conf.response_expr:eval(ctx.var)
+                ctx.res_expr_eval_result = response_expr:eval(ctx.var)
             end
 
             if not ctx.res_expr_eval_result then
@@ -423,20 +429,24 @@ function _M.collect_body(conf, ctx)
             end
 
             local response_encoding = ngx_header["Content-Encoding"]
-            if not response_encoding or ctx.gzip_matched then
+            if not response_encoding or ctx.gzip_matched or final_body == "" then
                 ctx.resp_body = final_body
                 return
             end
 
-            local decoder = content_decode.dispatch_decoder(response_encoding)
+            local decoder, unavailable = content_decode.dispatch_decoder(response_encoding)
             if not decoder then
-                core.log.warn("unsupported compression encoding type: ",
-                              response_encoding)
+                if not unavailable then
+                    core.log.warn("unsupported compression encoding type: ",
+                                  response_encoding)
+                end
                 ctx.resp_body = final_body
                 return
             end
 
-            local decoded_body, err = decoder(final_body)
+            -- the buffer may have been cut at the limit, so it is decoded as a
+            -- possibly cut stream, and the decoded body is held to the same limit
+            local decoded_body, err = decoder(final_body, max_resp_body_bytes)
             if err ~= nil then
                 core.log.warn("try decode compressed data err: ", err)
                 ctx.resp_body = final_body
@@ -462,16 +472,18 @@ function _M.check_and_read_req_body(conf, ctx)
     if conf.include_req_body then
         local should_read_body = true
         if conf.include_req_body_expr then
-            if not conf.request_expr then
-                local request_expr, err = expr.new(conf.include_req_body_expr)
+            local request_expr = conf._request_expr
+            if not request_expr then
+                local err
+                request_expr, err = expr.new(conf.include_req_body_expr)
                 if not request_expr then
                     core.log.error('generate request expr err ', err)
                     return
                 end
-                conf.request_expr = request_expr
+                plugin.set_runtime_state(conf, "_request_expr", request_expr)
             end
 
-            local result = conf.request_expr:eval(ctx.var)
+            local result = request_expr:eval(ctx.var)
 
             if not result then
                 should_read_body = false
