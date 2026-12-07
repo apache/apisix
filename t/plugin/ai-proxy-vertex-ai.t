@@ -613,3 +613,72 @@ calls=2 distinct=true cachehit=true
 --- error_log
 predict body: model=nil dims=nil autoTruncate=nil task_type=nil
 predict body: model=nil dims=4 autoTruncate=false task_type=RETRIEVAL_QUERY
+
+
+
+=== TEST 15: options.parameters keeps its shape when the client supplies the model
+--- config
+    location /predict {
+        content_by_lua_block {
+            local core = require("apisix.core")
+            ngx.req.read_body()
+            local body = core.json.decode(ngx.req.get_body_data())
+            local params = body.parameters or {}
+            ngx.log(ngx.WARN, "predict params: dims=", tostring(params.outputDimensionality),
+                    " autoTruncate=", tostring(params.autoTruncate),
+                    " nested=", tostring(params.parameters))
+            local values = {}
+            for i = 1, params.outputDimensionality or 3 do
+                values[i] = 0.1
+            end
+            ngx.say(core.json.encode({predictions = {
+                {embeddings = {values = values, statistics = {token_count = 2}}}
+            }}))
+        }
+    }
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+            local http = require("resty.http")
+            local core = require("apisix.core")
+
+            local function call(options)
+                local code, body = t('/apisix/admin/routes/1', ngx.HTTP_PUT, {
+                    uri = "/embeddings",
+                    plugins = {["ai-proxy-multi"] = {instances = {{
+                        name = "vertex-embed",
+                        provider = "vertex-ai",
+                        weight = 1,
+                        auth = {header = {Authorization = "Bearer token"}},
+                        options = options,
+                        override = {endpoint = "http://127.0.0.1:" .. ngx.var.server_port
+                                               .. "/predict"},
+                    }}}},
+                })
+                if code >= 300 then
+                    ngx.say(body)
+                    return
+                end
+                ngx.sleep(0.5)
+
+                local res = http.new():request_uri("http://127.0.0.1:" .. ngx.var.server_port
+                                                   .. "/embeddings", {
+                    method = "POST",
+                    headers = {["Content-Type"] = "application/json"},
+                    body = [[{"model": "text-embedding-005", "input": "red shirt"}]],
+                })
+                local data = core.json.decode(res.body)
+                ngx.say(res.status, " dims=", #data.data[1].embedding)
+            end
+
+            call({parameters = {outputDimensionality = 5, autoTruncate = false}})
+            call({parameters = {outputDimensionality = 5, autoTruncate = false},
+                  dimensions = 4})
+        }
+    }
+--- response_body
+200 dims=5
+200 dims=4
+--- error_log
+predict params: dims=5 autoTruncate=false nested=nil
+predict params: dims=4 autoTruncate=false nested=nil

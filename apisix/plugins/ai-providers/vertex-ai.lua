@@ -20,6 +20,7 @@ local str_fmt = string.format
 local ngx_escape_uri = ngx.escape_uri
 local pairs = pairs
 local ipairs = ipairs
+local type = type
 
 local host_template_fmt =
         "%s-aiplatform.googleapis.com"
@@ -72,8 +73,16 @@ local instance_options = {task_type = true, title = true}
 -- :predict takes only instances and parameters; the model goes in the path
 local function apply_predict_options(body, options)
     local changed = false
+    -- options.parameters is copied as is; flat options below win on conflict
+    if type(options.parameters) == "table" then
+        body.parameters = body.parameters or {}
+        for name, val in pairs(options.parameters) do
+            body.parameters[name] = val
+            changed = true
+        end
+    end
     for opt, val in pairs(options) do
-        if opt ~= "model" then
+        if opt ~= "model" and opt ~= "parameters" then
             local name = opt == "dimensions" and "outputDimensionality" or opt
             body.parameters = body.parameters or {}
             body.parameters[name] = val
