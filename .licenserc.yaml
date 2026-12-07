@@ -35,6 +35,7 @@ header:
     - '**/*.pem'
     - '**/*.pb.go'
     - '**/pnpm-lock.yaml'
+    - '**/Cargo.lock'
     - '.github/'
     - 'conf/mime.types'
     - '**/*.svg'
