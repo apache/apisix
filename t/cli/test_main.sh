@@ -303,6 +303,38 @@ fi
 
 echo "passed: env value quoting (#11467)"
 
+# a 32 byte data encryption key selects AES-256 and must pass config validation
+cat > conf/config.yaml <<'EOF'
+apisix:
+    data_encryption:
+        keyring:
+            - qeddd145sfvddff3qeddd145sfvddff3
+            - qeddd145sfvddff3
+EOF
+
+out=$(make init 2>&1 || true)
+if echo "$out" | grep "failed to validate config"; then
+    echo "failed: a 32 byte data encryption keyring should be accepted"
+    exit 1
+fi
+
+# a key that is neither 16 nor 32 bytes would be dropped at runtime and silently
+# leave the data unencrypted, so it has to be rejected on startup
+cat > conf/config.yaml <<'EOF'
+apisix:
+    data_encryption:
+        keyring:
+            - qeddd145sfvddff3qedd
+EOF
+
+out=$(make init 2>&1 || true)
+if ! echo "$out" | grep "failed to validate config"; then
+    echo "failed: a data encryption keyring of an unsupported length should be rejected"
+    exit 1
+fi
+
+echo "passed: data encryption keyring length validation"
+
 # support environment variables
 echo '
 nginx_config:
@@ -722,10 +754,25 @@ apisix:
 
 make init
 
-count=`grep -c "ssl_session_tickets on;" conf/nginx.conf || true `
-if [ $count -eq 0 ]; then
-    echo "failed: ssl_session_tickets is on when ssl.ssl_session_tickets is true."
-    exit 1
+if ssl_session_ticket_takeover; then
+    # the business listener only issues tickets with the shared keys
+    count=`grep -c "ssl_session_tickets on;" conf/nginx.conf || true `
+    if [ $count -ne 0 ]; then
+        echo "failed: the business listener uses the native session tickets."
+        exit 1
+    fi
+
+    count=`grep -c "apisix_ssl_session_ticket_takeover on;" conf/nginx.conf || true `
+    if [ $count -eq 0 ]; then
+        echo "failed: the business listener does not take over the session ticket keys."
+        exit 1
+    fi
+else
+    count=`grep -c "ssl_session_tickets on;" conf/nginx.conf || true `
+    if [ $count -eq 0 ]; then
+        echo "failed: ssl_session_tickets is on when ssl.ssl_session_tickets is true."
+        exit 1
+    fi
 fi
 
 echo "passed: disable ssl_session_tickets by default"
@@ -969,6 +1016,7 @@ nginx_config:
       balancer-ewma-locks: 20m
       balancer-ewma-last-touched-at: 20m
       plugin-limit-count-redis-cluster-slot-lock: 2m
+      plugin-saml-auth-replay: 20m
       tracing_buffer: 20m
       plugin-api-breaker: 20m
       etcd-cluster-health-check: 20m
@@ -1037,6 +1085,11 @@ fi
 
 if ! grep "plugin-limit-count-redis-cluster-slot-lock 2m;" conf/nginx.conf > /dev/null; then
     echo "failed: 'plugin-limit-count-redis-cluster-slot-lock 2m;' not in nginx.conf"
+    exit 1
+fi
+
+if ! grep "plugin-saml-auth-replay 20m;" conf/nginx.conf > /dev/null; then
+    echo "failed: 'plugin-saml-auth-replay 20m;' not in nginx.conf"
     exit 1
 fi
 

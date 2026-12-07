@@ -55,8 +55,22 @@ rerun_flaky_tests() {
 
     local tests
     local n_test
+    local failed
+    local n_failed
+    # Every file prove reported as failed, and the subset this function knows
+    # how to rerun. They differ for anything that is not a .t -- a shell script
+    # named directly in a test target, say. The rerun's exit status becomes this
+    # function's, so a failure left out of the rerun is silently forgiven; and
+    # with no rerunnable file at all the command below would degrade into a bare
+    # `prove` over the default t/ directory. Refuse both.
+    failed="$(awk '/^[^[:space:]]+[[:space:]]+\(.*Failed: .*\)/{ print $1 }' "$1")"
     tests="$(awk '/^t\/.*.t\s+\(.+ Failed: .+\)/{ print $1 }' "$1")"
-    n_test="$(echo "$tests" | wc -l)"
+    n_failed="$(printf '%s\n' "$failed" | grep -c .)"
+    n_test="$(printf '%s\n' "$tests" | grep -c .)"
+    if [ "$n_test" -eq 0 ] || [ "$n_test" -ne "$n_failed" ]; then
+        # something failed that this function cannot rerun
+        exit 1
+    fi
     if [ "$n_test" -gt 10 ]; then
         # too many tests failed
         exit 1
@@ -108,24 +122,52 @@ install_nodejs () {
     export PNPM_HOME="/pnpm"
     export PATH="$PNPM_HOME:$PATH"
     corepack enable pnpm
-    pnpm setup
+    # Pin the pnpm used outside t/, which has its own packageManager pin.
+    # pnpm 12 turned two long-standing warnings into hard errors that both
+    # break CI: running "pnpm setup" under sudo, and "pnpm dlx" installing a
+    # package whose dependency has an unapproved build script -- the latter
+    # hits t/plugin/grpc-web.t, which runs the client through "pnpx tsx"
+    # (esbuild). 11.25.0 is the last version CI was green on.
+    # Expiry: drop this pin once grpc-web.t no longer needs pnpm to run
+    # esbuild's build script unprompted.
+    corepack prepare pnpm@11.25.0 --activate
 }
 
 install_brotli () {
-    local BORTLI_VERSION="1.1.0"
-    wget -q https://github.com/google/brotli/archive/refs/tags/v${BORTLI_VERSION}.zip
-    unzip v${BORTLI_VERSION}.zip && cd ./brotli-${BORTLI_VERSION} && mkdir build && cd build
-    local CMAKE=$(command -v cmake3 > /dev/null 2>&1 && echo cmake3 || echo cmake)
-    ${CMAKE} -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr/local/brotli ..
-    sudo ${CMAKE} --build . --config Release --target install
-    if [ -d "/usr/local/brotli/lib64" ]; then
-        echo /usr/local/brotli/lib64 | sudo tee /etc/ld.so.conf.d/brotli.conf
+    if command -v apt-get > /dev/null 2>&1; then
+        sudo apt-get -qy update
+        sudo apt-get install -y --no-install-recommends brotli libbrotli1
     else
-        echo /usr/local/brotli/lib | sudo tee /etc/ld.so.conf.d/brotli.conf
+        # redhat-ci.sh runs this in UBI, which keeps the shared libraries in
+        # `brotli` on UBI 8 and splits them into `libbrotli` on UBI 9, where
+        # `brotli` pulls it in as a dependency. Asking for `brotli` covers both.
+        sudo yum install -y brotli
     fi
+
+    # brotli-ffi calls ffi.load("brotlienc"), which resolves the unversioned
+    # soname. The distro ships that symlink in its -devel package, so create
+    # it here instead of pulling build headers onto the runner.
+    local lib so dir
+    for lib in brotlicommon brotlidec brotlienc; do
+        so=$(ldconfig -p | awk -v n="lib${lib}.so.1" '$1 == n { print $NF; exit }')
+        if [ -z "${so}" ]; then
+            echo "lib${lib}.so.1 not found after install" >&2
+            exit 1
+        fi
+        dir=$(dirname "${so}")
+        sudo ln -sf "lib${lib}.so.1" "${dir}/lib${lib}.so"
+    done
     sudo ldconfig
-    cd ../..
-    rm -rf brotli-${BORTLI_VERSION}
+
+    # The soname check above passes on a pre-existing brotli, so prove the
+    # packages we just asked for are really here and working.
+    printf 'brotli round trip\n' > /tmp/brotli-check
+    if [ "$(brotli --stdout /tmp/brotli-check | brotli --decompress --stdout)" \
+         != "brotli round trip" ]; then
+        echo "brotli round trip failed" >&2
+        exit 1
+    fi
+    rm -f /tmp/brotli-check
 }
 
 set_coredns() {
@@ -177,7 +219,7 @@ GRPC_SERVER_EXAMPLE_VER=20210819
 
 linux_get_dependencies () {
     apt update
-    apt install -y cpanminus build-essential libncurses5-dev libreadline-dev libssl-dev perl libpcre3 libpcre3-dev libpcre2-dev xz-utils redis-tools
+    apt install -y cpanminus build-essential libncurses5-dev libreadline-dev libssl-dev perl libpcre2-dev xz-utils redis-tools
     apt remove -y curl
     apt-get install -y libyaml-dev
     wget https://github.com/mikefarah/yq/releases/download/3.4.1/yq_linux_amd64 -O /usr/bin/yq && sudo chmod +x /usr/bin/yq

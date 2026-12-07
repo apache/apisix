@@ -20,6 +20,7 @@ local secret = require("apisix.secret")
 local schema = require("apisix.plugins.ai-proxy.schema")
 local base   = require("apisix.plugins.ai-proxy.base")
 local plugin = require("apisix.plugin")
+local set_runtime_state = plugin.set_runtime_state
 local ipmatcher  = require("resty.ipmatcher")
 local healthcheck_manager = require("apisix.healthcheck_manager")
 local resource = require("apisix.resource")
@@ -36,9 +37,11 @@ local pcall = pcall
 local error = error
 local tostring = tostring
 local ipairs = ipairs
+local next = next
 local type = type
 local string = string
 local sub = string.sub
+local str_format = string.format
 local url = require("socket.url")
 
 local priority_balancer = require("apisix.balancer.priority")
@@ -124,7 +127,21 @@ function _M.check_schema(conf)
         return false, err
     end
 
-    for _, instance in ipairs(conf.instances) do
+    -- `instance.name` is the only identifier the runtime has: it keys the
+    -- balancer nodes, the health checker and the health status, none of which
+    -- include the priority. Two instances sharing a name therefore collapse
+    -- into a single logical node with a single checker, so one instance's
+    -- health decides the other's fate while requests keep using the first
+    -- instance's auth. Reject duplicates instead of routing on an ambiguity.
+    local seen_names = core.table.new(0, #conf.instances)
+    for i, instance in ipairs(conf.instances) do
+        if seen_names[instance.name] then
+            return false, str_format("duplicate instance name '%s' at " ..
+                                     "instances[%d] and instances[%d]",
+                                     instance.name, seen_names[instance.name], i)
+        end
+        seen_names[instance.name] = i
+
         local endpoint = instance and instance.override and instance.override.endpoint
         if endpoint then
             local scheme, host, _ = endpoint:match(endpoint_regex)
@@ -352,10 +369,10 @@ local function use_node_for_request(instance_conf, node)
         return
     end
 
-    instance_conf._dns_value = node
-    instance_conf._resolved_endpoint = make_endpoint(node)
-    instance_conf._resolved_host_header = make_host_header(node)
-    instance_conf._resolved_ssl_server_name = node.domain
+    set_runtime_state(instance_conf, "_dns_value", node)
+    set_runtime_state(instance_conf, "_resolved_endpoint", make_endpoint(node))
+    set_runtime_state(instance_conf, "_resolved_host_header", make_host_header(node))
+    set_runtime_state(instance_conf, "_resolved_ssl_server_name", node.domain)
 end
 
 
@@ -408,8 +425,8 @@ local function resolve_endpoint(instance_conf)
     local nodes_changed = not nodes_equal(instance_conf._dns_nodes, new_nodes)
 
     if nodes_changed then
-        instance_conf._dns_nodes = new_nodes
-        instance_conf._nodes_ver = (instance_conf._nodes_ver or 0) + 1
+        set_runtime_state(instance_conf, "_dns_nodes", new_nodes)
+        set_runtime_state(instance_conf, "_nodes_ver", (instance_conf._nodes_ver or 0) + 1)
         core.log.info("DNS resolution changed for instance: ", instance_conf.name,
                      " new nodes: ", core.json.delay_encode(new_nodes))
     end
@@ -418,26 +435,13 @@ local function resolve_endpoint(instance_conf)
 end
 
 
-local function get_checkers_status_ver(conf, checkers)
-    local parts = core.table.new(#conf.instances, 0)
-    for i, ins in ipairs(conf.instances) do
-        local checker = checkers[ins.name]
-        -- "x" distinguishes "checker not created yet" from a created checker
-        -- whose status_ver is still 0. Otherwise the server picker built
-        -- without health filtering before the checker exists would share the
-        -- same cache key with the post-creation state and be reused even
-        -- after the shm already marks some nodes unhealthy.
-        parts[i] = checker and checker.status_ver or "x"
-    end
-    return table_concat(parts, "-")
-end
-
-
-local function fetch_all_instances(conf)
+local function fetch_instances(conf, status)
     local instances = conf.instances
     local new_instances = core.table.new(0, #instances)
     for _, ins in ipairs(instances) do
-        transform_instances(new_instances, ins)
+        if not status or status[ins.name] then
+            transform_instances(new_instances, ins)
+        end
     end
 
     return new_instances
@@ -483,7 +487,7 @@ local function create_health_status(conf, checkers)
 
     if not has_healthy_instance then
         core.log.warn("all upstream nodes is unhealthy, use default")
-        return {all_unhealthy = true}
+        return {}
     end
 
     return {
@@ -493,51 +497,11 @@ local function create_health_status(conf, checkers)
 end
 
 
-local function apply_health_status(conf, health_status)
-    if not health_status or health_status.all_unhealthy then
-        for _, ins in ipairs(conf.instances) do
-            ins._healthy_dns_nodes = nil
-        end
-
-        return nil
-    end
-
-    for _, ins in ipairs(conf.instances) do
-        ins._healthy_dns_nodes = health_status.healthy_dns_nodes[ins.name]
-    end
-
-    return health_status.status
-end
-
-
--- Build the picker instance set from the healthy subset, reusing
--- create_health_status/apply_health_status so the per-instance health lookup
--- lives in exactly one place.
-local function fetch_health_instances(conf, checkers)
-    if not checkers then
-        return fetch_all_instances(conf)
-    end
-
-    local status = apply_health_status(conf, create_health_status(conf, checkers))
-    if not status then
-        return fetch_all_instances(conf)
-    end
-
-    local new_instances = core.table.new(0, #conf.instances)
-    for _, ins in ipairs(conf.instances) do
-        if status[ins.name] then
-            transform_instances(new_instances, ins)
-        end
-    end
-
-    return new_instances
-end
-
-
 local function get_health_status_ver(conf, checkers)
     local parts = core.table.new(#conf.instances, 0)
     for i, ins in ipairs(conf.instances) do
         local checker = checkers[ins.name]
+        -- A checker that has just appeared can still have status_ver 0.
         parts[i] = (ins._nodes_ver or 0) .. ":" .. (checker and checker.status_ver or "x")
     end
 
@@ -545,31 +509,18 @@ local function get_health_status_ver(conf, checkers)
 end
 
 
-local function fetch_health_status(conf, checkers, key, version)
-    if not checkers then
-        return nil
-    end
-
-    local health_status = lrucache_health_status(key, version .. "#" ..
-                                                 get_health_status_ver(conf, checkers),
-                                                 create_health_status, conf, checkers)
-    return apply_health_status(conf, health_status)
-end
-
-
-local function create_server_picker(conf, ups_tab, checkers)
+local function create_server_picker(conf, ups_tab, health_status)
     local picker = pickers[conf.balancer.algorithm] -- nil check
     if not picker then
         pickers[conf.balancer.algorithm] = require("apisix.balancer." .. conf.balancer.algorithm)
         picker = pickers[conf.balancer.algorithm]
     end
 
-    local new_instances
     if conf.balancer.algorithm == "chash" then
-        new_instances = fetch_all_instances(conf)
-    else
-        new_instances = fetch_health_instances(conf, checkers)
+        -- Keep the hash ring stable across health changes.
+        health_status = nil
     end
+    local new_instances = fetch_instances(conf, health_status)
     core.log.info("fetch health instances: ", core.json.delay_encode(new_instances))
 
     if #new_instances._priority_index > 1 then
@@ -579,6 +530,16 @@ local function create_server_picker(conf, ups_tab, checkers)
     core.log.info("upstream nodes: ",
                 core.json.delay_encode(new_instances[new_instances._priority_index[1]]))
     return picker.new(new_instances[new_instances._priority_index[1]], ups_tab)
+end
+
+
+-- Identity of the health checker of the i-th instance: the parent resource key
+-- plus the JSON path of the instance. The health check manager parses it back
+-- to reach construct_upstream(), so both ends must agree on this exact layout.
+local function instance_resource_path(resource_key, index)
+    -- json path is 0 indexed so we need to decrement the index
+    return resource_key .. "#plugins['" .. plugin_name .. "'].instances["
+           .. index - 1 .. "]"
 end
 
 
@@ -593,7 +554,7 @@ end
 
 local function pick_target(ctx, conf, ups_tab)
     local checkers = {}
-    local res_conf = resource.fetch_latest_conf(conf._meta.parent.resource_key)
+    local res_conf = resource.fetch_latest_conf(conf._meta._parent.resource_key)
     if not res_conf then
         return nil, nil, "failed to fetch the parent config"
     end
@@ -601,32 +562,36 @@ local function pick_target(ctx, conf, ups_tab)
     for i, instance in ipairs(conf.instances) do
         if instance.checks then
             resolve_endpoint(instance)
-            -- json path is 0 indexed so we need to decrement i
-            local resource_path = conf._meta.parent.resource_key ..
-                                  "#plugins['ai-proxy-multi'].instances[" .. i-1 .. "]"
-            local resource_version = conf._meta.parent.resource_version
+            local resource_path = instance_resource_path(
+                                      conf._meta._parent.resource_key, i)
+            local resource_version = conf._meta._parent.resource_version
             if instance._nodes_ver then
                 resource_version = resource_version .. instance._nodes_ver
             end
-            instances[i]._dns_nodes = instance._dns_nodes
-            instances[i]._nodes_ver = instance._nodes_ver
+            set_runtime_state(instances[i], "_dns_nodes", instance._dns_nodes)
+            set_runtime_state(instances[i], "_nodes_ver", instance._nodes_ver)
             local checker = healthcheck_manager.fetch_checker(resource_path, resource_version)
             checkers[instance.name] = checker
         end
     end
 
-    local health_status
+    local health_status, healthy_dns_nodes
     local version = plugin.conf_version(conf)
-    if conf.balancer.algorithm == "chash" then
-        health_status = fetch_health_status(conf, checkers, ctx.matched_route.key, version)
-    else
-        version = version .. "#" .. get_checkers_status_ver(conf, checkers)
+    if next(checkers) then
+        -- DNS generations start at one on each fresh configuration.
+        local health = lrucache_health_status(conf, get_health_status_ver(conf, checkers),
+                                              create_health_status, conf, checkers)
+        health_status = health.status
+        healthy_dns_nodes = health.healthy_dns_nodes
+        if conf.balancer.algorithm ~= "chash" then
+            version = health
+        end
     end
 
     local server_picker = ctx.server_picker
     if not server_picker then
         server_picker = lrucache_server_picker(ctx.matched_route.key, version,
-                                               create_server_picker, conf, ups_tab, checkers)
+                                               create_server_picker, conf, ups_tab, health_status)
     end
     if not server_picker then
         return nil, nil, "failed to fetch server picker"
@@ -676,7 +641,7 @@ local function pick_target(ctx, conf, ups_tab)
     ctx.balancer_server = instance_name
 
     local instance_conf = get_instance_conf(conf.instances, instance_name)
-    local nodes = instance_conf._healthy_dns_nodes or instance_conf._dns_nodes
+    local nodes = healthy_dns_nodes and healthy_dns_nodes[instance_name] or instance_conf._dns_nodes
     use_node_for_request(instance_conf, pick_request_node(nodes))
     return instance_name, instance_conf
 end
@@ -919,7 +884,8 @@ local function retry_on_error(ctx, conf, code, body)
     ctx.server_picker.after_balance(ctx, true)
     if (code == 429 and fallback_strategy_has(conf.fallback_strategy, "http_429")) or
        (code >= 500 and code < 600 and
-       fallback_strategy_has(conf.fallback_strategy, "http_5xx")) then
+       fallback_strategy_has(conf.fallback_strategy, "http_5xx")) or
+       base.is_fallback_http_status(conf, code) then
         -- Slow-failure guard: only retry when the failed attempt finished within
         -- retry_on_failure_within_ms. A slow failure (e.g. a 5xx returned after
         -- minutes) is given back to the client directly, so fallback never doubles
@@ -965,6 +931,28 @@ local function retry_on_error(ctx, conf, code, body)
     end
     return code
 end
+
+-- Each instance can run its own active health check, whose checker is keyed by
+-- instance_resource_path(). Nothing outside the plugin can guess that layout, so
+-- expose it for the control API, which reports the health status of every
+-- configured checker (control/v1.lua). `meta` describes the checker to whoever
+-- reports it -- what an instance is is the plugin's business, so the control API
+-- passes it through instead of knowing about it.
+function _M.list_healthcheck_targets(conf, resource_key)
+    local targets = {}
+    for i, instance in ipairs(conf.instances or {}) do
+        if instance.checks then
+            core.table.insert(targets, {
+                resource_path = instance_resource_path(resource_key, i),
+                checks = instance.checks,
+                meta = {instance = instance.name},
+            })
+        end
+    end
+
+    return targets
+end
+
 
 function _M.construct_upstream(instance)
     if not instance then

@@ -49,6 +49,7 @@ local _M = {
     normalize_uri_like_servlet = false,
     match_uri_encoded_slash = false,
     max_post_args_readable_size = 64,
+    max_request_headers_readable = 100,
     router = {
       http = "radixtree_host_uri",
       ssl = "radixtree_sni"
@@ -69,7 +70,6 @@ local _M = {
         "ECDHE-ECDSA-CHACHA20-POLY1305", "ECDHE-RSA-CHACHA20-POLY1305",
         "DHE-RSA-AES128-GCM-SHA256", "DHE-RSA-AES256-GCM-SHA384",
       }, ":"),
-      ssl_session_tickets = false,
       ssl_trusted_certificate = "system"
     },
     enable_control = true,
@@ -106,8 +106,19 @@ local _M = {
         ["prometheus-metrics"] = "128m",
         ["prometheus-cache"] = "10m",
         ["standalone-config"] = "10m",
+        ["standalone-status"] = "1m",
         ["status-report"] = "1m",
         ["upstream-healthcheck"] = "10m",
+        -- business TLS session ticket keys (apisix/session_ticket/state.lua):
+        --   the snapshot of at most 256 keys, base64 in JSON         32k
+        --   room for replacing it (fragmentation, growth)            32k
+        --   the control record, the lock and the counters            < 1k
+        --   one 2k record per process for each subsystem and for
+        --   the current and one draining config generation           8k per process
+        -- so 1m holds the records of about 110 processes (worker
+        -- processes plus the privileged agent); a record that does not fit
+        -- is reported by the Control API and never evicts the snapshot
+        ["ssl-session-ticket"] = "1m",
       }
     },
     stream = {
@@ -117,6 +128,7 @@ local _M = {
       access_log_format = "$remote_addr [$time_local] $protocol $status $bytes_sent $bytes_received $session_time",
       -- luacheck: pop
       access_log_format_escape = "default",
+      metrics_zone_size = "1m",
       lua_shared_dict = {
         ["etcd-cluster-health-check-stream"] = "10m",
         ["lrucache-lock-stream"] = "10m",
@@ -166,6 +178,7 @@ local _M = {
         ["plugin-limit-conn"] = "10m",
         ["worker-events"] = "10m",
         ["lrucache-lock"] = "10m",
+        ["upstream-slow-start"] = "10m",
         ["balancer-ewma"] = "10m",
         ["balancer-ewma-locks"] = "10m",
         ["balancer-ewma-last-touched-at"] = "10m",
@@ -175,6 +188,7 @@ local _M = {
         ["plugin-limit-conn-redis-cluster-slot-lock"] = "1m",
         ["plugin-graphql-limit-count"] = "10m",
         ["plugin-graphql-limit-count-reset-header"] = "10m",
+        ["plugin-saml-auth-replay"] = "10m",
         ["plugin-ai-rate-limiting"] = "10m",
         ["plugin-ai-rate-limiting-reset-header"] = "10m",
         tracing_buffer = "32m",
@@ -213,6 +227,7 @@ local _M = {
     "referer-restriction",
     "csrf",
     "uri-blocker",
+    "request-decompress",
     "request-validation",
     "chaitin-waf",
     "multi-auth",
@@ -238,6 +253,7 @@ local _M = {
     "opa",
     "authz-keycloak",
     "data-mask",
+    "ssl-session-ticket",
     "proxy-cache",
     "body-transformer",
     "ai-prompt-template",
@@ -267,10 +283,11 @@ local _M = {
     "traffic-split",
     "redirect",
     "response-rewrite",
+    "openapi-to-mcp",
     "oas-validator",
-    "mcp-bridge",
     "degraphql",
     "kafka-proxy",
+    "websocket-proxy",
     "grpc-transcode",
     "grpc-web",
     "http-dubbo",
@@ -306,8 +323,21 @@ local _M = {
     "ext-plugin-post-resp",
     "ai-request-rewrite",
   },
-  stream_plugins = { "ip-restriction", "limit-conn", "mqtt-proxy", "syslog", "traffic-split" },
+  stream_plugins = {
+    "ip-restriction",
+    "ssl-session-ticket",
+    "limit-conn",
+    "mqtt-proxy",
+    "syslog",
+    "traffic-split"
+  },
   plugin_attr = {
+    ["ai-proxy"] = {
+      http_client = "ngx_http_ffi_client"
+    },
+    ["forward-auth"] = {
+      http_client = "ngx_http_ffi_client"
+    },
     ["log-rotate"] = {
       timeout = 10000,
       interval = 3600,
@@ -350,7 +380,8 @@ local _M = {
         ip = "127.0.0.1",
         port = 9091
       },
-      refresh_interval = 15
+      refresh_interval = 15,
+      remove_expired_keys_interval = 3600
     },
     ["server-info"] = {
       report_ttl = 60
@@ -368,6 +399,14 @@ local _M = {
     inspect = {
       delay = 3,
       hooks_file = "/usr/local/apisix/plugin_inspect_hooks.lua"
+    },
+    ["ssl-session-ticket"] = {
+      enabled = false,
+      key_source = "generated",
+      generated = {
+        rotation_interval = 3600,
+        max_keys = 19
+      }
     },
     zipkin = {
       set_ngx_var = false

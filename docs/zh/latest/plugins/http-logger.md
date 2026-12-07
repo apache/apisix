@@ -49,7 +49,7 @@ description: http-logger 插件将请求和响应日志以 JSON 对象批量推�
 | include_resp_body      | boolean | False  | false   |                      | 若为 true，则在日志中包含响应体。                                                                                                                                                                                                                                                      |
 | include_resp_body_expr | array   | False  |         |                      | [lua-resty-expr](https://github.com/api7/lua-resty-expr) 表达式数组。当 `include_resp_body` 为 true 时使用，仅当此处表达式求值为 true 时才记录响应体。                                                                                                                                 |
 | max_req_body_bytes     | integer | False  | 524288  | 大于等于 1           | 日志中记录的最大请求体字节数。超出该值的请求体将被截断。                                                                                                                                                                                                                               |
-| max_resp_body_bytes    | integer | False  | 524288  | 大于等于 1           | 日志中记录的最大响应体字节数。超出该值的响应体将被截断。                                                                                                                                                                                                                               |
+| max_resp_body_bytes    | integer | False  | 524288  | 大于等于 1           | 日志中记录的最大响应体字节数。超出该值的响应体将被截断。对于压缩响应，解压后的响应体同样截断到该大小。                                                                                                                                                                                                                               |
 | concat_method          | string  | False  | `json`  | `json` 或 `new_line` | 日志的拼接方式。设为 `json` 时对所有待发日志使用 `json.encode`；设为 `new_line` 时也使用 `json.encode`，但用换行符 `\n` 拼接各行。                                                                                                                                                     |
 | ssl_verify             | boolean | False  | false   |                      | 若为 true，则验证服务器的 SSL 证书。                                                                                                                                                                                                                                                   |
 
@@ -63,11 +63,10 @@ description: http-logger 插件将请求和响应日志以 JSON 对象批量推�
 
 也可以通过配置插件元数据来设置日志格式，可用配置如下：
 
-| 名称                | 类型    | 必选项 | 描述                                                                                                                                               |
-|---------------------|---------|--------|----------------------------------------------------------------------------------------------------------------------------------------------------|
-| log_format          | object  | False  | 以 JSON 键值对形式声明的自定义日志格式，值可以引用 [NGINX 变量](https://nginx.org/en/docs/http/ngx_http_core_module.html)。                         |
-| max_pending_entries | integer | False  | 批处理器中允许的最大未处理条目数。达到此限制后，新条目将被丢弃，直到积压减少。在 APISIX 3.15.0 版本中可用。                                         |
-
+| 名称                | 类型    | 必选项 | 默认值 | 描述                                                                                                                                               |
+|---------------------|---------|--------|---------|----------------------------------------------------------------------------------------------------------------------------------------------------|
+| log_format          | object  | False  |         | 以 JSON 键值对形式声明的自定义日志格式，值可以引用 [NGINX 变量](https://nginx.org/en/docs/http/ngx_http_core_module.html)。                         |
+| max_pending_entries | integer | False  | 8192 | 待处理条目数的上限。积压超过该值后新条目会被丢弃，避免日志服务变慢或不可达时 worker 内存无限增长。该上限对应的内存开销参见 [批处理器](../batch-processor.md#限制积压条目数)。 |
 :::info IMPORTANT
 
 插件元数据的配置为全局范围生效，将作用于所有使用 `http-logger` 插件的路由和服务。

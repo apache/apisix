@@ -55,7 +55,7 @@ description: elasticsearch-logger Plugin 将请求和响应日志批量推送到
 | max_req_body_bytes | integer | 否 | 524288 | >=1          | 记录请求主体的最大字节数。如果请求主体超过此值，则会在记录前截断。在 APISIX 3.16.0 中可用。 |
 | include_resp_body | boolean | 否 | false |              | 如果为 true，则将响应主体包含在日志中。 |
 | include_resp_body_expr | array[array] | 否 | |              | 一个或多个条件的数组，形式为 [lua-resty-expr](https://github.com/api7/lua-resty-expr)。在 `include_resp_body` 为 true 时使用。仅当此处配置的表达式计算结果为 true 时，才会记录响应主体。 |
-| max_resp_body_bytes | integer | 否 | 524288 | >=1          | 记录响应主体的最大字节数。如果响应主体超过此值，则会在记录前截断。在 APISIX 3.16.0 中可用。 |
+| max_resp_body_bytes | integer | 否 | 524288 | >=1          | 记录响应主体的最大字节数。如果响应主体超过此值，则会在记录前截断。对于压缩响应，解压后的响应体同样截断到该大小。在 APISIX 3.16.0 中可用。 |
 
 注意：schema 中还定义了 `encrypt_fields = {"auth.password", "headers"}`，这意味着这些字段将会被加密存储在 etcd 中。具体参考 [加密存储字段](../plugin-develop.md#加密存储字段)。
 
@@ -66,7 +66,7 @@ description: elasticsearch-logger Plugin 将请求和响应日志批量推送到
 | 名称 | 类型 | 必选项 | 默认值 | 描述 |
 |------|------|--------|--------|------|
 | log_format | object | 否 |  | 自定义日志格式以 JSON 的键值对声明。值支持字符串和嵌套对象（最多五层，超出部分将被截断）。字符串中可通过 `$` 前缀引用 [APISIX 变量](../apisix-variable.md) 和 [NGINX 变量](http://nginx.org/en/docs/varindex.html)。 |
-| max_pending_entries | integer | 否 | | 在批处理器开始丢弃条目之前，可缓冲在批处理器中的最大待处理条目数。 |
+| max_pending_entries | integer | 否 | 8192 | 待处理条目数的上限。积压超过该值后新条目会被丢弃，避免日志服务变慢或不可达时 worker 内存无限增长。该上限对应的内存开销参见 [批处理器](../batch-processor.md#限制积压条目数)。 |
 
 ## 示例
 

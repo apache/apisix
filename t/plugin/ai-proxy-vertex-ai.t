@@ -471,8 +471,15 @@ request: GET /status/gpt4
                 ctx2
             )
 
-            -- ctx is nil (no model)
+            -- A model name remains one path segment.
+            local ctx3 = {var = {llm_model = "../../custom-model"}}
             local path3 = cap.path(
+                {project_id = "my-project", region = "us-central1"},
+                ctx3
+            )
+
+            -- ctx is nil (no model)
+            local path4 = cap.path(
                 {project_id = "my-project", region = "us-central1"},
                 nil
             )
@@ -480,11 +487,13 @@ request: GET /status/gpt4
             ngx.say(path1)
             ngx.say(path2)
             ngx.say(path3)
+            ngx.say(path4)
         }
     }
 --- response_body
 /v1/projects/my-project/locations/us-central1/publishers/google/models/text-embedding-004:predict
 /v1/projects/my-project/locations/us-central1/publishers/google/models/textembedding-gecko:predict
+/v1/projects/my-project/locations/us-central1/publishers/google/models/..%2F..%2Fcustom-model:predict
 nil
 
 
@@ -522,3 +531,34 @@ nil
     }
 --- response_body
 calls=2 distinct=true cachehit=true
+
+
+
+=== TEST 14: region global uses the regionless aiplatform host
+--- config
+    location /t {
+        content_by_lua_block {
+            local vertex = require("apisix.plugins.ai-providers.vertex-ai")
+            local caps = vertex.capabilities
+
+            for _, region in ipairs({"global", "us-central1"}) do
+                local conf = {project_id = "my-project", region = region}
+                local ctx = {var = {llm_model = "text-embedding-005"}}
+                ngx.say(caps["openai-chat"].host(conf), " ",
+                        caps["openai-chat"].path(conf))
+                ngx.say(caps["vertex-predict"].host(conf), " ",
+                        caps["vertex-predict"].path(conf, ctx))
+                ngx.say(vertex.get_node({provider_conf = conf}).host)
+            end
+
+            ngx.say(vertex.get_node({}).host)
+        }
+    }
+--- response_body
+aiplatform.googleapis.com /v1beta1/projects/my-project/locations/global/endpoints/openapi/chat/completions
+aiplatform.googleapis.com /v1/projects/my-project/locations/global/publishers/google/models/text-embedding-005:predict
+aiplatform.googleapis.com
+us-central1-aiplatform.googleapis.com /v1beta1/projects/my-project/locations/us-central1/endpoints/openapi/chat/completions
+us-central1-aiplatform.googleapis.com /v1/projects/my-project/locations/us-central1/publishers/google/models/text-embedding-005:predict
+us-central1-aiplatform.googleapis.com
+aiplatform.googleapis.com

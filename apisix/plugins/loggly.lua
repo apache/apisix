@@ -159,7 +159,7 @@ local _M = {
     priority = 411,
     name = plugin_name,
     schema = batch_processor_manager:wrap_schema(schema),
-    metadata_schema = metadata_schema
+    metadata_schema = batch_processor_manager:wrap_metadata_schema(metadata_schema)
 }
 
 
@@ -311,7 +311,7 @@ end
 
 local function handle_log(entries, conf)
     local metadata = plugin.plugin_metadata(plugin_name)
-    core.log.info("metadata: ", core.json.delay_encode(metadata))
+    core.log.info("metadata of plugin ", plugin_name, " found: ", metadata ~= nil)
 
     if not metadata then
         core.log.info("received nil metadata: using metadata defaults: ",

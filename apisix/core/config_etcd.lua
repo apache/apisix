@@ -70,6 +70,9 @@ if not is_http then
 end
 local created_obj  = {}
 local loaded_configuration = {}
+-- the etcd revision loaded_configuration was read at, kept separately because
+-- its entries are removed as they are consumed
+local loaded_configuration_rev
 local configuration_loaded_time
 local watch_ctx
 
@@ -125,6 +128,29 @@ local function produce_res(res, err)
 end
 
 
+local function wait_for_etcd_available(etcd_cli, prefix)
+    while true do
+        local res, err = etcd_cli:get(prefix)
+        if not res then
+            log.error("etcd get: ", err)
+            ngx_sleep(3)
+        elseif not (res.body and res.body.header and res.body.header.revision) then
+            log.error("etcd response missing header.revision")
+            ngx_sleep(3)
+        else
+            local rev = tonumber(res.body.header.revision)
+            if not rev then
+                log.error("etcd response has invalid header.revision: ",
+                          tostring(res.body.header.revision))
+                ngx_sleep(3)
+            else
+                return rev
+            end
+        end
+    end
+end
+
+
 local function do_run_watch(premature)
     if premature then
         return
@@ -144,39 +170,15 @@ local function do_run_watch(premature)
             error("failed to create etcd instance: " .. string(err))
         end
 
-        local rev = 0
-        if loaded_configuration then
-            local _, res = next(loaded_configuration)
-            if res then
-                rev = tonumber(res.headers["X-Etcd-Index"])
-                if not rev or rev <= 0 then
-                    log.warn("invalid or missing X-Etcd-Index header, ",
-                             "will fetch revision from etcd directly")
-                    rev = 0
-                end
-            end
-        end
-
-        if rev == 0 then
-            while true do
-                local res, err = watch_ctx.cli:get(watch_ctx.prefix)
-                if not res then
-                    log.error("etcd get: ", err)
-                    ngx_sleep(3)
-                elseif not (res.body and res.body.header and res.body.header.revision) then
-                    log.error("etcd response missing header.revision")
-                    ngx_sleep(3)
-                else
-                    rev = tonumber(res.body.header.revision)
-                    if not rev then
-                        log.error("etcd response has invalid header.revision: ",
-                                  tostring(res.body.header.revision))
-                        ngx_sleep(3)
-                    else
-                        break
-                    end
-                end
-            end
+        -- Config objects take watch_ctx.started as permission to wait only for
+        -- events from the main watcher. Do not publish that state until etcd
+        -- has answered at least one request. The returned revision is only the
+        -- fallback when no configuration was preloaded: using a newer revision
+        -- in place of the snapshot revision would skip intervening writes.
+        local current_rev = wait_for_etcd_available(watch_ctx.cli, watch_ctx.prefix)
+        local rev = loaded_configuration_rev
+        if not rev or rev == 0 then
+            rev = current_rev
         end
 
         watch_ctx.rev = rev + 1
@@ -559,15 +561,15 @@ local function load_full_data(self, dir_res, headers, prev_values, prev_values_h
             data_valid, err = check_schema(self.item_schema, item.value)
             if not data_valid then
                 log.error("failed to check item data of [", self.key,
-                          "] err:", err, " ,val: ", json.encode(item.value))
+                          "] err:", err, ", key: ", item.key)
             end
         end
 
         if data_valid and self.checker then
-            data_valid, err = self.checker(item.value)
+            data_valid, err = self.checker(item.value, item.key)
             if not data_valid then
                 log.error("failed to check item data of [", self.key,
-                          "] err:", err, " ,val: ", json.delay_encode(item.value))
+                          "] err:", err, ", key: ", item.key)
             end
         end
 
@@ -638,7 +640,7 @@ local function load_full_data(self, dir_res, headers, prev_values, prev_values_h
                 data_valid, err = check_schema(self.item_schema, item.value)
                 if not data_valid then
                     log.error("failed to check item data of [", self.key,
-                              "] err:", err, " ,val: ", json.encode(item.value))
+                              "] err:", err, ", key: ", item.key)
                 end
             end
 
@@ -648,7 +650,7 @@ local function load_full_data(self, dir_res, headers, prev_values, prev_values_h
                 data_valid, err = self.checker(item.value, item.key)
                 if not data_valid then
                     log.error("failed to check item data of [", self.key,
-                              "] err:", err, " ,val: ", json.delay_encode(item.value))
+                              "] err:", err, ", key: ", item.key)
                 end
             end
 
@@ -731,8 +733,15 @@ local function sync_data(self)
         end
 
         local dir_res, headers = res.body.list or res.body.node or {}, res.headers
-        log.debug("readdir key: ", self.key, " res: ",
-                  json.delay_encode(dir_res))
+        if sub_str(self.key, -#"/plugin_metadata") == "/plugin_metadata" then
+            -- plugin metadata may hold key material, such as the keys of
+            -- ssl-session-ticket stored in clear text
+            log.debug("readdir key: ", self.key, " items: ",
+                      #(dir_res.nodes or dir_res))
+        else
+            log.debug("readdir key: ", self.key, " res: ",
+                      json.delay_encode(dir_res))
+        end
 
         -- hand the previous values over to load_full_data so that an item whose
         -- new data fails the validation can keep serving with its old value,
@@ -795,7 +804,7 @@ local function sync_data(self)
             data_valid, err = check_schema(self.item_schema, res.value)
             if not data_valid then
                 log.error("failed to check item data of [", self.key,
-                          "] err:", err, " ,val: ", json.encode(res.value))
+                          "] err:", err, ", key: ", res.key)
             end
         end
 
@@ -803,7 +812,7 @@ local function sync_data(self)
             data_valid, err = self.checker(res.value, res.key)
             if not data_valid then
                 log.error("failed to check item data of [", self.key,
-                          "] err:", err, " ,val: ", json.delay_encode(res.value))
+                          "] err:", err, ", key: ", res.key)
             end
         end
 
@@ -1206,6 +1215,7 @@ end
 
 local function init_loaded_configuration()
     loaded_configuration = {}
+    loaded_configuration_rev = nil
     local etcd_cli, prefix, err = etcd_apisix.new_without_proxy()
     if not etcd_cli then
         return "failed to start a etcd instance: " .. err
@@ -1214,6 +1224,17 @@ local function init_loaded_configuration()
     local res, err = readdir(etcd_cli, prefix, create_formatter(prefix))
     if not res then
         return err
+    end
+
+    -- One readdir backs every entry create_formatter() stored, so there is a
+    -- single revision to record. Nothing is consumed yet at this point, so an
+    -- empty table here means the read stored nothing -- unlike the same test
+    -- made at watch time, which is the bug being fixed. Leave that case alone:
+    -- with no preloaded data every resource type reads for itself at first
+    -- sync, which already picks up whatever was written since, and the
+    -- rev == 0 path below keeps handling it exactly as before.
+    if next(loaded_configuration) then
+        loaded_configuration_rev = tonumber(res.headers["X-Etcd-Index"])
     end
 
     configuration_loaded_time = ngx_time()
@@ -1252,6 +1273,18 @@ function _M.init_worker()
     -- we consider it to have restarted, and at this point,
     -- it is necessary to reload the full configuration from etcd.
     if configuration_loaded_time and ngx_time() - configuration_loaded_time > threshold then
+        if not is_http then
+            -- reading etcd here needs coroutine.create (in resty.http), which
+            -- the stream subsystem disables in init_worker. Drop the stale
+            -- snapshot instead, so every resource type reads for itself at
+            -- first sync.
+            log.warn("master process has been running for a long time, ",
+                     "discarding the stale configuration for this new worker")
+            loaded_configuration = {}
+            loaded_configuration_rev = nil
+            return true
+        end
+
         log.warn("master process has been running for a long time, ",
                      "reloading the full configuration from etcd for this new worker")
         local err = init_loaded_configuration()

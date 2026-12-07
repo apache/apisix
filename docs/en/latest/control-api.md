@@ -134,7 +134,9 @@ Each of the returned objects contain the following fields:
 
 * name: resource id, where the health checker is reporting from.
 * type: health check type: `["http", "https", "tcp"]`.
-* nodes: target nodes of the health checker.
+* nodes: target nodes of the health checker. It is an empty array (`[]`) until the
+  health checker registers its targets, which happens the first time the upstream
+  serves a request.
 * nodes[i].ip: ip address.
 * nodes[i].port: port number.
 * nodes[i].status: health check result: `["healthy", "unhealthy", "mostly_healthy", "mostly_unhealthy"]`.
@@ -142,6 +144,38 @@ Each of the returned objects contain the following fields:
 * nodes[i].counter.http_failure: http failures count.
 * nodes[i].counter.tcp_failure: tcp connect/read/write failures count.
 * nodes[i].counter.timeout_failure: timeout count.
+
+A plugin can run active health checks of its own, on nodes that belong to no
+upstream. [ai-proxy-multi](./plugins/ai-proxy-multi.md) does this: it probes
+every LLM instance and skips the unhealthy ones when it picks a target. Such a
+checker is reported with two extra fields:
+
+```json
+{
+  "name": "/apisix/routes/1#plugins['ai-proxy-multi'].instances[0]",
+  "plugin": "ai-proxy-multi",
+  "meta": {
+    "instance": "openai"
+  },
+  "type": "http",
+  "nodes": [
+    {
+      "ip": "52.86.68.46",
+      "port": 443,
+      "status": "healthy",
+      "counter": {
+        "http_failure": 0,
+        "success": 2,
+        "timeout_failure": 0,
+        "tcp_failure": 0
+      }
+    }
+  ]
+}
+```
+
+* plugin: name of the plugin owning the health checker. Absent for an upstream health checker.
+* meta: filled by the plugin to describe what the checker stands for. Its content is plugin specific; `ai-proxy-multi` reports the instance name.
 
 You can also use `/v1/healthcheck/$src_type/$src_id` to get the health status of specific nodes.
 
@@ -181,17 +215,47 @@ For example, `GET /v1/healthcheck/upstreams/1` returns:
 
 :::note
 
-Only when one upstream is satisfied by the conditions below,
-its status is shown in the result list:
-
-* The upstream is configured with a health checker
-* The upstream has served requests in any worker process
+An upstream is shown in the result list as soon as it is configured with a health
+checker. Its `nodes` stay empty until the upstream has served requests in any
+worker process, because the health checker is only created then.
 
 :::
 
 If you use browser to access the control API URL, then you will get the HTML output:
 
 ![Health Check Status Page](https://raw.githubusercontent.com/apache/apisix/master/docs/assets/images/health_check_status_page.png)
+
+### GET /v1/healthcheck/{src_type}/{src_id}/checkers
+
+Returns every health checker one resource owns, as an array of the entries
+described above. A resource can own more than one -- its upstream plus one per
+plugin instance -- which `GET /v1/healthcheck/$src_type/$src_id` cannot express,
+since it returns a single object.
+
+For example, `GET /v1/healthcheck/routes/1/checkers` returns:
+
+```json
+[
+  {
+    "name": "/apisix/routes/1",
+    "type": "http",
+    "nodes": [...]
+  },
+  {
+    "name": "/apisix/routes/1#plugins['ai-proxy-multi'].instances[0]",
+    "plugin": "ai-proxy-multi",
+    "meta": {
+      "instance": "openai"
+    },
+    "type": "http",
+    "nodes": [...]
+  }
+]
+```
+
+A resource with no health check at all is not an error here: it owns an empty
+set of checkers, and the endpoint returns `[]`. `404` is returned only when the
+resource itself does not exist.
 
 ### POST /v1/gc
 
@@ -467,6 +531,69 @@ Dumps the metadata with the specified `plugin_name`:
     "id": "file-logger"
 }
 ```
+
+Both dumps replace the keys of the [ssl-session-ticket](./plugins/ssl-session-ticket.md) metadata with `<redacted>`.
+
+### GET /v1/ssl_session_ticket
+
+Reports the TLS session ticket keys of the business TLS listeners on this node, see [ssl-session-ticket](./plugins/ssl-session-ticket.md). The endpoint is there whether the Plugin is enabled or not. It only reads the state of the node, changes nothing, and always responds `200`: check `status` and `reason`. It never returns the keys, their names, or anything derived from them.
+
+```shell
+curl http://127.0.0.1:9090/v1/ssl_session_ticket
+```
+
+```json
+{
+    "status": "ok",
+    "reason": null,
+    "enabled": true,
+    "key_count": 2,
+    "effective_key_count": 2,
+    "fully_applied": true,
+    "version": "b0181944:3",
+    "source": "external",
+    "source_version": "222",
+    "updated_at": "2026-10-28T06:53:04Z",
+    "updated_at_sec_ago": 12,
+    "workers": {"total": 4, "applied": 4, "pending": 0, "failed": 0},
+    "subsystems": {
+        "http": {"applicable": true, "status": "ok", "reason": null, "contexts": 1,
+                 "workers": {"total": 4, "applied": 4, "pending": 0, "failed": 0},
+                 "draining": {"total": 0, "applied": 0, "pending": 0, "failed": 0}},
+        "stream": {"applicable": true, "status": "ok", "reason": null, "contexts": 2,
+                   "workers": {"total": 4, "applied": 4, "pending": 0, "failed": 0},
+                   "draining": {"total": 0, "applied": 0, "pending": 0, "failed": 0}}
+    },
+    "generator": {"executes": false, "state": "idle", "last_generated_at": null, "error": null},
+    "warnings": [],
+    "last_apply_error": null
+}
+```
+
+| Field               | Description |
+|---------------------|-------------|
+| status, reason      | The conclusion for the node, see below. |
+| enabled             | Whether this node allows its business TLS listeners to use the shared keys (`apisix.ssl.ssl_session_tickets`). It does not tell whether they do. |
+| key_count           | The number of keys this node should use: 0 when the local switch is off, the keys are disabled, empty or unavailable. |
+| effective_key_count | The number of keys every business TLS context of the node uses, once they all have converged; `null` otherwise. |
+| fully_applied       | Whether every business TLS context of the node, including the ones of the workers still shutting down, uses the current target. |
+| version             | The local version of the target published on this node. Do not compare it across nodes. |
+| source, source_version | The source of the keys and the revision of their metadata (the etcd revision, the configuration version in the API-driven standalone mode, or the order in which the node loaded the configuration file). Nodes of the same etcd cluster can be compared with it. `null` when there are no keys to read. |
+| updated_at, updated_at_sec_ago | When this node published the target (UTC) and how long ago. They are no health indicator. |
+| workers             | The worker processes of the node, each counted once whatever the subsystems it serves, the ones still shutting down included: `applied` when all its business TLS contexts use the current target, `failed` when one of them failed, `pending` otherwise. |
+| subsystems          | Per subsystem (`http`, `stream`): `applicable` (whether it has business TLS contexts), `status` and `reason`, `contexts` (the number of business TLS contexts of a worker), `workers` (the worker processes of the current configuration, the ones that have not reported yet included) and `draining` (the worker processes of a previous configuration that still run). A subsystem that is not enabled is `off` and not applicable. |
+| generator           | On the `traditional` and `control_plane` nodes with etcd, which apply the local policy: `executes` (whether this node generates the keys), `state` (`idle` when it does not generate them, `ok`, `conflict` when the nodes do not have the same policy, or `failed`, also when the generator has not reported for 30 seconds), `last_generated_at` (when the keys were last generated, UTC) and `error`. `null` on the other nodes. |
+| warnings            | Security warnings that do not change the status: `encryption_disabled` or `default_keyring`. |
+| last_apply_error    | The reason of the latest failure, never containing any key. |
+
+| status / reason | When |
+|-----------------|------|
+| `degraded` / `invalid_state`, `module_not_active` or `apply_failed` | Storing, loading or applying the keys failed, whatever the target. `module_not_active` means that nothing applies the keys to the TLS listeners of this node: the APISIX Runtime does not take them over, or could not register a listener. A listener that failed uses no shared key. |
+| `degraded` / `worker_lag` | Some worker process has not applied the current target yet, for example a worker that still holds keys after they were disabled. |
+| `off` / `local_switch_off`, `disabled_by_policy` or `empty_keys` | Every TLS listener has converged to not using shared keys. `empty_keys` also covers a node where the Plugin is not enabled. A node without any business TLS listener is `off` as well. |
+| `ok` / `null` | Every TLS listener uses the current keys. |
+
+The status only reads the state of the node, a bounded number of times: when the state keeps changing while it is read, it reports `worker_lag` rather than a mixed result. Querying it does not make the workers apply anything.
 
 ### PUT /v1/plugins/reload
 

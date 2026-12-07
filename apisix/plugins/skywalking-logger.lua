@@ -15,7 +15,6 @@
 -- limitations under the License.
 --
 local bp_manager_mod  = require("apisix.utils.batch-processor-manager")
-local plugin          = require("apisix.plugin")
 local log_util        = require("apisix.utils.log-util")
 local core            = require("apisix.core")
 local http            = require("resty.http")
@@ -29,7 +28,7 @@ local tostring = tostring
 local tonumber = tonumber
 
 local plugin_name = "skywalking-logger"
-local batch_processor_manager = bp_manager_mod.new("skywalking logger")
+local batch_processor_manager = bp_manager_mod.new("skywalking logger", plugin_name)
 local schema = {
     type = "object",
     properties = {
@@ -39,6 +38,7 @@ local schema = {
         log_format = {type = "object"},
         log_format_extra = {type = "object"},
         timeout = {type = "integer", minimum = 1, default = 3},
+        ssl_verify = {type = "boolean", default = true},
         include_req_body = {type = "boolean", default = false},
         include_req_body_expr = {
             type = "array",
@@ -71,11 +71,6 @@ local metadata_schema = {
         log_format = {
             type = "object"
         },
-        max_pending_entries = {
-            type = "integer",
-            description = "maximum number of pending entries in the batch processor",
-            minimum = 1,
-        },
     },
 }
 
@@ -85,7 +80,7 @@ local _M = {
     priority = 408,
     name = plugin_name,
     schema = batch_processor_manager:wrap_schema(schema),
-    metadata_schema = metadata_schema,
+    metadata_schema = batch_processor_manager:wrap_metadata_schema(metadata_schema),
 }
 
 
@@ -95,6 +90,7 @@ function _M.check_schema(conf, schema_type)
     end
     local check = {"endpoint_addr"}
     core.utils.check_https(check, conf, plugin_name)
+    core.utils.check_tls_bool({"ssl_verify"}, conf, plugin_name)
     return core.schema.check(schema, conf)
 end
 
@@ -110,7 +106,13 @@ local function send_http_data(conf, log_message)
 
     local httpc = http.new()
     httpc:set_timeout(conf.timeout * 1000)
-    local ok, err = httpc:connect(host, port)
+    local ok, err = httpc:connect({
+        scheme = url_decoded.scheme,
+        host = host,
+        port = port,
+        ssl_server_name = host,
+        ssl_verify = conf.ssl_verify ~= false,
+    })
 
     if not ok then
         return false, "failed to connect to host[" .. host .. "] port["
@@ -153,9 +155,6 @@ end
 
 
 function _M.log(conf, ctx)
-    local metadata = plugin.plugin_metadata(plugin_name)
-    local max_pending_entries = metadata and metadata.value and
-                                metadata.value.max_pending_entries or nil
     local log_body = log_util.get_log_entry(plugin_name, conf, ctx)
     local trace_context
     local sw_header = ngx.req.get_headers()["sw8"]
@@ -190,7 +189,7 @@ function _M.log(conf, ctx)
         endpoint = ctx.var.uri,
     }
 
-    if batch_processor_manager:add_entry(conf, entry, max_pending_entries) then
+    if batch_processor_manager:add_entry(conf, entry) then
         return
     end
 
@@ -204,7 +203,7 @@ function _M.log(conf, ctx)
         return send_http_data(conf, data)
     end
 
-    batch_processor_manager:add_entry_to_new_processor(conf, entry, ctx, func, max_pending_entries)
+    batch_processor_manager:add_entry_to_new_processor(conf, entry, ctx, func)
 end
 
 

@@ -49,13 +49,13 @@ The `http-logger` Plugin pushes request and response logs as JSON objects to HTT
 | include_resp_body      | boolean | False    | false   |                      | If true, include the response body in the log.                                                                                                                                                                                                                               |
 | include_resp_body_expr | array   | False    |         |                      | An array of one or more conditions in the form of [lua-resty-expr](https://github.com/api7/lua-resty-expr) expressions. Used when `include_resp_body` is true. Response body is only logged when the expressions configured here evaluate to true.                            |
 | max_req_body_bytes     | integer | False    | 524288  | greater than or equal to 1 | Maximum request body size in bytes to include in the log. If the request body exceeds this value, it will be truncated.                                                                                                                                                |
-| max_resp_body_bytes    | integer | False    | 524288  | greater than or equal to 1 | Maximum response body size in bytes to include in the log. If the response body exceeds this value, it will be truncated.                                                                                                                                              |
+| max_resp_body_bytes    | integer | False    | 524288  | greater than or equal to 1 | Maximum response body size in bytes to include in the log. If the response body exceeds this value, it will be truncated. For a compressed response, the decoded body is also truncated to this size.                                                                                                                                              |
 | concat_method          | string  | False    | `json`  | `json` or `new_line` | Method to concatenate logs. When set to `json`, use `json.encode` for all pending logs. When set to `new_line`, also use `json.encode` but use the newline character `\n` to concatenate lines.                                                                               |
 | ssl_verify             | boolean | False    | false   |                      | If true, verify the server's SSL certificate.                                                                                                                                                                                                                                |
 
 :::note
 
-This Plugin supports using batch processors to aggregate and process entries (logs/data) in a batch. This avoids the need for frequently submitting the data. The batch processor submits data every `5` seconds or when the data in the queue reaches `1000`. See [Batch Processor](../batch-processor.md#configuration) for more information or setting your custom configuration.
+This Plugin supports using batch processors to aggregate and process entries (logs/data) in a batch. This avoids the need for frequently submitting the data. The batch processor submits data every `5` seconds or when the data in the queue reaches `1000`. See [Batch Processor](../batch-processor.md#configurations) for more information or setting your custom configuration.
 
 :::
 
@@ -63,12 +63,11 @@ This Plugin supports using batch processors to aggregate and process entries (lo
 
 You can also set the format of the logs by configuring the Plugin metadata. The following configurations are available:
 
-| Name                | Type    | Required | Description                                                                                                                                                                                                     |
-|---------------------|---------|----------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| log_format          | object  | False    | Custom log format using key-value pairs in JSON format. Values can reference [NGINX variables](https://nginx.org/en/docs/http/ngx_http_core_module.html).                                                       |
-| log_format_extra          | object  | False    | Extra log fields **added on top of** the default log entry, keeping every default field instead of replacing them (unlike `log_format`). Same value syntax as `log_format`. Ignored when `log_format` is set. |
-| max_pending_entries | integer | False    | Maximum number of unprocessed entries allowed in the batch processor. When this limit is reached, new entries will be dropped until the backlog is reduced. Available in APISIX from version 3.15.0.            |
-
+| Name                | Type    | Required | Default | Description                                                                                                                                                                                                     |
+|---------------------|---------|----------|---------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| log_format          | object  | False    |         | Custom log format using key-value pairs in JSON format. Values can reference [NGINX variables](https://nginx.org/en/docs/http/ngx_http_core_module.html).                                                       |
+| log_format_extra          | object  | False    |         | Extra log fields **added on top of** the default log entry, keeping every default field instead of replacing them (unlike `log_format`). Same value syntax as `log_format`. Ignored when `log_format` is set. |
+| max_pending_entries | integer | False | 8192 | Maximum number of entries waiting to be processed. New entries are discarded while the backlog exceeds this, which stops a slow or unreachable log server from growing the worker's memory without bound. See [Batch Processor](../batch-processor.md#limiting-the-backlog) for the memory a backlog of this size costs. |
 :::info IMPORTANT
 
 Configuring the Plugin metadata is global in scope. This means that it will take effect on all Routes and Services which use the `http-logger` Plugin.

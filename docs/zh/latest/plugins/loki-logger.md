@@ -59,7 +59,7 @@ description: loki-logger 插件通过 Loki HTTP API /loki/api/v1/push 将请求�
 | max_req_body_bytes | integer | 否 | 524288 | >=1 | 记录请求正文的最大字节数。如果请求正文超过此值，则会在记录前截断。|
 | include_resp_body | boolean | 否 | false | | 如果为 true，则将响应正文包含在日志中。|
 | include_resp_body_expr | array[array] | 否 | | | 一个或多个 [lua-resty-expr](https://github.com/api7/lua-resty-expr) 形式条件的数组。在 `include_resp_body` 为 true 时使用。仅当此处配置的表达式计算结果为 true 时，才会记录响应正文。|
-| max_resp_body_bytes | integer | 否 | 524288 | >=1 | 记录响应正文的最大字节数。如果响应正文超过此值，则会在记录前截断。|
+| max_resp_body_bytes | integer | 否 | 524288 | >=1 | 记录响应正文的最大字节数。如果响应正文超过此值，则会在记录前截断。对于压缩响应，解压后的响应体同样截断到该大小。|
 
 该插件支持使用批处理器对条目（日志/数据）进行批量聚合和处理，避免了频繁提交数据的需求。批处理器每隔 `5` 秒或当队列中的数据达到 `1000` 时提交数据。有关更多信息或设置自定义配置，请参阅 [批处理器](../batch-processor.md#configuration)。
 
@@ -70,7 +70,7 @@ description: loki-logger 插件通过 Loki HTTP API /loki/api/v1/push 将请求�
 | 名称 | 类型 | 必选项 | 默认值 | 有效值 | 描述 |
 |------|------|--------|--------|--------|------|
 | log_format | object | 否 |  |  | 日志格式以 JSON 的键值对声明。值支持字符串和嵌套对象（最多五层，超出部分将被截断）。字符串中可通过在前面加上 `$` 来引用 [APISIX 变量](../apisix-variable.md) 和 [NGINX 变量](http://nginx.org/en/docs/varindex.html)。 |
-| max_pending_entries | integer | 否 | |  | 在批处理器开始丢弃条目之前，可缓冲在批处理器中的最大待处理条目数。 |
+| max_pending_entries | integer | 否 | 8192 | >= 1 | 待处理条目数的上限。积压超过该值后新条目会被丢弃，避免日志服务变慢或不可达时 worker 内存无限增长。该上限对应的内存开销参见 [批处理器](../batch-processor.md#限制积压条目数)。 |
 
 ## 示例
 

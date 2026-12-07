@@ -29,8 +29,49 @@ local sse = require("apisix.plugins.ai-transport.sse")
 local table = table
 local type = type
 local ipairs = ipairs
+local pairs = pairs
 
 local _M = {}
+
+
+-- Anthropic reports cache tokens alongside input_tokens rather than inside it,
+-- so add them back to get a prompt total with the same meaning as OpenAI's
+-- prompt_tokens. Mirrors LiteLLM's AnthropicConfig.calculate_usage.
+local function to_usage(raw)
+    local cache_read = raw.cache_read_input_tokens or 0
+    local cache_creation = raw.cache_creation_input_tokens or 0
+    local prompt = (raw.input_tokens or 0) + cache_read + cache_creation
+    local completion = raw.output_tokens or 0
+    return {
+        prompt_tokens = prompt,
+        completion_tokens = completion,
+        total_tokens = prompt + completion,
+        cache_read_input_tokens = cache_read,
+        cache_creation_input_tokens = cache_creation,
+        reasoning_tokens = 0,
+    }
+end
+
+
+-- message_delta usage is cumulative but may omit fields reported at
+-- message_start (and some providers only report cache tokens there), so
+-- merge the raw fields across events before computing usage. A later event
+-- overwrites a field rather than adding to it, because the values are
+-- cumulative: summing them would double-count.
+local function merge_usage_fields(state, raw)
+    if type(state) ~= "table" then
+        return raw
+    end
+    local acc = state.anthropic_usage
+    if not acc then
+        acc = {}
+        state.anthropic_usage = acc
+    end
+    for k, v in pairs(raw) do
+        acc[k] = v
+    end
+    return acc
+end
 
 
 --- Detect whether the request matches the Anthropic Messages API format.
@@ -83,12 +124,7 @@ function _M.parse_sse_event(event, ctx, state)
         if type(data.usage) == "table" then
             return {
                 type = "usage",
-                usage = {
-                    prompt_tokens = data.usage.input_tokens or 0,
-                    completion_tokens = data.usage.output_tokens or 0,
-                    total_tokens = (data.usage.input_tokens or 0)
-                        + (data.usage.output_tokens or 0),
-                },
+                usage = to_usage(merge_usage_fields(state, data.usage)),
                 raw_usage = data.usage,
             }
         end
@@ -106,14 +142,7 @@ function _M.parse_sse_event(event, ctx, state)
             local usage = data.message.usage
             return {
                 type = "usage",
-                usage = {
-                    prompt_tokens = usage.input_tokens or 0,
-                    completion_tokens = usage.output_tokens or 0,
-                    total_tokens = (usage.input_tokens or 0) + (usage.output_tokens or 0),
-                    cache_read_input_tokens = usage.cache_read_input_tokens or 0,
-                    cache_creation_input_tokens = usage.cache_creation_input_tokens or 0,
-                    reasoning_tokens = 0,
-                },
+                usage = to_usage(merge_usage_fields(state, usage)),
                 raw_usage = usage,
             }
         end
@@ -174,16 +203,7 @@ function _M.extract_usage(res_body)
         return nil, nil
     end
     local raw = res_body.usage
-    local prompt = raw.input_tokens or 0
-    local completion = raw.output_tokens or 0
-    return {
-        prompt_tokens = prompt,
-        completion_tokens = completion,
-        total_tokens = prompt + completion,
-        cache_read_input_tokens = raw.cache_read_input_tokens or 0,
-        cache_creation_input_tokens = raw.cache_creation_input_tokens or 0,
-        reasoning_tokens = 0,
-    }, raw
+    return to_usage(raw), raw
 end
 
 
@@ -325,6 +345,156 @@ function _M.get_messages(body)
 end
 
 
+-- Join the non-empty strings, so empty fields never leave a bare separator.
+local function join_texts(texts, sep)
+    local non_empty = {}
+    for _, text in ipairs(texts) do
+        if text ~= "" then
+            core.table.insert(non_empty, text)
+        end
+    end
+    if #non_empty > 0 then
+        return table.concat(non_empty, sep)
+    end
+end
+
+
+-- Return the text of a document or search result block with its fields
+-- separated by spaces. Encoded and remote document sources carry no inline text.
+local function reference_text(block)
+    if block.type ~= "document" and block.type ~= "search_result" then
+        return nil
+    end
+    local parts = {}
+    if type(block.title) == "string" then
+        core.table.insert(parts, block.title)
+    end
+    if type(block.context) == "string" then
+        core.table.insert(parts, block.context)
+    end
+    if block.type == "search_result" then
+        append_message_text(parts, block)
+    elseif type(block.source) == "table" then
+        local source = block.source
+        if source.type == "text" and type(source.data) == "string" then
+            core.table.insert(parts, source.data)
+        elseif source.type == "content" then
+            append_message_text(parts, source)
+        end
+    end
+    return join_texts(parts, " ")
+end
+
+
+-- Whether the OpenAI Chat converter turns the block into a media part, as
+-- convert_media_block in converters/anthropic-messages-to-openai-chat.lua does.
+local function is_converted_media(block)
+    local source = block.source
+    if type(source) ~= "table" then
+        return false
+    end
+    if block.type ~= "image" and block.type ~= "document" then
+        return false
+    end
+    if source.type == "base64" then
+        return source.data and source.data ~= ""
+    end
+    return block.type == "image" and source.type == "url"
+        and type(source.url) == "string" and source.url ~= ""
+end
+
+
+-- Adjacent text blocks are joined as the OpenAI Chat converter carries them:
+-- directly for a text-only result, with spaces when the result also holds media.
+-- Document and search result text, which the converter drops, stays in place as
+-- separate words.
+local function tool_result_text(block)
+    if type(block.content) == "string" then
+        return block.content
+    end
+    if type(block.content) ~= "table" then
+        return nil
+    end
+    local sep = ""
+    for _, item in ipairs(block.content) do
+        if type(item) == "table" and is_converted_media(item) then
+            sep = " "
+            break
+        end
+    end
+    local fragments = {}
+    local run = {}
+    for _, item in ipairs(block.content) do
+        if type(item) == "table" then
+            if item.type == "text" then
+                if type(item.text) == "string" then
+                    core.table.insert(run, item.text)
+                end
+            else
+                local text = reference_text(item)
+                if text then
+                    core.table.insert(fragments, join_texts(run, sep) or "")
+                    run = {}
+                    core.table.insert(fragments, text)
+                end
+            end
+        end
+    end
+    core.table.insert(fragments, join_texts(run, sep) or "")
+    return join_texts(fragments, " ")
+end
+
+
+--- Get messages for prompt inspection, including tool results, document and
+-- search result text, and array-form system prompts.
+-- Each tool result becomes a "tool" message placed before the rest of its turn,
+-- matching the OpenAI Chat form produced by the Anthropic converter.
+function _M.get_guard_messages(body)
+    local messages = {}
+    local system = _M.extract_system_content(body)
+    if #system > 0 then
+        core.table.insert(messages, {role = "system", content = table.concat(system, " ")})
+    end
+    if type(body.messages) ~= "table" then
+        return messages
+    end
+
+    for _, message in ipairs(body.messages) do
+        local texts = {}
+        if type(message) == "table" and type(message.content) == "table" then
+            for _, block in ipairs(message.content) do
+                if type(block) ~= "table" then
+                    goto CONTINUE
+                end
+                if block.type == "tool_result" then
+                    local text = tool_result_text(block)
+                    if text and text ~= "" then
+                        core.table.insert(messages, {role = "tool", content = text})
+                    end
+                elseif block.type == "text" and type(block.text) == "string" then
+                    core.table.insert(texts, block.text)
+                else
+                    local text = reference_text(block)
+                    if text then
+                        core.table.insert(texts, text)
+                    end
+                end
+                ::CONTINUE::
+            end
+        else
+            append_message_text(texts, message)
+        end
+        if #texts > 0 then
+            core.table.insert(messages, {
+                role = message.role,
+                content = table.concat(texts, " "),
+            })
+        end
+    end
+    return messages
+end
+
+
 --- Prepend messages to the request body.
 function _M.prepend_messages(body, msgs)
     if not msgs or #msgs == 0 then return end
@@ -424,9 +594,29 @@ function _M.empty_usage()
 end
 
 
+--- Message metadata can be appended after content blocks have closed.
+function _M.build_moderation_event(opts)
+    return {
+        type = "message_delta",
+        data = core.json.encode({
+            type = "message_delta",
+            delta = opts.delta,
+            usage = _M.empty_usage(),
+            risk_level = opts.risk_level,
+            deny_message = opts.deny_message or "",
+        }),
+    }
+end
+
+
 --- Check if an SSE event is a data event (contains parseable content).
 function _M.is_data_event(event)
     return event.type == "content_block_delta" or event.type == "message_delta"
+end
+
+
+function _M.is_error_event(event)
+    return event.type == "error"
 end
 
 

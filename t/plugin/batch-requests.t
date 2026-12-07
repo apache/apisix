@@ -28,6 +28,7 @@ add_block_preprocessor(sub {
 plugins:
     - public-api
     - batch-requests
+    - ip-restriction
 _EOC_
 
     $block->set_value("extra_yaml_config", $extra_yaml_config);
@@ -1194,3 +1195,351 @@ qr/property \\"path\\" is required/
 GET /t
 --- response_body
 passed
+
+
+
+=== TEST 31: configure response body limits
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+            local code, body = t('/apisix/admin/plugin_metadata/batch-requests',
+                ngx.HTTP_PUT,
+                [[{
+                    "max_response_body_size": 5,
+                    "max_response_body_size_total": 8
+                }]]
+                )
+
+            if code >= 300 then
+                ngx.status = code
+            end
+            ngx.say(body)
+        }
+    }
+--- request
+GET /t
+--- response_body
+passed
+
+
+
+=== TEST 32: reject a subresponse body over its limit
+--- config
+    location = /six-bytes {
+        content_by_lua_block {
+            ngx.header.content_length = 6
+            ngx.print("123456")
+        }
+    }
+--- request
+POST /apisix/batch-requests
+{"pipeline":[{"path":"/six-bytes"}]}
+--- error_code: 502
+--- response_body
+{"error_msg":"response body of pipeline request 1 exceeds max_response_body_size"}
+
+
+
+=== TEST 33: reject aggregate response bodies over their limit
+--- config
+    location = /five-bytes {
+        content_by_lua_block {
+            ngx.print("12")
+            ngx.flush(true)
+            ngx.print("345")
+        }
+    }
+    location = /four-bytes {
+        content_by_lua_block {
+            ngx.print("12")
+            ngx.flush(true)
+            ngx.print("34")
+        }
+    }
+--- request
+POST /apisix/batch-requests
+{"headers":{"Connection":"keep-alive"},"pipeline":[{"path":"/five-bytes"},{"path":"/four-bytes"}]}
+--- error_code: 502
+--- response_body
+{"error_msg":"response body of pipeline request 2 exceeds max_response_body_size_total"}
+
+
+
+=== TEST 34: allow response bodies at the per-item and aggregate limits
+--- config
+    location = /five-bytes {
+        content_by_lua_block {
+            ngx.print("12")
+            ngx.flush(true)
+            ngx.print("345")
+        }
+    }
+    location = /three-bytes {
+        content_by_lua_block {
+            ngx.print("1")
+            ngx.flush(true)
+            ngx.print("23")
+        }
+    }
+--- request
+POST /apisix/batch-requests
+{"headers":{"Connection":"keep-alive"},"pipeline":[{"path":"/five-bytes"},{"path":"/three-bytes"}]}
+--- error_code: 200
+--- response_body eval
+qr/^\[.*"body":"12345".*"body":"123".*\]$/
+
+
+
+=== TEST 35: accept a close-delimited response at the per-item limit
+--- config
+    location = /close-delimited-five-bytes {
+        chunked_transfer_encoding off;
+        content_by_lua_block {
+            ngx.print("12345")
+        }
+    }
+--- request
+POST /apisix/batch-requests
+{"pipeline":[{"path":"/close-delimited-five-bytes","headers":{"Connection":"close"}}]}
+--- error_code: 200
+--- response_body eval
+qr/^\[.*"body":"12345".*\]$/
+--- no_error_log
+read pipeline response body failed
+
+
+
+=== TEST 36: reject a close-delimited response over the per-item limit
+--- config
+    location = /close-delimited-six-bytes {
+        chunked_transfer_encoding off;
+        content_by_lua_block {
+            ngx.print("123456")
+        }
+    }
+--- request
+POST /apisix/batch-requests
+{"pipeline":[{"path":"/close-delimited-six-bytes","headers":{"Connection":"close"}}]}
+--- error_code: 502
+--- response_body
+{"error_msg":"response body of pipeline request 1 exceeds max_response_body_size"}
+
+
+
+=== TEST 37: count a close-delimited response toward the aggregate limit
+--- config
+    location = /four-bytes-with-length {
+        content_by_lua_block {
+            ngx.header.content_length = 4
+            ngx.print("1234")
+        }
+    }
+    location = /close-delimited-five-bytes {
+        chunked_transfer_encoding off;
+        content_by_lua_block {
+            ngx.print("12345")
+        }
+    }
+--- request
+POST /apisix/batch-requests
+{"headers":{"Connection":"keep-alive"},"pipeline":[{"path":"/four-bytes-with-length"},{"path":"/close-delimited-five-bytes","headers":{"Connection":"close"}}]}
+--- error_code: 502
+--- response_body
+{"error_msg":"response body of pipeline request 2 exceeds max_response_body_size_total"}
+
+
+
+=== TEST 38: report a timeout while reading a close-delimited response
+--- config
+    location = /close-delimited-timeout {
+        chunked_transfer_encoding off;
+        content_by_lua_block {
+            ngx.print("partial")
+            ngx.flush(true)
+            ngx.sleep(0.3)
+            ngx.print("body")
+        }
+    }
+--- request
+POST /apisix/batch-requests
+{"timeout":100,"pipeline":[{"path":"/close-delimited-timeout","headers":{"Connection":"close"}}]}
+--- error_code: 200
+--- response_body_like eval
+qr/"read_body_err":"timeout"/
+--- response_body_unlike eval
+qr/"body":/
+--- error_log
+read pipeline response body failed: timeout
+
+
+
+=== TEST 39: reject an invalid response body limit
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+            local code, body = t('/apisix/admin/plugin_metadata/batch-requests',
+                ngx.HTTP_PUT,
+                [[{
+                    "max_response_body_size_total": 0
+                }]]
+                )
+
+            if code >= 300 then
+                ngx.status = code
+            end
+            ngx.say(body)
+        }
+    }
+--- request
+GET /t
+--- error_code: 400
+--- response_body eval
+qr/property \\"max_response_body_size_total\\" validation failed/
+
+
+
+=== TEST 40: reset plugin metadata
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+            local code, body = t('/apisix/admin/plugin_metadata/batch-requests',
+                ngx.HTTP_PUT,
+                [[{
+                }]]
+                )
+
+            if code >= 300 then
+                ngx.status = code
+            end
+            ngx.say(body)
+        }
+    }
+--- request
+GET /t
+--- response_body
+passed
+
+
+
+=== TEST 41: reject a response body over the default per-item limit
+--- config
+    location = /over-one-mib {
+        content_by_lua_block {
+            ngx.header.content_length = 1048577
+            ngx.print(("x"):rep(1048577))
+        }
+    }
+--- request
+POST /apisix/batch-requests
+{"pipeline":[{"path":"/over-one-mib"}]}
+--- error_code: 502
+--- response_body
+{"error_msg":"response body of pipeline request 1 exceeds max_response_body_size"}
+
+
+
+=== TEST 42: accept the default boundaries and reject the next aggregate byte
+--- config
+    location = /one-mib {
+        content_by_lua_block {
+            ngx.header.content_length = 1048576
+            ngx.print(("x"):rep(1048576))
+        }
+    }
+    location = /one-byte {
+        content_by_lua_block {
+            ngx.header.content_length = 1
+            ngx.print("x")
+        }
+    }
+--- request
+POST /apisix/batch-requests
+{"headers":{"Connection":"keep-alive"},"pipeline":[{"path":"/one-mib"},{"path":"/one-mib"},{"path":"/one-mib"},{"path":"/one-mib"},{"path":"/one-mib"},{"path":"/one-mib"},{"path":"/one-mib"},{"path":"/one-mib"},{"path":"/one-mib"},{"path":"/one-mib"},{"path":"/one-byte"}]}
+--- error_code: 502
+--- response_body
+{"error_msg":"response body of pipeline request 11 exceeds max_response_body_size_total"}
+
+
+
+=== TEST 43: frame each batch item independently of the chunked outer request
+--- config
+    location = /echo-body {
+        content_by_lua_block {
+            ngx.req.read_body()
+            ngx.print(ngx.var.http_content_length, ":", ngx.req.get_body_data())
+        }
+    }
+--- request eval
+my $body = '{
+    "headers": {"Content-Length": "003", "Connection": "keep-alive"},
+    "pipeline": [
+        {"method": "POST", "path": "/echo-body", "body": "one"},
+        {"method": "POST", "path": "/echo-body", "body": "three",
+         "headers": {"cOnTeNt-LeNgTh": "005"}}
+    ]
+}';
+"POST /apisix/batch-requests\n" . sprintf("%x\r\n%s\r\n0\r\n\r\n", length($body), $body)
+--- more_headers
+Transfer-Encoding: chunked
+--- response_body_like: "body":"3:one".*"body":"5:three"
+
+
+
+=== TEST 44: enforce the destination route's IP allowlist for a chunked batch
+--- yaml_config
+deployment:
+    role: data_plane
+    role_data_plane:
+        config_provider: yaml
+--- apisix_yaml
+routes:
+  - id: batch
+    uri: /apisix/batch-requests
+    plugins:
+      public-api: {}
+  - id: restricted
+    uri: /restricted
+    plugins:
+      ip-restriction:
+        whitelist:
+          - 192.0.2.10
+    upstream:
+      type: roundrobin
+      nodes:
+        "127.0.0.1:1980": 1
+#END
+--- http_config
+set_real_ip_from 127.0.0.1;
+real_ip_header X-Real-IP;
+--- config
+    location = /upstream-hits {
+        content_by_lua_block {
+            ngx.print(ngx.shared.test:get("restricted-hits") or 0)
+        }
+    }
+--- upstream_server_config
+    location = /restricted {
+        content_by_lua_block {
+            assert(ngx.shared.test:incr("restricted-hits", 1, 0))
+            ngx.req.read_body()
+            ngx.print(ngx.req.get_body_data())
+        }
+    }
+--- request eval
+my $body = '{"pipeline":[{"method":"POST","path":"/restricted","body":"hello"}]}';
+my $batch = "POST /apisix/batch-requests\n" . sprintf("%x\r\n%s\r\n0\r\n\r\n", length($body), $body);
+[$batch, "GET /upstream-hits", $batch, "GET /upstream-hits"]
+--- more_headers eval
+[
+    "Transfer-Encoding: chunked\nX-Real-IP: 192.0.2.20",
+    "",
+    "Transfer-Encoding: chunked\nX-Real-IP: 192.0.2.10",
+    ""
+]
+--- error_code eval
+[200, 200, 200, 200]
+--- response_body_like eval
+[qr/"status":403/, qr/^0$/, qr/(?=.*"status":200)(?=.*"body":"hello")/s, qr/^1$/]

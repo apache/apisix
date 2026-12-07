@@ -71,6 +71,7 @@ local resources = {
     plugin_configs  = require("apisix.admin.plugin_config"),
     consumer_groups = require("apisix.admin.consumer_group"),
     secrets         = require("apisix.admin.secrets"),
+    graphql_cost_decorations = require("apisix.admin.graphql_cost_decorations"),
 }
 
 
@@ -81,8 +82,10 @@ local router
 local function check_token(ctx)
     local local_conf = core.config.local_conf()
 
-    -- check if admin_key is required
-    if local_conf.deployment.admin.admin_key_required == false then
+    -- check if admin_key is required; `admin:` written as YAML null makes
+    -- merge_conf drop the default table, so it cannot be indexed blindly
+    if core.table.try_read_attr(local_conf, "deployment", "admin",
+                                "admin_key_required") == false then
         return true
     end
 
@@ -93,7 +96,8 @@ local function check_token(ctx)
 
     local req_token = ctx.var.arg_api_key or ctx.var.http_x_api_key
                       or ctx.var.cookie_x_api_key
-    if not req_token then
+    -- an empty token, such as `?api_key=` or an empty X-API-KEY header, is no token
+    if not req_token or req_token == "" then
         return false, "missing apikey"
     end
 
@@ -202,6 +206,13 @@ local function run()
         seg_id = uri_segs[7]
     end
 
+    if seg_res == "services" and #uri_segs >= 6
+       and uri_segs[6] == "graphql_cost_decorations" then
+        seg_sub_path = seg_id .. "/" .. seg_sub_path
+        seg_res = uri_segs[6]
+        seg_id = uri_segs[7]
+    end
+
     local resource = resources[seg_res]
     if not resource then
         core.response.exit(404, {error_msg = "Unsupported resource type: ".. seg_res})
@@ -221,6 +232,11 @@ local function run()
     if req_body then
         local data, err = core.json.decode(req_body)
         if err then
+            if resource.sensitive_body and resource.sensitive_body(seg_id) then
+                core.log.error("invalid request body of ", seg_res, "/", seg_id, ", err: ", err)
+                core.response.exit(400, {error_msg = "invalid request body: " .. err})
+            end
+
             core.log.error("invalid request body: ", req_body, " err: ", err)
             core.response.exit(400, {error_msg = "invalid request body: " .. err,
                                      req_body = req_body})
@@ -247,11 +263,11 @@ local function run()
     if code then
         if code == 200 and method == "get" and plugin.enable_gde() then
             if seg_res == "consumers" or seg_res == "credentials" then
-                utils.decrypt_params(plugin.decrypt_conf, data, core.schema.TYPE_CONSUMER)
+                utils.decrypt_params(plugin.decrypt_stored_conf, data, core.schema.TYPE_CONSUMER)
             elseif seg_res == "plugin_metadata" then
-                utils.decrypt_params(plugin.decrypt_conf, data, core.schema.TYPE_METADATA)
+                utils.decrypt_params(plugin.decrypt_stored_conf, data, core.schema.TYPE_METADATA)
             else
-                utils.decrypt_params(plugin.decrypt_conf, data)
+                utils.decrypt_params(plugin.decrypt_stored_conf, data)
             end
         end
 
@@ -339,6 +355,13 @@ end
 local function sync_local_conf_to_etcd(reset)
     local local_conf = core.config.local_conf()
 
+    if local_conf.deployment.config_provider == "yaml" then
+        -- standalone keeps its configuration in the shared dict, there is no
+        -- etcd to sync to. Guarded here rather than at the call sites so a new
+        -- caller cannot reintroduce the write.
+        return
+    end
+
     local plugins = {}
     for _, name in ipairs(local_conf.plugins) do
         core.table.insert(plugins, {
@@ -393,6 +416,16 @@ local function sync_local_conf_to_etcd(reset)
     local res, err = core.etcd.set("/plugins", plugins)
     if not res then
         core.log.error("failed to set plugins: ", err)
+    end
+end
+
+
+-- /v1/plugins/reload bumps the shared version and control/router.lua loads the
+-- plugins in its own handler for that event. Record the version it applied, or
+-- the reconciliation timer below sees a mismatch and loads them a second time.
+local function ack_plugins_reload()
+    if plugins_conf_ver_dict then
+        applied_plugins_conf_version = plugins_conf_ver_dict:get(PLUGINS_CONF_VERSION_KEY)
     end
 end
 
@@ -545,13 +578,18 @@ function _M.init_worker()
     -- register reload plugin handler
     events = require("apisix.events")
     events:register(reload_plugins, reload_event, "PUT")
+    events:register(ack_plugins_reload, require("apisix.control.v1").RELOAD_EVENT, "PUT")
 
-    if plugins_conf_ver_dict and not is_yaml_config_provider then
+    if plugins_conf_ver_dict then
         -- The events broadcast has no delivery guarantee: a process that is
         -- (re)connecting to the events broker loses the event for good, which
         -- leaves it running e.g. the timers of plugins that were removed.
         -- Reconcile against the version in the shared dict, the same pattern
         -- admin/standalone.lua uses for the same reason.
+        --
+        -- This is not gated on the config provider: /v1/plugins/reload bumps
+        -- the same version and stays reachable in standalone mode, so a worker
+        -- that missed its broadcast has to be able to converge there too.
         applied_plugins_conf_version =
             plugins_conf_ver_dict:get(PLUGINS_CONF_VERSION_KEY) or 0
 
@@ -571,8 +609,9 @@ function _M.init_worker()
     end
 
     if ngx_worker_id() == 0 then
-        -- check if admin_key is required
-        if local_conf.deployment.admin.admin_key_required == false then
+        -- see check_token for why this is not indexed blindly
+        if core.table.try_read_attr(local_conf, "deployment", "admin",
+                                    "admin_key_required") == false then
             core.log.warn("Admin key is bypassed! ",
                 "If you are deploying APISIX in a production environment, ",
                 "please enable `admin_key_required` and set a secure admin key!")

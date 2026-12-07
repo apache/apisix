@@ -16,7 +16,6 @@
 --
 
 local core            = require("apisix.core")
-local plugin          = require("apisix.plugin")
 local tostring        = tostring
 local pairs           = pairs
 local http            = require("resty.http")
@@ -117,11 +116,6 @@ local metadata_schema = {
         log_format = {
             type = "object"
         },
-        max_pending_entries = {
-            type = "integer",
-            description = "maximum number of pending entries in the batch processor",
-            minimum = 1,
-        },
     },
 }
 
@@ -188,7 +182,10 @@ local function create_oauth_object(conf)
         return nil, err
     end
 
-    auth_conf.scope = auth_conf.scopes or auth_conf.scope
+    if auth_conf.scopes then
+        auth_conf = core.table.clone(auth_conf)
+        auth_conf.scope = auth_conf.scopes
+    end
 
     return google_oauth.new(auth_conf, conf.ssl_verify)
 end
@@ -245,7 +242,7 @@ local _M = {
     version = 0.1,
     priority = 407,
     name = plugin_name,
-    metadata_schema = metadata_schema,
+    metadata_schema = batch_processor_manager:wrap_metadata_schema(metadata_schema),
     schema = batch_processor_manager:wrap_schema(schema),
 }
 
@@ -260,9 +257,6 @@ end
 
 
 function _M.log(conf, ctx)
-    local metadata = plugin.plugin_metadata(plugin_name)
-    local max_pending_entries = metadata and metadata.value and
-                                metadata.value.max_pending_entries or nil
     local oauth, err = core.lrucache.plugin_ctx(lrucache, ctx, nil,
                                                 create_oauth_object, conf)
     if not oauth then
@@ -272,7 +266,7 @@ function _M.log(conf, ctx)
 
     local entry = get_logger_entry(conf, ctx, oauth)
 
-    if batch_processor_manager:add_entry(conf, entry, max_pending_entries) then
+    if batch_processor_manager:add_entry(conf, entry) then
         return
     end
 
@@ -280,8 +274,7 @@ function _M.log(conf, ctx)
         return send_to_google(oauth, entries)
     end
 
-    batch_processor_manager:add_entry_to_new_processor(conf, entry, ctx,
-                                                       process, max_pending_entries)
+    batch_processor_manager:add_entry_to_new_processor(conf, entry, ctx, process)
 end
 
 

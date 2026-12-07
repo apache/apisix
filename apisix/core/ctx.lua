@@ -249,9 +249,8 @@ do
 
         rate_limiting_info         = true,
 
-        var_x_forwarded_proto      = true,
-        var_x_forwarded_port       = true,
-        var_x_forwarded_host       = true,
+        original_x_forwarded_for   = true,
+
     }
 
     -- sort in alphabetical
@@ -400,6 +399,12 @@ do
         __newindex = function(t, key, val)
             if ngx_var_names[key] then
                 ngx_var[key] = val
+            end
+
+            -- A same-path assignment can intentionally remove the query string.
+            -- Track writes rather than comparing the resulting URI with its seed.
+            if key == "upstream_uri" and t._ctx and t._ctx.servlet_upstream_uri then
+                t._ctx.servlet_upstream_uri_overridden = true
             end
 
             -- log.info("key: ", key, " new val: ", val)

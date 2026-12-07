@@ -15,6 +15,7 @@
 -- limitations under the License.
 --
 local core      = require("apisix.core")
+local plugin    = require("apisix.plugin")
 local http      = require "resty.http"
 local sub_str   = string.sub
 local type      = type
@@ -23,6 +24,7 @@ local plugin_name = "authz-keycloak"
 
 local log = core.log
 local pairs = pairs
+local ipairs = ipairs
 
 local schema = {
     type = "object",
@@ -272,11 +274,11 @@ end
 -- Turn a discovery url set in the conf dictionary into the discovered information.
 local function authz_keycloak_ensure_discovered_data(conf)
     local err
-    if type(conf.discovery) == "string" then
+    if type(conf.discovery) == "string" and not conf._discovery then
         local discovery
         discovery, err = authz_keycloak_discover(conf)
         if not err then
-            conf.discovery = discovery
+            plugin.set_runtime_state(conf, "_discovery", discovery)
         end
     end
     return err
@@ -288,9 +290,9 @@ local function authz_keycloak_get_endpoint(conf, endpoint)
     if conf and conf[endpoint] then
         -- Use explicit entry.
         return conf[endpoint]
-    elseif conf and conf.discovery and type(conf.discovery) == "table" then
+    elseif conf and type(conf._discovery) == "table" then
         -- Use discovery data.
-        return conf.discovery[endpoint]
+        return conf._discovery[endpoint]
     end
 
     -- Unable to obtain endpoint.
@@ -555,6 +557,52 @@ local function authz_keycloak_resolve_resource(conf, uri, sa_access_token)
 end
 
 
+-- Split "resource#scope1, scope2" into the resource and its scopes.
+local function parse_permission(permission)
+    local resource, scopes = permission:match("^([^#]*)#?(.*)$")
+    local list = {}
+    for scope in scopes:gmatch("[^,]+") do
+        scope = scope:match("^%s*(.-)%s*$")
+        if scope ~= "" then
+            core.table.insert(list, scope)
+        end
+    end
+
+    return resource:match("^%s*(.-)%s*$"), list
+end
+
+
+-- Check that a granted permission covers the resource and all its scopes.
+local function is_permission_granted(granted, resource, scopes)
+    for _, perm in ipairs(granted) do
+        if type(perm) == "table"
+            and (resource == "" or perm.rsname == resource or perm.rsid == resource)
+        then
+            local granted_scopes = {}
+            if type(perm.scopes) == "table" then
+                for _, scope in ipairs(perm.scopes) do
+                    granted_scopes[scope] = true
+                end
+            end
+
+            local all_granted = true
+            for _, scope in ipairs(scopes) do
+                if not granted_scopes[scope] then
+                    all_granted = false
+                    break
+                end
+            end
+
+            if all_granted then
+                return true
+            end
+        end
+    end
+
+    return false
+end
+
+
 local function evaluate_permissions(conf, ctx, token)
     -- Ensure discovered data.
     local err = authz_keycloak_ensure_discovered_data(conf)
@@ -603,21 +651,24 @@ local function evaluate_permissions(conf, ctx, token)
         scope = ctx.var.request_method
     end
 
-    if scope then
-        -- Copy the permissions before appending the method scope, so the
-        -- derived scope is not written back into the reused plugin config.
-        permission = core.table.clone(permission)
-        -- Loop over permissions and add scope.
-        for k, v in pairs(permission) do
-            if v:find("#", 1, true) then
-                -- Already contains scope.
-                permission[k] = v .. ", " .. scope
-            else
-                -- Doesn't contain scope yet.
-                permission[k] = v .. "#" .. scope
-            end
+    -- Rebuild as "resource#scope1,scope2" plus the method scope, without
+    -- spaces since Keycloak doesn't trim scopes. New tables keep conf intact.
+    local requested = core.table.new(#permission, 0)
+    local encoded = core.table.new(#permission, 0)
+    for i, v in ipairs(permission) do
+        local resource, scopes = parse_permission(v)
+        if scope then
+            core.table.insert(scopes, scope)
+        end
+
+        requested[i] = {resource = resource, scopes = scopes}
+        if #scopes > 0 then
+            encoded[i] = resource .. "#" .. core.table.concat(scopes, ",")
+        else
+            encoded[i] = resource
         end
     end
+    permission = encoded
 
     for k, v in pairs(permission) do
         log.debug("Requesting permission ", v, ".")
@@ -639,7 +690,7 @@ local function evaluate_permissions(conf, ctx, token)
         body = ngx.encode_args({
             grant_type = conf.grant_type,
             audience = conf.client_id,
-            response_mode = "decision",
+            response_mode = "permissions",
             permission = permission
         }),
         headers = {
@@ -678,6 +729,28 @@ local function evaluate_permissions(conf, ctx, token)
         log.error('Request denied: Token endpoint returned an error (status: ',
                   res.status, ', body: ', res.body, ').')
         return res.status, res.body
+    end
+
+    local granted
+    granted, err = authz_keycloak_parse_json_response(res)
+    if type(granted) ~= "table" then
+        err = "Could not decode JSON from token endpoint"
+              .. (err and (": " .. err) or ".")
+        log.error(err)
+        return 503, err
+    end
+
+    -- Every requested permission must be granted.
+    for i, req in ipairs(requested) do
+        if not is_permission_granted(granted, req.resource, req.scopes) then
+            log.debug("Request denied: permission not granted: ", permission[i])
+            if conf.access_denied_redirect_uri then
+                core.response.set_header("Location", conf.access_denied_redirect_uri)
+                return 307
+            end
+
+            return 403, '{"error":"access_denied","error_description":"not_authorized"}'
+        end
     end
 
     -- Request accepted.

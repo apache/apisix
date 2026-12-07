@@ -39,7 +39,9 @@ local tostring      = tostring
 local error         = error
 local getmetatable  = getmetatable
 local setmetatable  = setmetatable
+local sub_str       = string.sub
 local tracer    = require("apisix.tracer")
+local yaml_null = require("lyaml").null
 -- make linter happy to avoid error: getting the Lua global "load"
 -- luacheck: globals load, ignore lua_load
 local lua_load          = load
@@ -143,8 +145,16 @@ local function sort_plugin(l, r)
     return l.priority > r.priority
 end
 
+-- the plugin objects of the confs being sorted, set only while filter() sorts
+local sorting_plugin_objs
+
+local function effective_priority(plugin_conf)
+    local meta = plugin_conf._meta
+    return meta and meta.priority or sorting_plugin_objs[plugin_conf].priority
+end
+
 local function custom_sort_plugin(l, r)
-    return l._meta.priority > r._meta.priority
+    return effective_priority(l) > effective_priority(r)
 end
 
 local function check_disable(plugin_conf)
@@ -162,6 +172,16 @@ local function check_disable(plugin_conf)
 
     return plugin_conf._meta.disable
 end
+
+
+local function warn_unavailable_plugin(name, plugin_conf)
+    if check_disable(plugin_conf) ~= true then
+        core.log.warn("plugin [", name, "] is not enabled and will be skipped")
+    end
+end
+-- exposed for callers that must not act on a plugin config which never runs,
+-- such as the control API reporting the health checkers a plugin owns
+_M.check_disable = check_disable
 
 local PLUGIN_TYPE_HTTP = 1
 local PLUGIN_TYPE_STREAM = 2
@@ -562,7 +582,7 @@ local function meta_filter(ctx, plugin_name, plugin_conf)
 end
 
 
-function _M.filter(ctx, conf, plugins, route_conf, phase)
+function _M.filter(ctx, conf, plugins, route_conf)
     local user_plugin_conf = conf.value.plugins
     if user_plugin_conf == nil or
        core.table.nkeys(user_plugin_conf) == 0 then
@@ -594,16 +614,6 @@ function _M.filter(ctx, conf, plugins, route_conf, phase)
             end
         end
 
-        -- in the rewrite phase, the plugin executes in the following order:
-        -- 1. execute the rewrite phase of the plugins on route(including the auth plugins)
-        -- 2. merge plugins from consumer and route
-        -- 3. execute the rewrite phase of the plugins on consumer(phase: rewrite_in_consumer)
-        -- in this case, we need to skip the plugins that was already executed(step 1)
-        if phase == "rewrite_in_consumer"
-                and (not plugin_conf._from_consumer or plugin_obj.type == "auth") then
-            plugin_conf._skip_rewrite_in_consumer = true
-        end
-
         if plugin_conf._meta and plugin_conf._meta.priority then
             custom_sort = true
         end
@@ -624,18 +634,11 @@ function _M.filter(ctx, conf, plugins, route_conf, phase)
 
             tmp_plugin_objs[plugin_conf] = plugin_obj
             core.table.insert(tmp_plugin_confs, plugin_conf)
-
-            if not plugin_conf._meta then
-                plugin_conf._meta = core.table.new(0, 1)
-                plugin_conf._meta.priority = plugin_obj.priority
-            else
-                if not plugin_conf._meta.priority then
-                    plugin_conf._meta.priority = plugin_obj.priority
-                end
-            end
         end
 
+        sorting_plugin_objs = tmp_plugin_objs
         sort_tab(tmp_plugin_confs, custom_sort_plugin)
+        sorting_plugin_objs = nil
 
         local index
         for i = 1, #tmp_plugin_confs do
@@ -751,8 +754,9 @@ end
 
 
 function _M.merge_service_route(service_conf, route_conf)
-    core.log.info("service conf: ", core.json.delay_encode(service_conf, true))
-    core.log.info("  route conf: ", core.json.delay_encode(route_conf, true))
+    -- the confs hold decrypted values, so log their ids only
+    core.log.info("merge service [", service_conf.value.id, "] into route [",
+                  route_conf.value.id, "]")
 
     local route_service_key = route_conf.value.id .. "#"
         .. route_conf.modifiedIndex .. "#" .. service_conf.modifiedIndex
@@ -793,8 +797,8 @@ end
 
 
 function _M.merge_service_stream_route(service_conf, route_conf)
-    core.log.info("service conf: ", core.json.delay_encode(service_conf, true))
-    core.log.info("  stream route conf: ", core.json.delay_encode(route_conf, true))
+    core.log.info("merge service [", service_conf.value.id, "] into stream route [",
+                  route_conf.value.id, "]")
 
     local version = route_conf.modifiedIndex .. "#" .. service_conf.modifiedIndex
     local route_service_key = route_conf.value.id .. "#"
@@ -827,30 +831,18 @@ local function merge_consumer_route(route_conf, consumer_conf, consumer_group_co
     local new_route_conf = core.table.deepcopy(route_conf,
         { shallow_prefix = "self.value.plugins" })
 
+    local plugins = new_route_conf.value.plugins or {}
+    new_route_conf.value.plugins = plugins
+
     if has_group_plugins then
         for name, conf in pairs(consumer_group_conf.value.plugins) do
-            if not new_route_conf.value.plugins then
-                new_route_conf.value.plugins = {}
-            end
-
-            if new_route_conf.value.plugins[name] == nil then
-                conf._from_consumer = true
-            end
-            new_route_conf.value.plugins[name] = conf
+            plugins[name] = conf
         end
     end
 
-
     if has_consumer_plugins then
         for name, conf in pairs(consumer_conf.plugins) do
-            if not new_route_conf.value.plugins then
-                new_route_conf.value.plugins = {}
-            end
-
-            if new_route_conf.value.plugins[name] == nil then
-                conf._from_consumer = true
-            end
-            new_route_conf.value.plugins[name] = conf
+            plugins[name] = conf
         end
     end
 
@@ -859,8 +851,9 @@ end
 
 
 function _M.merge_consumer_route(route_conf, consumer_conf, consumer_group_conf, api_ctx)
-    core.log.info("route conf: ", core.json.delay_encode(route_conf))
-    core.log.info("consumer group conf: ", core.json.delay_encode(consumer_group_conf))
+    core.log.info("merge consumer [", consumer_conf.id, "] and consumer group [",
+                  consumer_group_conf and consumer_group_conf.value.id, "] into route [",
+                  route_conf.value.id, "]")
 
     local flag = route_conf.value.id .. "#" .. route_conf.modifiedIndex
                  .. "#" .. consumer_conf.id .. "#" .. consumer_conf.modifiedIndex
@@ -984,16 +977,86 @@ function _M.get_all(attrs)
 end
 
 
+-- A JSON null in a conf, such as the operand of ["http_x", "==", null] in an
+-- expression, is cjson.null, which dkjson does not encode on its own.
+local function encode_json_null(_, value, _, defaultmessage)
+    if value == core.json.null then
+        return "null"
+    end
+    return nil, defaultmessage
+end
+
+
+-- Request-time state of a conf table: the cached conf_version, merge flags,
+-- resolved DNS nodes, ... It is kept in the __index of the table's own metatable,
+-- so it reads as tab[key] but stays out of pairs() and so out of conf_version()
+-- and of JSON encoding: plugin confs are shared between routes, services,
+-- plugin_configs and consumers, and which request writes such state first
+-- differs between workers. A deep copy shares the metatable, and so reads the
+-- state of the table it was copied from until it writes its own.
+function _M.set_runtime_state(tab, key, value)
+    if sub_str(key, 1, 1) ~= "_" then
+        error("set_runtime_state: the key must start with '_': " .. key, 2)
+    end
+
+    local mt = getmetatable(tab)
+    -- an empty object of the configuration is decoded as an empty array, which
+    -- keeps the array metatable once check_schema has filled in the defaults
+    if mt == core.json.array_mt and tab[1] == nil then
+        setmetatable(tab, nil)
+        mt = nil
+    end
+    if mt and mt.runtime_state_of == nil then
+        error("set_runtime_state: the table has a metatable of its own", 2)
+    end
+
+    if not mt or mt.runtime_state_of ~= tab then
+        local state = {}
+        if mt then
+            for k, v in pairs(mt.__index) do
+                state[k] = v
+            end
+        end
+
+        mt = {__index = state, runtime_state_of = tab}
+        setmetatable(tab, mt)
+    end
+
+    mt.__index[key] = value
+end
+
+
+-- An empty value in a YAML configuration, such as `key-auth:`, is decoded as the
+-- null sentinel of lyaml, one table shared by the whole document. It is replaced
+-- by a table of its own before anything is written onto it.
+function _M.own_empty_yaml_value(parent, key)
+    local value = parent[key]
+    if value == yaml_null then
+        value = {}
+        parent[key] = value
+    end
+    return value
+end
+local own_empty_yaml_value = _M.own_empty_yaml_value
+
+
 -- conf_version returns a version which only depends on the value of conf,
 -- instead of where this plugin conf belongs to
 function _M.conf_version(conf)
-    if not conf._version then
-        local data = core.json.stably_encode(conf)
-        conf._version = tostring(crc32(data))
-        core.log.info("init plugin-level conf version: ", conf._version, ", from ", data)
+    local version = conf._version
+    if not version then
+        -- a new state on every call: dkjson keeps its buffer in the state when it
+        -- raises, and a reused state would then make encode() return true
+        local data = core.json.stably_encode(conf, {
+            sortkey = true,
+            exception = encode_json_null,
+        })
+        version = tostring(crc32(data))
+        _M.set_runtime_state(conf, "_version", version)
+        core.log.info("init plugin-level conf version: ", version)
     end
 
-    return conf._version
+    return version
 end
 
 
@@ -1001,8 +1064,7 @@ end
 local function check_single_plugin_schema(name, plugin_conf, schema_type, skip_disabled_plugin,
                                           ignore_disabled_plugin)
     if type(plugin_conf) ~= "table" then
-        return false, "invalid plugin conf " ..
-            core.json.encode(plugin_conf, true) ..
+        return false, "invalid plugin conf type " .. type(plugin_conf) ..
             " for plugin [" .. tostring(name) .. "]"
     end
 
@@ -1013,8 +1075,7 @@ local function check_single_plugin_schema(name, plugin_conf, schema_type, skip_d
         end
 
         if skip_disabled_plugin then
-            core.log.warn("skipping check schema for disabled or unknown plugin [",
-                                    name, "]. Enable the plugin or modify configuration")
+            warn_unavailable_plugin(name, plugin_conf)
             return true
         else
             return false, "unknown plugin [" .. name .. "]"
@@ -1185,7 +1246,17 @@ end
 _M.process_encrypt_field = process_encrypt_field
 
 
-local function decrypt_conf(name, conf, schema_type)
+-- marked values are left to `decrypt_marked_conf`
+local function decrypt_unmarked(value)
+    if core.data_encryption.has_marker(value) then
+        return value
+    end
+
+    return core.data_encryption.decrypt(value)
+end
+
+
+local function decrypt_conf(name, conf, schema_type, decrypt)
     if not enable_gde() then
         return
     end
@@ -1197,11 +1268,88 @@ local function decrypt_conf(name, conf, schema_type)
 
     if schema.encrypt_fields and not core.table.isempty(schema.encrypt_fields) then
         for _, key in ipairs(schema.encrypt_fields) do
-            process_encrypt_field(conf, key, core.data_encryption.decrypt, name, "decrypt")
+            process_encrypt_field(conf, key, decrypt or decrypt_unmarked, name, "decrypt")
         end
     end
 end
 _M.decrypt_conf = decrypt_conf
+
+
+local function decrypt_field(value)
+    if core.data_encryption.has_marker(value) then
+        return core.data_encryption.decrypt_marked(value)
+    end
+    return core.data_encryption.decrypt(value)
+end
+
+
+-- PATCH only decrypts fields that encrypt_conf will encrypt again on write.
+-- Keep marked values outside encrypt_fields in their original stored form.
+function _M.decrypt_conf_for_patch(name, conf, schema_type)
+    decrypt_conf(name, conf, schema_type, decrypt_field)
+end
+
+
+-- marked values decrypted in place, by the table holding them, for a plugin
+-- loaded later that decrypts them itself
+local marked_origins = setmetatable({}, {__mode = "k"})
+
+
+-- Decrypt in place every string under `conf` that carries the encryption
+-- marker, whatever the `encrypt_fields` of the plugin. A value that fails to
+-- decrypt is logged and kept as it is. With `keep_origin`, the marked values
+-- stay available through marked_origin.
+local function decrypt_marked_conf(name, conf, path, keep_origin)
+    if type(conf) ~= "table" then
+        return
+    end
+
+    for k, v in pairs(conf) do
+        local tv = type(v)
+        if tv == "string" then
+            if core.data_encryption.has_marker(v) then
+                local plain, err = core.data_encryption.decrypt_marked(v)
+                if plain then
+                    if keep_origin then
+                        local origins = marked_origins[conf]
+                        if not origins then
+                            origins = {}
+                            marked_origins[conf] = origins
+                        end
+                        origins[k] = v
+                    end
+                    conf[k] = plain
+                else
+                    core.log.warn("failed to decrypt the value of plugin [", name, "] key [",
+                                  path and path .. "." .. tostring(k) or tostring(k), "]: ", err)
+                end
+            end
+
+        elseif tv == "table" then
+            decrypt_marked_conf(name, v, path and path .. "." .. tostring(k) or tostring(k),
+                                keep_origin)
+        end
+    end
+end
+_M.decrypt_marked_conf = decrypt_marked_conf
+
+
+-- the marked value that `conf[key]` held before decrypt_marked_conf decrypted
+-- it in place with `keep_origin`
+function _M.marked_origin(conf, key)
+    local origins = marked_origins[conf]
+    return origins and origins[key]
+end
+
+
+-- Decrypt a stored plugin conf for the Admin API: the `encrypt_fields`, then
+-- the marked values, when data encryption is enabled.
+function _M.decrypt_stored_conf(name, conf, schema_type)
+    if enable_gde() then
+        decrypt_conf(name, conf, schema_type)
+        decrypt_marked_conf(name, conf)
+    end
+end
 
 
 local function encrypt_conf(name, conf, schema_type)
@@ -1216,7 +1364,8 @@ local function encrypt_conf(name, conf, schema_type)
 
     if schema.encrypt_fields and not core.table.isempty(schema.encrypt_fields) then
         for _, key in ipairs(schema.encrypt_fields) do
-            process_encrypt_field(conf, key, core.data_encryption.encrypt, name, "encrypt")
+            process_encrypt_field(conf, key, core.data_encryption.encrypt_with_marker, name,
+                                  "encrypt")
         end
     end
 end
@@ -1231,18 +1380,37 @@ check_plugin_metadata = function(item)
     -- subsystems, while each of them only loads its own plugins.
     local ok, err = check_single_plugin_schema(item.id, item,
                                                core.schema.TYPE_METADATA, false, true)
-    -- the schema of an unloaded plugin is unavailable, so decrypting its
-    -- metadata would only produce a "failed to get schema" warning
-    if ok and enable_gde() and local_plugins_hash[item.id] then
-        decrypt_conf(item.id, item, core.schema.TYPE_METADATA)
+    if ok and enable_gde() then
+        -- the schema of an unloaded plugin is unavailable, so decrypting its
+        -- metadata would only produce a "failed to get schema" warning
+        if local_plugins_hash[item.id] then
+            decrypt_conf(item.id, item, core.schema.TYPE_METADATA)
+        end
+
+        local p = local_plugins_hash[item.id] or stream_local_plugins_hash[item.id]
+        -- a plugin that validates what it decrypts keeps the marked values
+        if not (p and p.keep_marked_metadata) then
+            -- a plugin loaded later may decrypt them itself
+            decrypt_marked_conf(item.id, item, nil, not p)
+        end
     end
 
     return ok, err
 end
 
 
+local function own_empty_yaml_plugin_conf(plugins_conf, name)
+    local plugin_conf = own_empty_yaml_value(plugins_conf, name)
+    if type(plugin_conf) == "table" then
+        own_empty_yaml_value(plugin_conf, "_meta")
+    end
+    return plugin_conf
+end
+
+
 local function check_schema(plugins_conf, schema_type, skip_disabled_plugin)
-    for name, plugin_conf in pairs(plugins_conf) do
+    for name in pairs(plugins_conf) do
+        local plugin_conf = own_empty_yaml_plugin_conf(plugins_conf, name)
         local ok, err = check_single_plugin_schema(name, plugin_conf,
             schema_type, skip_disabled_plugin)
         if not ok then
@@ -1256,18 +1424,18 @@ _M.check_schema = check_schema
 
 
 local function stream_check_schema(plugins_conf, schema_type, skip_disabled_plugin)
-    for name, plugin_conf in pairs(plugins_conf) do
-        core.log.info("check stream plugin schema, name: ", name,
-                      ": ", core.json.delay_encode(plugin_conf, true))
+    for name in pairs(plugins_conf) do
+        local plugin_conf = own_empty_yaml_plugin_conf(plugins_conf, name)
+        core.log.info("check stream plugin schema, name: ", name)
         if type(plugin_conf) ~= "table" then
-            return false, "invalid plugin conf " ..
-                core.json.encode(plugin_conf, true) ..
+            return false, "invalid plugin conf type " .. type(plugin_conf) ..
                 " for plugin [" .. name .. "]"
         end
 
         local plugin_obj = stream_local_plugins_hash[name]
         if not plugin_obj then
             if skip_disabled_plugin then
+                warn_unavailable_plugin(name, plugin_conf)
                 goto CONTINUE
             else
                 return false, "unknown plugin [" .. name .. "]"
@@ -1302,6 +1470,7 @@ function _M.plugin_checker(item, schema_type)
             -- (e.g. ai-proxy service_account_json JSON parsing) see plaintext
             for name, conf in pairs(item.plugins) do
                 decrypt_conf(name, conf, schema_type)
+                decrypt_marked_conf(name, conf)
             end
         end
 
@@ -1315,9 +1484,17 @@ end
 
 function _M.stream_plugin_checker(item, in_cp)
     if item.plugins then
-        local skip_disabled_plugins = not in_cp
+        -- config_etcd passes the key as the second checker argument, so only
+        -- an explicit boolean marks validation on the control plane.
+        local skip_disabled_plugins = in_cp ~= true
         if core.config.type == "yaml" or core.config.type == "json" then
             skip_disabled_plugins = false
+        end
+
+        if enable_gde() then
+            for name, conf in pairs(item.plugins) do
+                decrypt_marked_conf(name, conf)
+            end
         end
         return stream_check_schema(item.plugins, nil, skip_disabled_plugins)
     end
@@ -1366,10 +1543,13 @@ function _M.run_plugin(phase, plugins, api_ctx)
     then
         -- in the "rewrite_in_consumer" phase, the executed functions
         -- are the "rewrite" ones
-        local exec_phase = phase == "rewrite_in_consumer" and "rewrite" or phase
+        local consumer_rewrite = phase == "rewrite_in_consumer"
+        local exec_phase = consumer_rewrite and "rewrite" or phase
+        local route_plugins = api_ctx.plugins_before_consumer_merge
         for i = 1, #plugins, 2 do
-
-            if phase == "rewrite_in_consumer" and plugins[i + 1]._skip_rewrite_in_consumer then
+            -- Only run rewrite for non-auth plugins added by the Consumer or its group.
+            if consumer_rewrite and (plugins[i].type == "auth"
+                    or (route_plugins and route_plugins[plugins[i].name])) then
                 goto CONTINUE
             end
 
@@ -1410,6 +1590,11 @@ function _M.run_plugin(phase, plugins, api_ctx)
                             core.log.warn(plugins[i].name, " exits with status code ", code)
                         end
 
+                        -- a stream session is rejected by closing it, so the
+                        -- code never reaches $status; keep it for the log
+                        -- phase, which still runs after ngx_exit
+                        api_ctx.stream_rejected_code = code
+
                         ngx_exit(1)
                     end
                 end
@@ -1445,25 +1630,36 @@ function _M.run_plugin(phase, plugins, api_ctx)
     return api_ctx, plugin_run
 end
 
+local function set_meta_parent(plugin_conf, parent)
+    local meta = own_empty_yaml_value(plugin_conf, "_meta")
+    if not meta then
+        meta = {}
+        _M.set_runtime_state(plugin_conf, "_meta", meta)
+    end
+    if not meta._parent then
+        _M.set_runtime_state(meta, "_parent", {
+            resource_key = parent.key,
+            resource_version = tostring(parent.modifiedIndex)
+        })
+    end
+end
+
+
 function _M.set_plugins_meta_parent(plugins, parent)
     if not plugins then
         return
     end
-    for _, plugin_conf in pairs(plugins) do
-        if not plugin_conf._meta then
-            plugin_conf._meta = {}
-        end
-        if not plugin_conf._meta.parent then
-            local parent_info = {
-                resource_key = parent.key,
-                resource_version = tostring(parent.modifiedIndex)
-            }
-            local mt_table = getmetatable(plugin_conf._meta)
-            if mt_table then
-                mt_table.parent = parent_info
-            else
-                plugin_conf._meta = setmetatable(plugin_conf._meta,
-                                                    { __index = {parent = parent_info} })
+    for name, plugin_conf in pairs(plugins) do
+        set_meta_parent(plugin_conf, parent)
+
+        -- the actions of workflow run as plugins of the same parent
+        if name == "workflow" and type(plugin_conf.rules) == "table" then
+            for _, rule in ipairs(plugin_conf.rules) do
+                for _, action in ipairs(rule.actions or {}) do
+                    if type(action[2]) == "table" then
+                        set_meta_parent(action[2], parent)
+                    end
+                end
             end
         end
     end

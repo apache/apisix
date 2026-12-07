@@ -1,5 +1,5 @@
 {
-  "version": "3.17.0",
+  "version": "3.21.0",
   "sidebar": [
     {
       "type": "category",
@@ -25,6 +25,7 @@
       "label": "Tutorials",
       "items": [
         "tutorials/expose-api",
+        "tutorials/proxy-localai",
         "tutorials/protect-api",
         {
           "type": "category",
@@ -82,7 +83,8 @@
             "plugins/ai-prompt-decorator",
             "plugins/ai-prompt-template",
             "plugins/ai-rag",
-            "plugins/ai-request-rewrite"
+            "plugins/ai-request-rewrite",
+            "plugins/openapi-to-mcp"
           ]
         },
         {
@@ -100,7 +102,8 @@
             "plugins/ext-plugin-post-req",
             "plugins/ext-plugin-post-resp",
             "plugins/inspect",
-            "plugins/ocsp-stapling"
+            "plugins/ocsp-stapling",
+            "plugins/ssl-session-ticket"
           ]
         },
         {
@@ -116,6 +119,7 @@
             "plugins/mocking",
             "plugins/degraphql",
             "plugins/body-transformer",
+            "plugins/request-decompress",
             "plugins/attach-consumer-label",
             "plugins/exit-transformer"
           ]
@@ -253,8 +257,8 @@
             "plugins/dubbo-proxy",
             "plugins/mqtt-proxy",
             "plugins/kafka-proxy",
-            "plugins/http-dubbo",
-            "plugins/mcp-bridge"
+            "plugins/websocket-proxy",
+            "plugins/http-dubbo"
           ]
         }
       ]
@@ -429,6 +433,10 @@
         {
           "type": "doc",
           "id": "ssl-protocol"
+        },
+        {
+          "type": "doc",
+          "id": "post-quantum-cryptography"
         },
         {
           "type": "doc",
