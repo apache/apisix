@@ -18,7 +18,11 @@
 APISIX_PACKAGE_NAME=apisix
 
 APISIX_RUNTIME=1.5.1
-# CI builds the runtime from this apisix-build-tools branch, tag or commit
+# CI builds the runtime from this apisix-build-tools branch, tag or commit.
+# APISIX_RUNTIME_BUILD_METHOD:
+#   package: build the apisix-runtime-debug deb once per workflow, then install it
+#   script:  run build-apisix-runtime.sh directly in every job
+APISIX_RUNTIME_BUILD_METHOD=package
 APISIX_RUNTIME_BUILD_TOOLS_REPO=api7/apisix-build-tools
 APISIX_RUNTIME_BUILD_TOOLS_REF=master
 APISIX_DASHBOARD_COMMIT=821e1e89ef30905142fd48ccf5db911ae11aa9df

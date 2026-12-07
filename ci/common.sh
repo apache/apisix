@@ -98,10 +98,20 @@ install_curl () {
 }
 
 install_apisix_runtime() {
-    export runtime_version=${APISIX_RUNTIME}
-    wget "https://raw.githubusercontent.com/api7/apisix-build-tools/apisix-runtime/${APISIX_RUNTIME}/build-apisix-runtime.sh"
-    chmod +x build-apisix-runtime.sh
+    export runtime_version=${APISIX_RUNTIME:?}
+    local build_tools_dir
+    build_tools_dir=$(mktemp -d)
+
+    git -C "$build_tools_dir" init -q
+    git -C "$build_tools_dir" fetch --depth 1 \
+        "https://github.com/${APISIX_RUNTIME_BUILD_TOOLS_REPO:?}.git" "${APISIX_RUNTIME_BUILD_TOOLS_REF:?}"
+    git -C "$build_tools_dir" checkout -q FETCH_HEAD
+
+    # run from the checkout so the script picks up its conf/openssl3/openssl.cnf
+    pushd "$build_tools_dir"
     ./build-apisix-runtime.sh latest
+    popd
+    rm -rf "$build_tools_dir"
 }
 
 install_grpcurl () {

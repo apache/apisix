@@ -2,6 +2,10 @@ name: Build APISIX Runtime
 
 on:
   workflow_call:
+    outputs:
+      method:
+        description: How the test jobs get the runtime, "package" or "script"
+        value: ${{ jobs.build.outputs.method }}
 
 permissions:
   contents: read
@@ -10,6 +14,8 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    outputs:
+      method: ${{ steps.config.outputs.method }}
     steps:
       - name: Check out code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -21,8 +27,14 @@ jobs:
           echo "version=${APISIX_RUNTIME:?}" >> "$GITHUB_OUTPUT"
           echo "repo=${APISIX_RUNTIME_BUILD_TOOLS_REPO:?}" >> "$GITHUB_OUTPUT"
           echo "ref=${APISIX_RUNTIME_BUILD_TOOLS_REF:?}" >> "$GITHUB_OUTPUT"
+          case "${APISIX_RUNTIME_BUILD_METHOD:?}" in
+              package|script) ;;
+              *) echo "invalid APISIX_RUNTIME_BUILD_METHOD: $APISIX_RUNTIME_BUILD_METHOD" >&2; exit 1 ;;
+          esac
+          echo "method=$APISIX_RUNTIME_BUILD_METHOD" >> "$GITHUB_OUTPUT"
 
       - name: Check out apisix-build-tools
+        if: steps.config.outputs.method == 'package'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ steps.config.outputs.repo }}
@@ -31,11 +43,13 @@ jobs:
           persist-credentials: false
 
       - name: Resolve apisix-build-tools commit
+        if: steps.config.outputs.method == 'package'
         id: build_tools
         working-directory: apisix-build-tools
         run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Cache runtime package
+        if: steps.config.outputs.method == 'package'
         id: cache
         uses: actions/cache@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5
         with:
@@ -43,7 +57,7 @@ jobs:
           key: apisix-runtime-debug-deb-amd64-${{ steps.config.outputs.version }}-${{ steps.build_tools.outputs.sha }}
 
       - name: Build apisix-runtime-debug deb
-        if: steps.cache.outputs.cache-hit != 'true'
+        if: steps.config.outputs.method == 'package' && steps.cache.outputs.cache-hit != 'true'
         working-directory: apisix-build-tools
         env:
           RUNTIME_VERSION: ${{ steps.config.outputs.version }}
@@ -53,6 +67,7 @@ jobs:
             build_latest=latest artifact=apisix-runtime-debug
 
       - name: Upload runtime package
+        if: steps.config.outputs.method == 'package'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: apisix-runtime-deb
