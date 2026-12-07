@@ -19,6 +19,7 @@ local core = require("apisix.core")
 local str_fmt = string.format
 local ngx_escape_uri = ngx.escape_uri
 
+local global_host = "aiplatform.googleapis.com"
 local host_template_fmt =
         "%s-aiplatform.googleapis.com"
 local embeddings_path_template_fmt =
@@ -27,6 +28,10 @@ local chat_completions_path_template_fmt =
         "/v1beta1/projects/%s/locations/%s/endpoints/openapi/chat/completions"
 
 local function get_host(region)
+    -- the global location has no region-prefixed host
+    if region == "global" then
+        return global_host
+    end
     return str_fmt(host_template_fmt, region)
 end
 
@@ -42,7 +47,7 @@ end
 
 
 local function get_node(instance_conf)
-    local host = "aiplatform.googleapis.com"
+    local host = global_host
     local region = core.table.try_read_attr(instance_conf, "provider_conf", "region")
     if region then
         host = get_host(region)
