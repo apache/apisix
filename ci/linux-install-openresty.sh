@@ -61,33 +61,11 @@ else
     sudo apt-get -y update --fix-missing
     sudo apt-get install -y build-essential gcc g++ cpanminus libxml2-dev libxslt-dev
 
-    if [ "$APISIX_RUNTIME" != "1.4.3" ]; then
-        echo "Please update the apisix-runtime-debug checksum for APISIX_RUNTIME=$APISIX_RUNTIME" >&2
-        exit 1
-    fi
-
-    case "$ARCH" in
-        x86_64|amd64)
-            DEB_ARCH="amd64"
-            EXPECTED_SHA256="b3415d014b04efd44b778ae1e28893da06e9e36b2415f9c47540eeef06e0bbfc"
-            ;;
-        arm64|aarch64)
-            DEB_ARCH="arm64"
-            EXPECTED_SHA256="2eeaf8a4a7624b8e5c578b68906221199015663b871e3fc9d740fb2eb6ab2c55"
-            ;;
-        *)
-            echo "Unsupported architecture: $ARCH" >&2
-            exit 1
-            ;;
-    esac
-
-    DEB_NAME="apisix-runtime-debug_${APISIX_RUNTIME}-0.debianbookworm-slim_${DEB_ARCH}.deb"
-    RELEASE_URL="https://github.com/api7/apisix-build-tools/releases/download/apisix-runtime%2F${APISIX_RUNTIME}/${DEB_NAME}"
-
-    wget --no-verbose --tries=3 --retry-connrefused "$RELEASE_URL" -O "/tmp/$DEB_NAME"
-    echo "$EXPECTED_SHA256  /tmp/$DEB_NAME" | sha256sum -c -
-    sudo apt-get install -y "/tmp/$DEB_NAME"
-    rm -f "/tmp/$DEB_NAME"
+    # APISIX v4 runs on apisix-runtime 2.x, pinned in ci/runtime.lock. CI
+    # installs its debug build, as it did with 1.x: some tests check the debug
+    # logs of nginx and its C modules, which only an nginx built with
+    # --with-debug writes. The tests do not need apisix-runtime-debug-dev.
+    ./ci/linux-install-runtime-2.sh apisix-runtime-debug
 fi
 
 # patch lua-resty-events

@@ -2,12 +2,12 @@ name: CI
 
 on:
   push:
-    branches: [master, 'release/**']
+    branches: [master, 'release/**', apisix-v4-dev]
     paths-ignore:
       - 'docs/**'
       - '**/*.md'
   pull_request:
-    branches: [master, 'release/**']
+    branches: [master, 'release/**', apisix-v4-dev]
     paths-ignore:
       - 'docs/**'
       - '**/*.md'
@@ -60,7 +60,7 @@ jobs:
           cache-name: cache-deps
         with:
           path: deps
-          key: ${{ runner.os }}-${{ steps.runner_image.outputs.os }}-${{ env.cache-name }}-${{ matrix.os_name }}-${{ hashFiles('apisix-master-0.rockspec') }}
+          key: ${{ runner.os }}-${{ steps.runner_image.outputs.os }}-${{ env.cache-name }}-${{ matrix.os_name }}-${{ hashFiles('apisix-master-0.rockspec', 'ci/runtime.lock') }}
 
       - name: Extract test type
         shell: bash
@@ -176,6 +176,10 @@ jobs:
           cd t/xds-library
           go build -o libxds.so -buildmode=c-shared main.go export.go
 
+      # APISIX v4 removes wasm support (#14349), and apisix-runtime 2.x has no
+      # wasm-nginx-module, so the tests in t/wasm skip themselves. This step,
+      # t/wasm and the wasm support will be deleted when apisix-v4-dev is
+      # merged into master.
       - name: Build wasm code
         if: matrix.os_name == 'linux_openresty' && steps.test_env.outputs.type == 'last'
         run: |

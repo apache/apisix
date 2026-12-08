@@ -17,6 +17,11 @@
 # limitations under the License.
 #
 
+# APISIX v4 removes wasm support (#14349). This test only checks the generated
+# nginx.conf, so it still passes on apisix-runtime 2.x, which has no
+# wasm-nginx-module. It will be deleted with the wasm support when
+# apisix-v4-dev is merged into master.
+
 . ./t/cli/common.sh
 
 exit_if_not_customed_nginx

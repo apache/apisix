@@ -276,6 +276,16 @@ if ($version =~ m/\/apisix-nginx-module/) {
     $a6_ngx_directives = <<_EOC_;
     apisix_delay_client_max_body_check on;
     apisix_mirror_on_demand on;
+_EOC_
+}
+
+# APISIX v4 removes wasm support (#14349): apisix-runtime 2.x, which it runs
+# on, has apisix-nginx-module but no wasm-nginx-module. This check and the wasm
+# directives and variables will be deleted with the wasm support when
+# apisix-v4-dev is merged into master.
+my $has_wasm = $version =~ m/\/wasm-nginx-module/;
+if ($has_wasm) {
+    $a6_ngx_directives .= <<_EOC_;
     wasm_vm wasmtime;
 _EOC_
 }
@@ -283,9 +293,13 @@ _EOC_
 my $a6_ngx_vars = "";
 if ($version =~ m/\/apisix-nginx-module/) {
     $a6_ngx_vars = <<_EOC_;
+    set \$rate_limiting_info          '';
+_EOC_
+}
+if ($has_wasm) {
+    $a6_ngx_vars .= <<_EOC_;
     set \$wasm_process_req_body       '';
     set \$wasm_process_resp_body      '';
-    set \$rate_limiting_info          '';
 _EOC_
 }
 
