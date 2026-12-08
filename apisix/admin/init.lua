@@ -57,6 +57,13 @@ local viewer_methods = {
     get = true,
 }
 
+local admin_write_methods = {
+    put = true,
+    post = true,
+    delete = true,
+    patch = true,
+}
+
 
 local resources = {
     routes          = require("apisix.admin.routes"),
@@ -83,18 +90,21 @@ local router
 
 
 local function check_token(ctx)
-    local local_conf = core.config.local_conf()
+    local local_conf, err = core.config.local_conf()
+    if not local_conf then
+        return false, "failed to fetch local conf: " .. tostring(err)
+    end
 
     -- check if admin_key is required; `admin:` written as YAML null makes
     -- merge_conf drop the default table, so it cannot be indexed blindly
     if core.table.try_read_attr(local_conf, "deployment", "admin",
                                 "admin_key_required") == false then
-        return true
+        return true, nil, "admin"
     end
 
     local admin_key = core.table.try_read_attr(local_conf, "deployment", "admin", "admin_key")
     if not admin_key then
-        return true
+        return true, nil, "admin"
     end
 
     local req_token = ctx.var.arg_api_key or ctx.var.http_x_api_key
@@ -128,7 +138,7 @@ end
 -- request will be interrupted and an error response will be returned.
 --
 -- NOTE: This is a higher wrapper for `check_token` function.
-local function set_ctx_and_check_token(allow_write)
+local function set_ctx_and_check_token()
     local api_ctx = {}
     core.ctx.set_vars_meta(api_ctx)
     ngx.ctx.api_ctx = api_ctx
@@ -139,11 +149,7 @@ local function set_ctx_and_check_token(allow_write)
         core.response.exit(401, { error_msg = "failed to check token", description = err })
     end
 
-    if allow_write and role ~= "viewer"
-       and not viewer_methods[str_lower(get_method())]
-    then
-        grant_http_admin()
-    end
+    return role
 end
 
 
@@ -184,7 +190,7 @@ end
 
 
 local function run()
-    set_ctx_and_check_token(true)
+    local role = set_ctx_and_check_token()
 
     local uri_segs = core.utils.split_uri(ngx.var.uri)
     core.log.info("uri: ", core.json.delay_encode(uri_segs))
@@ -266,6 +272,9 @@ local function run()
     if seg_res == "schema" or seg_res == "plugins" then
         code, data = resource[method](seg_id, req_body, seg_sub_path, uri_args)
     else
+        if role == "admin" and admin_write_methods[method] then
+            grant_http_admin()
+        end
         code, data = resource[method](resource, seg_id, req_body, seg_sub_path, uri_args)
     end
 

@@ -1573,8 +1573,8 @@ etcd write is only allowed in control plane admin context
             -- 4. Calling http_admin() directly (even after grant_http_admin executes) clears grant on exit
             local core = require("apisix.core")
             ngx.req.set_header("X-API-KEY", "edd1c9f034335f136f87ad84b625c8f1")
-            ngx.req.set_uri("/apisix/admin/nonexistent")
-            ngx.req.set_method(ngx.HTTP_PUT)
+            ngx.req.set_uri("/apisix/admin/routes/nonexistent-abort-probe")
+            ngx.req.set_method(ngx.HTTP_DELETE)
             core.response.exit_insert_callback(function()
                 error("abort_after_grant")
             end)
