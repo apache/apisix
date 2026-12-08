@@ -123,6 +123,11 @@ make stop
 sleep 3
 
 cleanup_etcd_auth() {
+    local rc=$?
+    set +e
+    if [ "$rc" -gt 0 ]; then
+        check_failure
+    fi
     make stop >/dev/null 2>&1 || true
     etcdctl --user=root:test auth disable >/dev/null 2>&1 || true
     etcdctl user delete apisix-control-plane >/dev/null 2>&1 || true
@@ -131,6 +136,7 @@ cleanup_etcd_auth() {
     etcdctl role delete data-plane-role >/dev/null 2>&1 || true
     etcdctl user delete root >/dev/null 2>&1 || true
     etcdctl role delete root >/dev/null 2>&1 || true
+    git checkout conf/config.yaml >/dev/null 2>&1 || true
 }
 trap cleanup_etcd_auth EXIT
 
@@ -160,6 +166,9 @@ echo "passed: etcd RBAC blocks direct writes from apisix-data-plane user"
 
 # control_plane with readwrite RBAC user can init etcd and write routes via Admin API
 echo '
+plugins:
+    - serverless-pre-function
+    - server-info
 deployment:
     role: control_plane
     role_control_plane:
@@ -216,6 +225,11 @@ sleep 3
 
 # data_plane can skip initializing the data when using read-only etcd
 echo '
+apisix:
+    enable_control: true
+plugins:
+    - serverless-pre-function
+    - server-info
 deployment:
     role: data_plane
     role_data_plane:
@@ -254,6 +268,18 @@ if grep '\[error\]' logs/error.log >/dev/null 2>&1; then
 fi
 echo "passed: data_plane starts cleanly without error logs under read-only etcd RBAC"
 
+sinfo=$(curl -s http://127.0.0.1:9090/v1/server_info)
+if ! echo "$sinfo" | grep -E '"etcd_version":"[0-9]+\.[0-9]+' >/dev/null 2>&1; then
+    echo "failed: server-info Control API should report concrete etcd_version under read-only etcd RBAC, got: $sinfo"
+    exit 1
+fi
+sinfo_etcd=$(etcdctl --user=root:test get /apisix/data_plane/server_info --prefix --keys-only)
+if [ -n "$sinfo_etcd" ]; then
+    echo "failed: server-info must not write /apisix/data_plane/server_info keys to etcd"
+    exit 1
+fi
+echo "passed: server-info works locally under read-only etcd RBAC without etcd writes"
+
 code=$(curl -o /dev/null -s -w "%{http_code}" http://127.0.0.1:9080/hello)
 if [ ! "$code" -eq 200 ]; then
     echo "failed: data_plane should be able to access the route when using read-only etcd"
@@ -276,7 +302,3 @@ if [ -n "$dp_val" ]; then
     exit 1
 fi
 echo "passed: data_plane blocks plugin etcd write under fine-grained etcd RBAC isolation"
-
-# clean up
-trap - EXIT
-cleanup_etcd_auth

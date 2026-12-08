@@ -776,7 +776,7 @@ plugin_attr:          # Plugin attributes
     #   - 1000
     #   - 10000
   server-info:                        # Plugin: server-info
-    report_ttl: 60                    # Set the TTL in seconds for server info in etcd.
+    report_ttl: 60                    # Retained for backward configuration compatibility; server-info no longer writes to etcd.
                                       # Maximum: 86400. Minimum: 3.
   dubbo-proxy:                        # Plugin: dubbo-proxy
     upstream_multiplex_count: 32      # Set the maximum number of connections that can be multiplexed over

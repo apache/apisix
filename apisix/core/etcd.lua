@@ -20,7 +20,7 @@
 -- @module core.etcd
 
 local require           = require
-local fetch_local_conf  = require("apisix.core.config_local").local_conf
+local config_local      = require("apisix.core.config_local")
 local array_mt          = require("apisix.core.json").array_mt
 local log               = require("apisix.core.log")
 local try_read_attr     = require("apisix.core.table").try_read_attr
@@ -30,12 +30,14 @@ local etcd              = require("resty.etcd")
 local clone_tab         = require("table.clone")
 local health_check      = require("resty.etcd.health_check")
 local pl_path           = require("pl.path")
+local error             = error
 local getmetatable      = getmetatable
 local ipairs            = ipairs
 local pairs             = pairs
 local setmetatable      = setmetatable
 local string            = string
 local tonumber          = tonumber
+local tostring          = tostring
 local type              = type
 local ngx_get_phase     = ngx.get_phase
 
@@ -47,22 +49,16 @@ local NOT_ALLOW_WRITE_ETCD_ERR = "etcd write is only allowed in control plane ad
 
 local function is_control_plane_node(local_conf)
     local role = try_read_attr(local_conf, "deployment", "role")
-    if role == "control_plane" then
-        return true
+    if role ~= "control_plane" and role ~= "traditional" then
+        return false
     end
 
-    if role == "traditional"
-       and try_read_attr(local_conf, "apisix", "enable_admin") == true
-    then
-        return true
-    end
-
-    return false
+    return try_read_attr(local_conf, "apisix", "enable_admin") == true
 end
 
 
 local function check_write_permission()
-    local local_conf, err = fetch_local_conf()
+    local local_conf, err = config_local.local_conf()
     if not local_conf then
         log.error("failed to fetch local conf when checking etcd write permission: ", err)
         return false, err
@@ -133,7 +129,7 @@ local function is_readonly_txn_ops(ops, depth)
 end
 
 
-local function wrap_etcd_client(etcd_cli)
+local function wrap_etcd_client(raw_cli)
     local methods_to_wrap = {
         "set",
         "setnx",
@@ -148,17 +144,18 @@ local function wrap_etcd_client(etcd_cli)
 
     local original_methods = {}
     for _, method in ipairs(methods_to_wrap) do
-        if not etcd_cli[method] then
+        if not raw_cli[method] then
             log.error("method ", method, " not found in etcd client")
             return nil, "method " .. method .. " not found in etcd client"
         end
 
-        original_methods[method] = etcd_cli[method]
+        original_methods[method] = raw_cli[method]
     end
 
+    local guarded = {}
     for _, method in ipairs(methods_to_wrap) do
         if method == "txn" then
-            etcd_cli.txn = function(self, compare, success, failure, ...)
+            guarded.txn = function(_, compare, success, failure, ...)
                 if not (is_readonly_txn_ops(success, 1) and is_readonly_txn_ops(failure, 1)) then
                     local ok, err = check_write_permission()
                     if not ok then
@@ -166,21 +163,56 @@ local function wrap_etcd_client(etcd_cli)
                     end
                 end
 
-                return original_methods.txn(self, compare, success, failure, ...)
+                return original_methods.txn(raw_cli, compare, success, failure, ...)
             end
         else
-            etcd_cli[method] = function(self, ...)
+            guarded[method] = function(_, ...)
                 local ok, err = check_write_permission()
                 if not ok then
                     return nil, err
                 end
 
-                return original_methods[method](self, ...)
+                return original_methods[method](raw_cli, ...)
             end
         end
     end
 
-    return etcd_cli
+    local blocked_fields = {
+        grpc_call = true,
+        password = true,
+        jwt_token = true,
+        grpc_token = true,
+    }
+    local overrides = {}
+
+    return setmetatable({}, {
+        __metatable = false,
+        __index = function(_, k)
+            if guarded[k] then
+                return guarded[k]
+            end
+            if blocked_fields[k] then
+                return nil
+            end
+            if overrides[k] ~= nil then
+                return overrides[k]
+            end
+
+            local v = raw_cli[k]
+            if type(v) == "function" then
+                return function(_, ...)
+                    return v(raw_cli, ...)
+                end
+            end
+            return v
+        end,
+        __newindex = function(_, k, v)
+            if guarded[k] or blocked_fields[k] then
+                error("cannot modify protected etcd client field: " .. tostring(k), 2)
+            end
+            overrides[k] = v
+        end,
+    })
 end
 
 
@@ -233,7 +265,7 @@ end
 -- @treturn string|nil the configured prefix of etcd keys, or nil if failed.
 -- @treturn nil|string the error message.
 local function new_without_proxy()
-    local local_conf, err = fetch_local_conf()
+    local local_conf, err = config_local.local_conf()
     if not local_conf then
         return nil, nil, err
     end
@@ -250,7 +282,7 @@ _M.new_without_proxy = new_without_proxy
 
 
 local function new()
-    local local_conf, err = fetch_local_conf()
+    local local_conf, err = config_local.local_conf()
     if not local_conf then
         return nil, nil, err
     end

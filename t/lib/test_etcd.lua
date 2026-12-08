@@ -14,18 +14,25 @@
 -- See the License for the specific language governing permissions and
 -- limitations under the License.
 --
-local fetch_local_conf = require("apisix.core.config_local").local_conf
-local v3_adapter       = require("apisix.admin.v3_adapter")
-local etcd             = require("resty.etcd")
-local clone_tab        = require("table.clone")
-local tonumber         = tonumber
+local config_local = require("apisix.core.config_local")
+local v3_adapter   = require("apisix.admin.v3_adapter")
+local etcd         = require("resty.etcd")
+local clone_tab    = require("table.clone")
+local tonumber     = tonumber
 
 
 local _M = {}
 
 
+local function close_cli(etcd_cli)
+    if etcd_cli and etcd_cli.close then
+        etcd_cli:close()
+    end
+end
+
+
 local function new_raw_cli()
-    local local_conf, err = fetch_local_conf()
+    local local_conf, err = config_local.local_conf()
     if not local_conf then
         return nil, nil, err
     end
@@ -78,11 +85,13 @@ function _M.set(key, value, ttl)
     if ttl then
         local data, grant_err = etcd_cli:grant(tonumber(ttl))
         if not data then
+            close_cli(etcd_cli)
             return nil, grant_err
         end
 
         res, err = etcd_cli:set(prefix .. key, value, {prev_kv = true, lease = data.body.ID})
         if not res then
+            close_cli(etcd_cli)
             return nil, err
         end
 
@@ -90,21 +99,19 @@ function _M.set(key, value, ttl)
     else
         res, err = etcd_cli:set(prefix .. key, value, {prev_kv = true})
     end
+    close_cli(etcd_cli)
     if not res then
         return nil, err
-    end
-
-    if etcd_cli.close then
-        etcd_cli:close()
     end
 
     if res.body.error then
         return nil, res.body.error
     end
 
-    if res.body.header and res.body.header.revision then
-        res.headers["X-Etcd-Index"] = res.body.header.revision
+    if not (res.body.header and res.body.header.revision) then
+        return nil, "etcd response missing header.revision"
     end
+    res.headers["X-Etcd-Index"] = res.body.header.revision
 
     v3_adapter.to_v3(res.body, "set")
     res.body.node = {
@@ -121,22 +128,30 @@ function _M.set(key, value, ttl)
 end
 
 
-function _M.delete(key)
+local function delete_common(key, opts, is_dir)
     local etcd_cli, prefix, err = new_raw_cli()
     if not etcd_cli then
         return nil, err
     end
 
-    local res, err = etcd_cli:delete(prefix .. key)
+    local full_key = prefix .. key
+    local res
+    if is_dir then
+        res, err = etcd_cli:rmdir(full_key, opts)
+    else
+        res, err = etcd_cli:delete(full_key)
+    end
+    close_cli(etcd_cli)
     if not res then
         return nil, err
     end
 
-    if etcd_cli.close then
-        etcd_cli:close()
+    if not (res.body.header and res.body.header.revision) then
+        return nil, "etcd response missing header.revision"
     end
+    res.headers["X-Etcd-Index"] = res.body.header.revision
 
-    if res.body.header and res.body.header.revision then
+    if not res.body.deleted then
         res.body.kvs = nil
         res.body.message = "Key not found"
         res.reason = "Not found"
@@ -146,9 +161,19 @@ function _M.delete(key)
 
     v3_adapter.to_v3(res.body, "delete")
     res.body.node = {}
-    res.body.key = prefix .. key
+    res.body.key = full_key
 
     return res, nil
+end
+
+
+function _M.delete(key)
+    return delete_common(key, nil, false)
+end
+
+
+function _M.rmdir(key, opts)
+    return delete_common(key, opts, true)
 end
 
 

@@ -6,7 +6,7 @@ keywords:
   - Plugin
   - Server info
   - server-info
-description: 了解 Apache APISIX API 网关 server-info 插件如何通过 Control API /v1/server_info 暴露本地实例元数据与 etcd 版本信息。
+description: 了解 Apache APISIX API 网关 server-info 插件如何通过 /v1/server_info 暴露本地实例与 etcd 版本信息。
 ---
 
 <!--

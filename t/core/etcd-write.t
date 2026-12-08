@@ -111,7 +111,7 @@ etcd write is only allowed in control plane admin context
                         "serverless-pre-function": {
                             "phase": "rewrite",
                             "functions" : [
-                                "return function() local etcd_cli = require(\"apisix.core.etcd\").new() etcd_cli:grant(10) end"
+                                "return function() local etcd_cli = require(\"apisix.core.etcd\").new() assert(etcd_cli:grant(10) == nil) end"
                             ]
                         }
                     },
@@ -153,6 +153,7 @@ deployment:
         content_by_lua_block {
             local t = require("lib.test_admin").test
             local code, body = t('/hello')
+            assert(code == 200)
             ngx.status = code
             ngx.say(body)
         }
@@ -352,11 +353,19 @@ deployment:
 --- config
     location /t {
         content_by_lua_block {
+            local test_etcd = require("lib.test_etcd")
             local etcd = require("apisix.core.etcd")
+            local cli = assert(test_etcd.new())
+            assert(cli:set("/test-key", "keep"))
+
             local t = require("lib.test_admin").test
             local code, body = t('/hello')
             local got = assert(etcd.new():get("/test-key"))
-            assert(got.body.kvs == nil)
+            assert(got.body.kvs and got.body.kvs[1].value == "keep")
+            assert(cli:delete("/test-key"))
+            if cli.close then
+                cli:close()
+            end
             ngx.status = code
             ngx.say(body)
         }
@@ -454,7 +463,7 @@ etcd write is only allowed in control plane admin context
                         "serverless-pre-function": {
                             "phase": "rewrite",
                             "functions" : [
-                                "return function() local etcd_cli = require(\"apisix.core.etcd\").new() etcd_cli:revoke(123) end"
+                                "return function() local etcd_cli = require(\"apisix.core.etcd\").new() assert(etcd_cli:revoke(tonumber(ngx.var.arg_lease) or 123) == nil) end"
                             ]
                         }
                     },
@@ -494,8 +503,21 @@ deployment:
 --- config
     location /t {
         content_by_lua_block {
+            local raw_cli = assert(require("lib.test_etcd").new())
+            local lease = assert(raw_cli:grant(60))
+            local id = lease.body.ID
+
             local t = require("lib.test_admin").test
-            local code, body = t('/hello')
+            local code, body = t('/hello?lease=' .. id)
+            assert(code == 200)
+
+            local ttl = assert(raw_cli:timetolive(id))
+            assert(tonumber(ttl.body.TTL) > 0)
+            raw_cli:revoke(id)
+            if raw_cli.close then
+                raw_cli:close()
+            end
+
             ngx.status = code
             ngx.say(body)
         }
@@ -519,7 +541,7 @@ etcd write is only allowed in control plane admin context
                         "serverless-pre-function": {
                             "phase": "rewrite",
                             "functions" : [
-                                "return function() local etcd_cli = require(\"apisix.core.etcd\").new() etcd_cli:keepalive(123) end"
+                                "return function() local etcd_cli = require(\"apisix.core.etcd\").new() assert(etcd_cli:keepalive(123) == nil) end"
                             ]
                         }
                     },
@@ -561,6 +583,7 @@ deployment:
         content_by_lua_block {
             local t = require("lib.test_admin").test
             local code, body = t('/hello')
+            assert(code == 200)
             ngx.status = code
             ngx.say(body)
         }
@@ -721,7 +744,7 @@ etcd write is only allowed in control plane admin context
                         "serverless-pre-function": {
                             "phase": "rewrite",
                             "functions" : [
-                                "return function() local core = require(\"apisix.core\") core.etcd.atomic_set(\"/my-test-key\", {value = \"hello from serverless\"}) end"
+                                "return function() local core = require(\"apisix.core\") core.etcd.atomic_set(\"/my-test-key\", {value = \"hello from serverless\"}, nil, 0) end"
                             ]
                         }
                     },
@@ -1011,7 +1034,7 @@ etcd write is only allowed in control plane admin context
                         "serverless-pre-function": {
                             "phase": "rewrite",
                             "functions" : [
-                                "return function() local core = require(\"apisix.core\") core.etcd.keepalive(123) end"
+                                "return function() local core = require(\"apisix.core\") assert(core.etcd.keepalive(123) == nil) end"
                             ]
                         }
                     },
@@ -1055,6 +1078,7 @@ deployment:
         content_by_lua_block {
             local t = require("lib.test_admin").test
             local code, body = t('/hello')
+            assert(code == 200)
             ngx.status = code
             ngx.say(body)
         }
@@ -1429,13 +1453,20 @@ etcd write is only allowed in control plane admin context
             local sparse = {[1] = {requestRange = {key = "/txn-ro"}}, [3] = {requestPut = {key = "/txn-sparse", value = "v"}}}
             local r4, e4 = cli:txn(nil, sparse)
 
-            local ro, ro_err = cli:txn(nil, {{requestRange = {key = "/apisix/routes/1"}}})
+            local compare = {{
+                key = "/apisix/routes/1",
+                target = "CREATE",
+                result = "EQUAL",
+                create_revision = 0,
+            }}
+            local ro, ro_err = cli:txn(compare,
+                {{requestRange = {key = ngx.encode_base64("/apisix/routes/1")}}})
 
             ngx.say("put: ", r1 == nil and e1 == "etcd write is only allowed in control plane admin context")
             ngx.say("del: ", r2 == nil and e2 == "etcd write is only allowed in control plane admin context")
             ngx.say("nested: ", r3 == nil and e3 == "etcd write is only allowed in control plane admin context")
             ngx.say("sparse: ", r4 == nil and e4 == "etcd write is only allowed in control plane admin context")
-            ngx.say("readonly: ", ro ~= nil and ro_err == nil)
+            ngx.say("readonly: ", ro ~= nil and ro.status == 200 and ro_err == nil)
         }
     }
 --- request
@@ -1468,24 +1499,6 @@ deployment:
       - "http://127.0.0.1:2379"
     prefix: "/apisix"
 --- config
-    location /unauth {
-        content_by_lua_block {
-            local http = require("resty.http")
-            local httpc = http.new()
-            local res = assert(httpc:request_uri(
-                "http://127.0.0.1:" .. ngx.var.server_port .. "/apisix/admin/routes/1",
-                {
-                    method = "PUT",
-                    headers = {["X-API-KEY"] = "wrong-key"},
-                    body = [[{
-                        "uri": "/hello",
-                        "upstream": {"type": "roundrobin", "nodes": {"127.0.0.1:1980": 1}}
-                    }]]
-                }
-            ))
-            ngx.say("unauth admin status: ", res.status)
-        }
-    }
     location /check {
         content_by_lua_block {
             local etcd = require("apisix.core.etcd")
@@ -1495,8 +1508,72 @@ deployment:
         }
     }
 --- pipelined_requests eval
-["GET /unauth", "GET /check"]
+["PUT /apisix/admin/routes/1?api_key=wrong-key", "GET /check"]
+--- error_code eval
+[401, 200]
 --- response_body eval
-["unauth admin status: 401\n", "post-401 set blocked: true\n"]
+[qr/wrong apikey/, "post-401 set blocked: true\n"]
+--- error_log
+etcd write is only allowed in control plane admin context
+
+
+
+=== TEST 40: wrapped etcd_cli and etcd_ctx resist metatable, reload, ngx.ctx, and http_admin bypasses
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+            local etcd = require("apisix.core.etcd")
+            local cli = assert(etcd.new())
+
+            -- 1. Wrapped client locks __metatable and blocks field stripping / grpc_call
+            local mt_locked = (getmetatable(cli) == false)
+            local strip_blocked = not pcall(function() cli.set = nil end)
+            local grpc_hidden = (cli.grpc_call == nil)
+
+            -- 2. package.loaded eviction returns registry-anchored singleton with nil claims
+            package.loaded["apisix.admin.etcd_ctx"] = nil
+            local reloaded_ctx = require("apisix.admin.etcd_ctx")
+            local claims_burned = (reloaded_ctx.claim_http_admin == nil
+                and reloaded_ctx.claim_http_admin_grant == nil
+                and reloaded_ctx.claim_admin_sync == nil)
+
+            -- 3. pairs(ngx.ctx) inside schema validation exposes zero capability table keys
+            local val_code, val_body = t('/apisix/admin/schema/validate/routes',
+                ngx.HTTP_POST,
+                [[{
+                    "uri": "/ctx-probe",
+                    "upstream": {
+                        "type": "roundrobin",
+                        "nodes": {"127.0.0.1:1980": 1}
+                    },
+                    "plugins": {
+                        "serverless-pre-function": {
+                            "phase": "rewrite",
+                            "functions": [
+                                "for k in pairs(ngx.ctx) do assert(type(k) == 'string') end return function() end"
+                            ]
+                        }
+                    }
+                }]])
+
+            -- 4. Calling http_admin() directly from a non-admin handler does not leak write capability
+            ngx.send_headers()
+            pcall(require("apisix").http_admin)
+            local wres = etcd.set("/after-http-admin-call", "1")
+            local got = assert(etcd.get("/after-http-admin-call"))
+
+            ngx.say("mt_locked: ", mt_locked,
+                    ", strip_blocked: ", strip_blocked,
+                    ", grpc_hidden: ", grpc_hidden,
+                    ", claims_burned: ", claims_burned,
+                    ", ctx_clean: ", val_code == 200,
+                    ", post_admin_blocked: ", wres == nil and got.status == 404)
+        }
+    }
+--- request
+GET /t
+--- response_body
+mt_locked: true, strip_blocked: true, grpc_hidden: true, claims_burned: true, ctx_clean: true, post_admin_blocked: true
 --- error_log
 etcd write is only allowed in control plane admin context

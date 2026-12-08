@@ -23,7 +23,9 @@ local standalone = require("apisix.admin.standalone")
 local config_validate = require("apisix.admin.config_validate")
 local v3_adapter = require("apisix.admin.v3_adapter")
 local utils = require("apisix.admin.utils")
-local run_with_admin_sync = require("apisix.admin.etcd_ctx").claim_admin_sync()
+local etcd_ctx = require("apisix.admin.etcd_ctx")
+local grant_http_admin = etcd_ctx.claim_http_admin_grant()
+local run_with_admin_sync = etcd_ctx.claim_admin_sync()
 local ngx = ngx
 local get_method = ngx.req.get_method
 local ngx_time = ngx.time
@@ -119,22 +121,28 @@ local function check_token(ctx)
         return false, "invalid method for role viewer"
     end
 
-    return true
+    return true, nil, admin.role
 end
 
 -- Set the `apictx` variable and check admin api token, if the check fails, the current
 -- request will be interrupted and an error response will be returned.
 --
 -- NOTE: This is a higher wrapper for `check_token` function.
-local function set_ctx_and_check_token()
+local function set_ctx_and_check_token(allow_write)
     local api_ctx = {}
     core.ctx.set_vars_meta(api_ctx)
     ngx.ctx.api_ctx = api_ctx
 
-    local ok, err = check_token(api_ctx)
+    local ok, err, role = check_token(api_ctx)
     if not ok then
         core.log.warn("failed to check token: ", err)
         core.response.exit(401, { error_msg = "failed to check token", description = err })
+    end
+
+    if allow_write and role ~= "viewer"
+       and not viewer_methods[str_lower(get_method())]
+    then
+        grant_http_admin()
     end
 end
 
@@ -176,7 +184,7 @@ end
 
 
 local function run()
-    set_ctx_and_check_token()
+    set_ctx_and_check_token(true)
 
     local uri_segs = core.utils.split_uri(ngx.var.uri)
     core.log.info("uri: ", core.json.delay_encode(uri_segs))
