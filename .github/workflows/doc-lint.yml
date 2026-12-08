@@ -9,7 +9,7 @@ on:
       - "utils/bundle-admin-api-spec.sh"
       - ".github/workflows/doc-lint.yml"
   pull_request:
-    branches: [master, "release/**"]
+    branches: [master, "release/**", apisix-v4-dev]
     paths:
       - "docs/**"
       - "**/*.md"

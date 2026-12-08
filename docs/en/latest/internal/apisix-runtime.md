@@ -169,6 +169,14 @@ To move to another release:
 
 ## CI
 
+`apisix-v4-dev` runs the CI workflows of `master`, so that the existing tests keep checking the v4 changes, including the move to apisix-runtime 2.x. The tests do not load the Rust module yet.
+
+- `CI` (the Lua test suite), `CLI Test`, `CI Kubernetes`, `CI Tars` and `Code Lint` install apisix-runtime-debug 2.x with `ci/linux-install-openresty.sh`.
+- `CI Redhat UBI - Daily` runs the Lua test suite on Red Hat UBI 8. The release has no debug package for Red Hat, so it builds the pinned release with `--with-debug` from the recipe in api7/apisix-build-tools, as `master` does with 1.x.
+- `Source Code Install` installs APISIX with `make deps`, which still installs the apisix-runtime of `.requirements`, 1.x. The Docker images are built with `make deps` too, and `Docker Standalone Test`, which tests them, does not run for `apisix-v4-dev` yet. See [Planned work](#planned-work).
+- `Rust Module` builds the module against apisix-runtime-dev and checks it.
+- The other workflows, such as `License checker`, `Doc Lint` and `Link Checker`, do not use the runtime.
+
 APISIX v4 removes five 3.x features ([#14349](https://github.com/apache/apisix/issues/14349)). Their tests keep running on `apisix-v4-dev` until the features are removed, except those of wasm:
 
 - apisix-runtime 2.x has no wasm-nginx-module. `t/APISIX.pm` adds the wasm directives and variables only when nginx has that module, and the tests in `t/wasm` skip themselves without it.
@@ -277,6 +285,6 @@ The v4 release notes should cover these user-visible changes:
 - **Local development.** A `make dev` target that:
   - fetches the pinned apisix-runtime-dev into a cache directory;
   - rebuilds it from local runtime sources when C code changes, without overwriting the installed tree.
-- **CI for `apisix-v4-dev`.** The Lua test suite (the `CI` workflow) runs on apisix-runtime 2.x for this branch. Most other workflows, including the CLI tests, the license check and code lint, run only for `master` and `release/**`, so they do not run for `apisix-v4-dev` yet. Enable them for this branch.
+- **Images and source install on apisix-runtime 2.x.** `make deps` installs the apisix-runtime of `.requirements`, which is still 1.x, and the Docker images are built with it. Before the v4 images and packages are built, make `make deps` install 2.x, build the images on it, and run `Docker Standalone Test` for `apisix-v4-dev`.
 - **Rust dependency checks** with cargo-deny and cargo-audit.
 - **Package repositories.** Before the v4 release, decide whether the apisix-runtime 2.x packages are published to the same package repositories as 1.x. If they are, a host that installed only apisix-runtime would be upgraded to 2.x.

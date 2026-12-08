@@ -38,9 +38,11 @@ install_dependencies() {
     yum install -y yum-utils && yum-config-manager --add-repo https://openresty.org/package/centos/openresty.repo
     yum install -y openresty-pcre-devel openresty-zlib-devel
 
-    install_apisix_runtime
-    curl -o /usr/local/openresty/openssl3/ssl/openssl.cnf \
-        https://raw.githubusercontent.com/api7/apisix-build-tools/apisix-runtime/${APISIX_RUNTIME}/conf/openssl3/openssl.cnf
+    # APISIX v4 runs on apisix-runtime 2.x, pinned in ci/runtime.lock. Its
+    # release has no debug package for Red Hat, so build it with --with-debug,
+    # as master does with 1.x: some tests check the debug logs of nginx and its
+    # C modules. The recipe installs its own openssl.cnf.
+    install_apisix_runtime_2_debug_from_source
 
     # patch lua-resty-events
     sed -i 's/log(ERR, "event worker failed: ", perr)/log(ngx.WARN, "event worker failed: ", perr)/' /usr/local/openresty/lualib/resty/events/worker.lua
