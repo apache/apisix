@@ -873,7 +873,7 @@ passed
 --- main_config
 env KEYAUTH_EMPTY_KEY=;
 --- request
-GET /hello?apikey=
+GET /hello?auth=
 --- error_code: 401
 --- response_body
 {"message":"Invalid API key in request"}
