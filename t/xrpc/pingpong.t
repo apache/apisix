@@ -268,16 +268,11 @@ passed
         end
         sock:send(data:sub(5))
     end
---- error_log eval
-[
-    "failed to read: timeout",
-    # only an nginx built with --with-debug logs the timeouts of the socket
-    $t::APISIX::nginx_with_debug ? (
-        "stream lua tcp socket connect timeout: 10",
-        "lua tcp socket send timeout: 9",
-        "stream lua tcp socket read timeout: 8",
-    ) : (),
-]
+--- error_log
+failed to read: timeout
+stream lua tcp socket connect timeout: 10
+lua tcp socket send timeout: 9
+stream lua tcp socket read timeout: 8
 --- log_level: debug
 
 

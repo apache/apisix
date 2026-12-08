@@ -61,9 +61,11 @@ else
     sudo apt-get -y update --fix-missing
     sudo apt-get install -y build-essential gcc g++ cpanminus libxml2-dev libxslt-dev
 
-    # APISIX v4 runs on apisix-runtime 2.x, pinned in ci/runtime.lock. Running
-    # APISIX and its tests needs only the runtime, not apisix-runtime-dev.
-    ./ci/linux-install-runtime-2.sh apisix-runtime
+    # APISIX v4 runs on apisix-runtime 2.x, pinned in ci/runtime.lock. CI
+    # installs its debug build, as it did with 1.x: some tests check the debug
+    # logs of nginx and its C modules, which only an nginx built with
+    # --with-debug writes. The tests do not need apisix-runtime-debug-dev.
+    ./ci/linux-install-runtime-2.sh apisix-runtime-debug
 fi
 
 # patch lua-resty-events

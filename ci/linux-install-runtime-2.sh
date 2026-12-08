@@ -22,10 +22,15 @@
 #
 # Usage: ci/linux-install-runtime-2.sh [package...]
 #
-# The packages are apisix-runtime and apisix-runtime-dev. With no argument
-# both are installed. Running APISIX and its tests needs only apisix-runtime;
-# apisix-runtime-dev is only needed to build dynamic modules such as
-# ngx_http_apisix_rs_module.so.
+# The packages are apisix-runtime and apisix-runtime-dev, or those of the
+# debug build, apisix-runtime-debug and apisix-runtime-debug-dev. With no
+# argument apisix-runtime and apisix-runtime-dev are installed. Running APISIX
+# and its tests needs only the runtime; the -dev package is only needed to
+# build dynamic modules such as ngx_http_apisix_rs_module.so.
+#
+# The nginx of the debug build is built with --with-debug and
+# -DNGX_LUA_USE_ASSERT, so it has its own ABI fingerprint. Both builds install
+# to /usr/local/openresty, so only one of them can be installed.
 set -euo pipefail
 
 . ./ci/runtime.lock
@@ -44,25 +49,44 @@ esac
 version="$APISIX_RUNTIME_2_VERSION"
 # A pre-release such as 2.0.0-alpha.1 is packaged as 2.0.0~alpha.1, and
 # GitHub turns the "~" of a release asset name into ".".
-asset_version=$(echo "$version" | sed 's/-/./')
+asset_version=${version/-/.}
 release="https://github.com/api7/apisix-build-tools/releases/download/apisix-runtime%2F${version}"
 
 debs=()
 install_dev=false
+build=
 for pkg in "${pkgs[@]}"; do
     case "$pkg" in
         apisix-runtime)
             sha_var="APISIX_RUNTIME_2_DEB_SHA256_${arch_var}"
+            pkg_build=release
             ;;
         apisix-runtime-dev)
             sha_var="APISIX_RUNTIME_2_DEV_DEB_SHA256_${arch_var}"
+            pkg_build=release
+            install_dev=true
+            ;;
+        apisix-runtime-debug)
+            sha_var="APISIX_RUNTIME_2_DEBUG_DEB_SHA256_${arch_var}"
+            pkg_build=debug
+            ;;
+        apisix-runtime-debug-dev)
+            sha_var="APISIX_RUNTIME_2_DEBUG_DEV_DEB_SHA256_${arch_var}"
+            pkg_build=debug
             install_dev=true
             ;;
         *)
-            echo "unknown package: $pkg (expected apisix-runtime or apisix-runtime-dev)" >&2
+            echo "unknown package: $pkg (expected apisix-runtime, apisix-runtime-dev," \
+                "apisix-runtime-debug or apisix-runtime-debug-dev)" >&2
             exit 1
             ;;
     esac
+    if [ "${build:-$pkg_build}" != "$pkg_build" ]; then
+        echo "cannot install ${pkgs[*]} together: they are of the release build" \
+            "and of the debug build" >&2
+        exit 1
+    fi
+    build=$pkg_build
     name="${pkg}_${asset_version}-0.debianbookworm-slim_${deb_arch}.deb"
     wget --no-verbose --tries=3 --retry-connrefused "$release/$name" -O "/tmp/$name"
     echo "${!sha_var}  /tmp/$name" | sha256sum -c -
@@ -71,7 +95,13 @@ done
 sudo apt-get install -y "${debs[@]}"
 rm -f "${debs[@]}"
 
-abi_var="APISIX_RUNTIME_2_ABI_${arch_var}"
+if [ "$build" = debug ]; then
+    runtime_pkg=apisix-runtime-debug
+    abi_var="APISIX_RUNTIME_2_DEBUG_ABI_${arch_var}"
+else
+    runtime_pkg=apisix-runtime
+    abi_var="APISIX_RUNTIME_2_ABI_${arch_var}"
+fi
 abi_pin=${!abi_var}
 
 # nginx of apisix-runtime 2.x appends the fingerprint to the signature it
@@ -80,12 +110,12 @@ abi_pin=${!abi_var}
 nginx=/usr/local/openresty/nginx/sbin/nginx
 runtime_version=$("$nginx" -V 2>&1 | tr ' ' '\n' | sed -n 's/^-DAPISIX_RUNTIME_VER=//p')
 if [ "$runtime_version" != "$version" ]; then
-    echo "installed apisix-runtime is ${runtime_version:-unknown}, ci/runtime.lock pins $version" >&2
+    echo "installed $runtime_pkg is ${runtime_version:-unknown}, ci/runtime.lock pins $version" >&2
     exit 1
 fi
 abi=$({ grep -aoE 'apisix-abi:[0-9a-f]+' "$nginx" || true; } | sed 's/^apisix-abi://' | sort -u)
 if [ "$abi" != "$abi_pin" ]; then
-    echo "apisix-runtime has ABI fingerprint ${abi:-none}, ci/runtime.lock pins $abi_pin" >&2
+    echo "$runtime_pkg has ABI fingerprint ${abi:-none}, ci/runtime.lock pins $abi_pin" >&2
     exit 1
 fi
 
@@ -93,7 +123,7 @@ if [ "$install_dev" = true ]; then
     manifest=/usr/local/openresty/dev/build-manifest.json
     abi=$(sed -n 's/.*"abi_fingerprint": "\([0-9a-f]*\)".*/\1/p' "$manifest")
     if [ "$abi" != "$abi_pin" ]; then
-        echo "apisix-runtime-dev has ABI fingerprint $abi, ci/runtime.lock pins $abi_pin" >&2
+        echo "$runtime_pkg-dev has ABI fingerprint $abi, ci/runtime.lock pins $abi_pin" >&2
         exit 1
     fi
 fi

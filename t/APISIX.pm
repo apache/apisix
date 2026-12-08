@@ -144,13 +144,6 @@ if ($profile) {
 my $dubbo_upstream = "";
 my $dubbo_location = "";
 my $version = eval { `$nginx_binary -V 2>&1` };
-
-# Only an nginx built with --with-debug, such as apisix-runtime-debug, writes the
-# debug logs of nginx and its C modules, like "event timer add". apisix-runtime
-# 2.x, which APISIX v4 runs on, is not built with it, so tests check such lines
-# only when this is true.
-our $nginx_with_debug = $version =~ m/\s--with-debug(?:\s|$)/m;
-
 if ($version =~ m/\/mod_dubbo/) {
     $dubbo_upstream = <<_EOC_;
     upstream apisix_dubbo_backend {

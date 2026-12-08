@@ -49,7 +49,7 @@ APISIX 3.x uses apisix-runtime 1.x. APISIX v4 uses apisix-runtime 2.x together w
 | The Rust workspace, including its C shim | This repository, `rust/` | `ngx_http_apisix_rs_module.so` |
 | The Lua core, plugins and CLI | This repository | Lua sources |
 
-This repository never compiles OpenResty. Its CI installs a released apisix-runtime and apisix-runtime-dev, pinned in `ci/runtime.lock`, and builds the module against them.
+This repository never compiles OpenResty. Its CI installs a released apisix-runtime and apisix-runtime-dev, pinned in `ci/runtime.lock`, and builds the module against them. It runs the tests on the debug build of the same release.
 
 ## Where code belongs
 
@@ -119,6 +119,8 @@ The fingerprint differs per architecture, so `ci/runtime.lock` pins one for each
 
 ## Pinning the runtime
 
+Each release also has a debug build, apisix-runtime-debug and apisix-runtime-debug-dev. It has the same modules, but nginx is built with `--with-debug` and `-DNGX_LUA_USE_ASSERT`, so it also writes the debug logs of nginx and its C modules, and checks the assertions of ngx_lua. The configure arguments are part of the fingerprint, so the debug build has its own: a module built against apisix-runtime-dev cannot be loaded into the nginx of apisix-runtime-debug, and the other way round. Both builds install to `/usr/local/openresty`, so only one of them can be installed.
+
 `ci/runtime.lock` pins the apisix-runtime release that this repository uses:
 
 ```shell
@@ -129,15 +131,22 @@ APISIX_RUNTIME_2_DEV_DEB_SHA256_AMD64=<SHA-256 of the apisix-runtime-dev package
 APISIX_RUNTIME_2_ABI_ARM64=<fingerprint>
 APISIX_RUNTIME_2_DEB_SHA256_ARM64=<SHA-256 of the apisix-runtime package>
 APISIX_RUNTIME_2_DEV_DEB_SHA256_ARM64=<SHA-256 of the apisix-runtime-dev package>
+
+APISIX_RUNTIME_2_DEBUG_ABI_AMD64=<fingerprint of the debug build>
+APISIX_RUNTIME_2_DEBUG_DEB_SHA256_AMD64=<SHA-256 of the apisix-runtime-debug package>
+APISIX_RUNTIME_2_DEBUG_DEV_DEB_SHA256_AMD64=<SHA-256 of the apisix-runtime-debug-dev package>
+APISIX_RUNTIME_2_DEBUG_ABI_ARM64=<fingerprint of the debug build>
+APISIX_RUNTIME_2_DEBUG_DEB_SHA256_ARM64=<SHA-256 of the apisix-runtime-debug package>
+APISIX_RUNTIME_2_DEBUG_DEV_DEB_SHA256_ARM64=<SHA-256 of the apisix-runtime-debug-dev package>
 ```
 
 `ci/linux-install-runtime-2.sh` reads it, and then:
 
-1. downloads the packages of that release for the current architecture: both by default, or only those named as arguments;
+1. downloads the packages named as arguments, of that release and for the current architecture. With no argument, it downloads apisix-runtime and apisix-runtime-dev;
 2. verifies their SHA-256 and installs them;
-3. fails if the installed nginx is not that version, or if its module signature or an installed apisix-runtime-dev has a different fingerprint.
+3. fails if the installed nginx is not that version, or if its module signature or an installed -dev package has a different fingerprint than the one pinned for that build.
 
-The Lua test suite needs only apisix-runtime: `ci/linux-install-openresty.sh` runs `./ci/linux-install-runtime-2.sh apisix-runtime`. Building the module needs apisix-runtime-dev too.
+The `Rust Module` workflow runs it with no argument, and builds the module against apisix-runtime-dev. The Lua test suite does not need a -dev package, but runs on the debug build: `ci/linux-install-openresty.sh` runs `./ci/linux-install-runtime-2.sh apisix-runtime-debug`. If the tests load the module one day, it has to be built against apisix-runtime-debug-dev for them.
 
 Releases are published on [the releases page of api7/apisix-build-tools](https://github.com/api7/apisix-build-tools/releases), with tags such as `apisix-runtime/2.0.0-alpha.1`:
 
@@ -148,8 +157,8 @@ Releases are published on [the releases page of api7/apisix-build-tools](https:/
 
 To move to another release:
 
-1. Download the four `.deb` files of the release: apisix-runtime and apisix-runtime-dev, for amd64 and arm64. Compute their SHA-256.
-2. Read the fingerprint of each apisix-runtime-dev package:
+1. Download the eight `.deb` files of the release: apisix-runtime, apisix-runtime-dev, apisix-runtime-debug and apisix-runtime-debug-dev, for amd64 and arm64. Compute their SHA-256.
+2. Read the fingerprint of each apisix-runtime-dev and apisix-runtime-debug-dev package:
 
    ```shell
    dpkg-deb --fsys-tarfile apisix-runtime-dev_<version>-0.debianbookworm-slim_amd64.deb \
