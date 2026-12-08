@@ -33,6 +33,9 @@ local pairs = pairs
 
 local _M = {}
 
+local JSON_DECODE_OPTS = { null_as_nil = true }
+local SKIP_RESULT = { type = "skip" }
+
 
 -- Anthropic reports cache tokens alongside input_tokens rather than inside it,
 -- so add them back to get a prompt total with the same meaning as OpenAI's
@@ -93,10 +96,10 @@ end
 -- Used when the provider natively supports Anthropic protocol.
 function _M.parse_sse_event(event, ctx, state)
     if event.type == "content_block_delta" then
-        local data, err = core.json.decode(event.data, { null_as_nil = true })
+        local data, err = core.json.decode(event.data, JSON_DECODE_OPTS)
         if not data then
             core.log.warn("failed to decode SSE data: ", err)
-            return { type = "skip" }
+            return SKIP_RESULT
         end
         if type(data.delta) == "table" and data.delta.type == "text_delta"
                 and type(data.delta.text) == "string" then
@@ -105,21 +108,21 @@ function _M.parse_sse_event(event, ctx, state)
                 texts = { data.delta.text },
             }
         end
-        return { type = "skip" }
+        return SKIP_RESULT
 
     elseif event.type == "content_block_start" then
-        local data = core.json.decode(event.data, { null_as_nil = true })
+        local data = core.json.decode(event.data, JSON_DECODE_OPTS)
         if data and type(data.content_block) == "table"
                 and data.content_block.type == "tool_use" then
             return { type = "skip", has_tool_call = true }
         end
-        return { type = "skip" }
+        return SKIP_RESULT
 
     elseif event.type == "message_delta" then
-        local data, err = core.json.decode(event.data, { null_as_nil = true })
+        local data, err = core.json.decode(event.data, JSON_DECODE_OPTS)
         if not data then
             core.log.warn("failed to decode message_delta: ", err)
-            return { type = "skip" }
+            return SKIP_RESULT
         end
         if type(data.usage) == "table" then
             return {
@@ -128,15 +131,15 @@ function _M.parse_sse_event(event, ctx, state)
                 raw_usage = data.usage,
             }
         end
-        return { type = "skip" }
+        return SKIP_RESULT
 
     elseif event.type == "message_stop" then
         return { type = "done" }
 
     elseif event.type == "message_start" then
-        local data = core.json.decode(event.data, { null_as_nil = true })
+        local data = core.json.decode(event.data, JSON_DECODE_OPTS)
         if not data then
-            return { type = "skip" }
+            return SKIP_RESULT
         end
         if type(data.message) == "table" and type(data.message.usage) == "table" then
             local usage = data.message.usage
@@ -146,17 +149,17 @@ function _M.parse_sse_event(event, ctx, state)
                 raw_usage = usage,
             }
         end
-        return { type = "skip" }
+        return SKIP_RESULT
 
     elseif event.type == "error" then
-        local err_data = core.json.decode(event.data, { null_as_nil = true })
+        local err_data = core.json.decode(event.data, JSON_DECODE_OPTS)
         local err_type = err_data and err_data.error and err_data.error.type or "unknown"
         local err_msg = err_data and err_data.error and err_data.error.message or "unknown"
         core.log.warn("Anthropic SSE error: type=", err_type, ", message=", err_msg)
         return { type = "done" }
     end
 
-    return { type = "skip" }
+    return SKIP_RESULT
 end
 
 
