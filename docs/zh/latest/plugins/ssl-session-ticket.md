@@ -63,8 +63,9 @@ APISIX 启动时会校验这些属性。请在所有执行策略的节点上保�
 
 | 部署形态                                       | 本地策略 | 密钥 |
 |------------------------------------------------|----------|------|
-| 使用 etcd 的 `traditional` 与 `control_plane` | 执行：生成密钥，或通过 Admin API 接收外部密钥，并让元数据与 `enabled`、`key_source` 保持一致。 | 本节点使用。 |
-| `data_plane`                                   | 忽略。 | 使用执行策略的节点发布的密钥。 |
+| `control_plane`                                | 执行：生成密钥，或通过 Admin API 接收外部密钥，并让元数据与 `enabled`、`key_source` 保持一致。 | 本节点使用。 |
+| 使用 etcd 的 `traditional`                     | 只支持通过 Admin API 提交的 `external` 密钥，本节点是否使用由 `enabled` 决定。`enabled: true` 且 `key_source: generated` 时启动失败：只有 `control_plane` 节点生成密钥，处理业务流量的节点不写入密钥。 | 本节点使用。 |
+| `data_plane`                                   | 忽略。 | 使用 `control_plane` 节点发布的密钥。 |
 | standalone（YAML、JSON 或 API 驱动）           | 只支持 `external` 密钥，是否使用由 `enabled` 决定。`enabled: true` 且 `key_source: generated` 时启动失败。 | 取自配置，参见 [standalone 模式](#standalone-模式)。 |
 | 纯 Stream（`proxy_mode: stream`）              | 不执行：生成器运行在 HTTP 子系统的特权进程中。 | 使用其他节点发布的密钥。 |
 
@@ -90,7 +91,7 @@ worker 会在一秒内应用新的密钥集合，并在每个新连接到达 Cli
 
 ## 内置生成
 
-`enabled: true` 且 `key_source: generated` 时，每个执行本地策略的节点的特权进程每隔几秒检查一次密钥：
+`enabled: true` 且 `key_source: generated` 时，每个 `control_plane` 节点的特权进程每隔几秒检查一次密钥：
 
 * 没有密钥时，用密码学安全的随机数生成第一把密钥。
 * 距上次生成已过 `rotation_interval` 秒时，在最前面加入一把新密钥（此后由它签发 ticket），并移除超出 `max_keys` 的最旧的密钥。按默认值，一把密钥签发 ticket 1 小时，之后再解密 18 小时。
@@ -100,7 +101,7 @@ worker 会在一秒内应用新的密钥集合，并在每个新连接到达 Cli
 
 节点以读到的 revision 用 etcd 事务写入密钥：多个节点同时到期时，只有一个节点写入，其他节点读取它写入的密钥。节点生成或加密密钥失败时，不写入任何内容，正在使用的密钥保持不变。
 
-执行本地策略的节点还会让元数据与策略保持一致：
+`control_plane` 节点还会让元数据与策略保持一致：
 
 * `enabled: false` 时，密钥被标记为停用并保留在元数据中，TLS 监听停止使用它们。重新启用后继续使用这些密钥，之后的轮转会逐步替换它们。
 * 切换到 `external` 时，生成的密钥被替换为空集合，等待你提交密钥。切换到 `generated` 时，外部密钥被替换为一把新生成的密钥。一种来源的密钥不会被当作另一种来源的密钥使用。
@@ -109,9 +110,11 @@ worker 会在一秒内应用新的密钥集合，并在每个新连接到达 Cli
 
 ### 策略一致性
 
-每个执行本地策略的节点都会在 etcd 的 `/apisix/ssl_session_ticket/policy/` 下登记其策略的指纹，所用租约在节点停止约 30 秒后结束。只要已登记的节点的策略不完全相同，它们都会停止生成密钥和改写元数据，Admin API 对元数据的写入返回 `409`。Control API 在 `generator.state` 中报告 `conflict`，错误日志会说明原因。所有节点的配置一致后会自动恢复。因此，滚动修改策略期间轮转会暂停一段时间，已发布的密钥继续有效。
+每个 `control_plane` 节点都会在 etcd 的 `/apisix/ssl_session_ticket/policy/` 下登记其策略的指纹，所用租约在节点停止约 30 秒后结束。只要已登记的节点的策略不完全相同，它们都会停止生成密钥和改写元数据，Admin API 对元数据的写入返回 `409`。Control API 在 `generator.state` 中报告 `conflict`，错误日志会说明原因。所有节点的配置一致后会自动恢复。因此，滚动修改策略期间轮转会暂停一段时间，已发布的密钥继续有效。
 
 `enabled: false` 的节点只在元数据存在后才登记策略，这样不使用该插件的节点不会为它写 etcd。因此滚动重启启用插件时，第一个 `enabled: true` 的节点会立即创建密钥，所有节点随即使用这些密钥，而其他节点此时尚未登记：之后轮转会暂停，直到所有节点都已启用，期间继续使用已发布的密钥。
+
+traditional 节点不登记策略：没有机制检查它们的策略是否一致，请给它们相同的本地配置。
 
 ## 插件元数据
 
@@ -131,14 +134,14 @@ Admin API 对 `ssl-session-ticket` 元数据执行以下规则：
 
 | 本地策略                                  | PUT 与 DELETE | 效果 |
 |-------------------------------------------|---------------|------|
-| `enabled: false`、`key_source: external`  | 允许          | 保存密钥并标记为停用，不会使用。 |
+| `enabled: false`、`key_source: external`  | 允许          | 保存密钥，不会使用。 |
 | `enabled: true`、`key_source: external`   | 允许          | 按提交的内容原样使用：APISIX 不会增加、过期、轮转或移除任何密钥。 |
 | `key_source: generated`                   | `409`         | 由 APISIX 生成密钥。改为 `external` 后才能通过 Admin API 管理。 |
 
 * `PUT` 整体替换密钥集合。
 * 请求体只接受 `keys`。其他字段一律拒绝，例如 `enabled`、`key_source`、`origin`、`id`、引用或单把密钥的时间字段。同样拒绝：不是合法 base64 的密钥、解码后不是 80 字节的密钥、重复的密钥、16 字节密钥名相同的两把密钥，以及超过 256 把密钥。非法请求整体拒绝：不写入任何内容，已保存的密钥保持不变。
 * 密钥没有 TTL，拒绝 `ttl` 参数。
-* 只要执行本地策略的节点的策略不完全相同，写入就会返回 `409`，参见[策略一致性](#策略一致性)。
+* 只要 `control_plane` 节点的策略不完全相同，写入就会返回 `409`，参见[策略一致性](#策略一致性)。
 * APISIX 会在保存的元数据中加入 `origin` 对象：密钥的来源，以及是否被本地策略停用。你不能设置它。
 * 任何响应都不包含密钥，无论明文还是密文：它们被替换为 `<redacted>`。请自行保管密钥，`GET` 的结果不能再次提交。
 * 与其他加密字段一样，`apisix.data_encryption.enable_encrypt_fields` 为 true 时，密钥在写入 etcd 前用 `apisix.data_encryption.keyring` 加密，参见[安全](#安全)。加密失败时请求失败，不写入任何内容。
@@ -147,7 +150,7 @@ Admin API 对 `ssl-session-ticket` 元数据执行以下规则：
 
 ### 使用内置生成的密钥
 
-在执行本地策略的节点上启用内置生成，并配置用于加密密钥的私有 keyring，然后 reload APISIX：
+在 `control_plane` 节点上启用内置生成，并配置用于加密密钥的私有 keyring，然后 reload APISIX：
 
 ```yaml title="./conf/config.yaml"
 apisix:

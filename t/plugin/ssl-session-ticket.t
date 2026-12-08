@@ -253,6 +253,7 @@ dGlja2V0LW5hbWUtMDAwNUZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZG
 
 
 === TEST 7: the record is disabled with the local policy, and stays disabled when the keys are put again
+--- control_plane: true
 --- extra_yaml_config
 plugin_attr:
   ssl-session-ticket:
@@ -279,6 +280,7 @@ disabled: true keys kept: 2
 
 
 === TEST 8: the record is enabled again with the local policy
+--- control_plane: true
 --- config
     location /t {
         content_by_lua_block {
@@ -911,3 +913,63 @@ The watcher reads a directory again after a failure, e.g. a compacted revision.
 --- response_body
 reloaded: true
 leak: false
+
+
+
+=== TEST 25: a traditional node applies its own enabled to the external keys
+Nothing rewrites the record for a traditional node: the Admin API does not
+mark the keys disabled, and the node does not use them while it is disabled.
+--- extra_yaml_config
+plugin_attr:
+  ssl-session-ticket:
+    enabled: false
+    key_source: external
+--- config
+    location /t {
+        content_by_lua_block {
+            local h = require("lib.ssl_session_ticket")
+            h.delete_record()
+            local code = h.put_keys(1, 2)
+            local value, rev = h.record()
+            ngx.say(code, " stored disabled: ", value.origin.disabled)
+            local snap = h.wait_state(function(s)
+                return s.origin and s.origin.revision == rev
+            end)
+            ngx.say(snap.state, " ", snap.origin.source, " ", snap.origin.disabled)
+            h.delete_record()
+        }
+    }
+--- response_body
+201 stored disabled: false
+empty external true
+
+
+
+=== TEST 26: a traditional node does not use the keys a generator left
+--- config
+    location /t {
+        content_by_lua_block {
+            local h = require("lib.ssl_session_ticket")
+            local core = require("apisix.core")
+            local record = require("apisix.plugins.ssl-session-ticket.record")
+            core.etcd.set(h.etcd_key, record.build(h.raws(1), {
+                source = "generated", disabled = false, generated_at = ngx.time(),
+            }))
+            local _, rev = h.record()
+            local snap = h.wait_state(function(s)
+                return s.origin and s.origin.revision == rev
+            end)
+            ngx.say(snap.state, " ", snap.origin.source, " ", snap.origin.disabled)
+
+            h.put_keys(2)
+            _, rev = h.record()
+            snap = h.wait_state(function(s)
+                return s.origin and s.origin.revision == rev
+            end)
+            ngx.say(snap.state, " ", snap.origin.source, " ", #snap.keys)
+            h.delete_record()
+        }
+    }
+--- response_body
+empty generated true
+ready external 1

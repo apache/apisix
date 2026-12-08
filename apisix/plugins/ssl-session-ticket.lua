@@ -105,10 +105,14 @@ local function to_candidate(value, revision)
     end
 
     local disabled = rec.disabled
-    if standalone then
-        -- nothing rewrites a standalone record, the local policy decides
+    local role = core.table.try_read_attr(core.config.local_conf(), "deployment", "role")
+    if standalone or role == "traditional" then
+        -- nothing rewrites the record on these nodes: the local policy decides,
+        -- and a traditional node only uses external keys, not the ones a
+        -- generator left
         local policy = record.policy()
         disabled = disabled or not (policy and policy.enabled)
+                   or rec.source ~= "external"
     end
 
     if disabled or #rec.keys == 0 then

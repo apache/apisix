@@ -68,6 +68,54 @@ make init
 
 echo "passed: standalone mode only supports external keys"
 
+# generated keys are maintained by a control_plane: a traditional node, which
+# also serves the traffic, refuses them
+echo '
+deployment:
+    role: traditional
+    role_traditional:
+        config_provider: etcd
+plugin_attr:
+    ssl-session-ticket:
+        enabled: true
+' > conf/config.yaml
+
+out=$(make init 2>&1 || true)
+if ! echo "$out" | grep "invalid plugin_attr.ssl-session-ticket: generated keys are maintained by a control_plane node, set key_source to external on traditional nodes"; then
+    echo "failed: a traditional node should refuse generated keys"
+    exit 1
+fi
+
+echo '
+deployment:
+    role: traditional
+    role_traditional:
+        config_provider: etcd
+plugin_attr:
+    ssl-session-ticket:
+        enabled: true
+        key_source: external
+' > conf/config.yaml
+
+make init
+
+echo '
+deployment:
+    role: control_plane
+    role_control_plane:
+        config_provider: etcd
+    etcd:
+        host:
+            - http://127.0.0.1:2379
+plugin_attr:
+    ssl-session-ticket:
+        enabled: true
+' > conf/config.yaml
+
+make init
+
+echo "passed: only a control_plane generates keys"
+
 # the local policy is checked where it is executed
 echo '
 plugin_attr:

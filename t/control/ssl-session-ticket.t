@@ -65,6 +65,13 @@ deployment:
 _EOC_
     }
 
+    # only a control_plane node executes the local policy
+    if ($block->control_plane) {
+        my $yaml = $block->yaml_config;
+        $yaml =~ s/role: traditional\n  role_traditional:/role: control_plane\n  role_control_plane:/;
+        $block->set_value("yaml_config", $yaml);
+    }
+
     if (!defined $block->extra_yaml_config) {
         $block->set_value("extra_yaml_config", <<_EOC_);
 plugin_attr:
@@ -148,8 +155,8 @@ plugin_attr:
                         sub.contexts, " ", json.encode(sub.workers))
             end
             ngx.say("warnings: ", json.encode(body.warnings))
-            ngx.say("generator: ", body.generator.executes, " ", body.generator.state, " ",
-                    body.generator.last_generated_at, " ", body.generator.error)
+            -- a traditional node does not execute the local policy
+            ngx.say("generator: ", type(body.generator) == "table")
         }
     }
 --- response_body
@@ -163,7 +170,7 @@ workers: {"applied":0,"failed":0,"pending":0,"total":0}
 http: false degraded module_not_active 0 {"applied":0,"failed":0,"pending":0,"total":0}
 stream: false off nil 0 {"applied":0,"failed":0,"pending":0,"total":0}
 warnings: []
-generator: false idle nil nil
+generator: false
 --- response_body_takeover
 leak: false
 200 ok nil true
@@ -175,7 +182,7 @@ workers: {"applied":1,"failed":0,"pending":0,"total":1}
 http: true ok nil 1 {"applied":1,"failed":0,"pending":0,"total":1}
 stream: false off nil 0 {"applied":0,"failed":0,"pending":0,"total":0}
 warnings: []
-generator: false idle nil nil
+generator: false
 --- timeout: 15
 
 
@@ -405,6 +412,7 @@ ciphertext: false
 
 
 === TEST 10: a generator that does not report any more is not reported as working
+--- control_plane: true
 --- config
     location /t {
         content_by_lua_block {

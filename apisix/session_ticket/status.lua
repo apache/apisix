@@ -143,11 +143,11 @@ local function zero_workers()
 end
 
 
--- the built-in generator runs in the privileged agent of the traditional and
--- control_plane nodes backed by etcd, which only the HTTP subsystem has
+-- the built-in generator runs in the privileged agent of the control_plane
+-- nodes backed by etcd, which only the HTTP subsystem has
 local function generator_status(local_conf, subsystems)
     local role = core.table.try_read_attr(local_conf, "deployment", "role")
-    if (role ~= "traditional" and role ~= "control_plane") or core.config.type ~= "etcd"
+    if role ~= "control_plane" or core.config.type ~= "etcd"
        or not subsystems.http
     then
         return core.json.null

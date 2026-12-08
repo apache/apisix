@@ -20,9 +20,9 @@
 # APISIX nodes resume each other's TLS sessions with the shared session ticket
 # keys: HTTPS and Stream (direct TLS, and the server that terminates a mixed
 # `tls` + `tls_passthrough` listen), TLSv1.2 and TLSv1.3, with the keys of the
-# Admin API (external) or of the built-in generator, in the traditional,
-# control_plane + data_plane and standalone deployments, with both
-# subsystems, Stream only and HTTP only.
+# Admin API (external) or of the built-in generator, in the traditional
+# (external keys only), control_plane + data_plane and standalone
+# deployments, with both subsystems, Stream only and HTTP only.
 #
 # Node 0 runs from this directory, nodes 1 and 2 from copies of it. They share
 # the etcd of the tests.
@@ -461,58 +461,18 @@ stop_node 1
 make stop
 
 
-# traditional nodes, the keys of the built-in generator
+# a traditional node refuses generated keys: only a control_plane writes them
 
-etcdctl del "$record_key" > /dev/null
 write_conf 0 traditional generated
-write_conf 1 traditional generated
-start_node 0
-start_node 1
-wait_status 0 ok
-wait_status 1 ok
-rev=$(etcdctl get "$record_key" -w fields | grep '"ModRevision"' | grep -o '[0-9]*')
-wait_status 0 ok "$rev"
-wait_status 1 ok "$rev"
-if ! echo "$status" | grep -q '"source":"generated"'; then
-    echo "failed: the keys are not generated: $status"
+if out=$(cd "$(node_dir 0)" && ./bin/apisix start 2>&1); then
+    echo "failed: a traditional node should refuse generated keys"
     exit 1
 fi
-cross_all 0 1 any
-echo "passed: generated keys on traditional nodes"
-
-# n -> 0 -> n: disabled by the local policy, then enabled again with the
-# same keys
-for port in https_port tls_port; do
-    handshake "$($port 0)" 1.2 "$work/sess/$port-generated" > /dev/null
-done
-for i in 0 1; do
-    ENABLED=false write_conf $i traditional generated
-    (cd "$(node_dir $i)" && ./bin/apisix reload)
-done
-wait_status 0 off
-wait_status 1 off
-if ! echo "$status" | grep -q '"reason":"disabled_by_policy"'; then
-    echo "failed: the keys are not disabled by the policy: $status"
+if ! echo "$out" | grep -q "generated keys are maintained by a control_plane node"; then
+    echo "failed: unexpected error: $out"
     exit 1
 fi
-for port in https_port tls_port; do
-    expect_eq "$(handshake "$($port 1)" 1.2 "$work/sess/x" "$work/sess/$port-generated")" New \
-              "$port: a generated ticket once disabled"
-done
-for i in 0 1; do
-    write_conf $i traditional generated
-    (cd "$(node_dir $i)" && ./bin/apisix reload)
-done
-wait_status 0 ok
-wait_status 1 ok
-for port in https_port tls_port; do
-    expect_eq "$(handshake "$($port 1)" 1.2 "$work/sess/x" "$work/sess/$port-generated")" \
-              Reused "$port: a generated ticket enabled again"
-done
-echo "passed: generated keys disabled and enabled again"
-
-stop_node 1
-make stop
+echo "passed: a traditional node refuses generated keys"
 
 
 # a control plane generates the keys, two data planes use them
@@ -532,6 +492,33 @@ wait_status 1 ok "$rev"
 wait_status 2 ok "$rev"
 cross_all 1 2 any
 echo "passed: generated keys of a control plane on data planes"
+
+# n -> 0 -> n: disabled by the local policy, then enabled again with the
+# same keys
+for port in https_port tls_port; do
+    handshake "$($port 1)" 1.2 "$work/sess/$port-generated" > /dev/null
+done
+ENABLED=false write_conf 0 control_plane generated
+(cd "$(node_dir 0)" && ./bin/apisix reload)
+wait_status 1 off
+wait_status 2 off
+if ! echo "$status" | grep -q '"reason":"disabled_by_policy"'; then
+    echo "failed: the keys are not disabled by the policy: $status"
+    exit 1
+fi
+for port in https_port tls_port; do
+    expect_eq "$(handshake "$($port 2)" 1.2 "$work/sess/x" "$work/sess/$port-generated")" New \
+              "$port: a generated ticket once disabled"
+done
+write_conf 0 control_plane generated
+(cd "$(node_dir 0)" && ./bin/apisix reload)
+wait_status 1 ok
+wait_status 2 ok
+for port in https_port tls_port; do
+    expect_eq "$(handshake "$($port 2)" 1.2 "$work/sess/x" "$work/sess/$port-generated")" \
+              Reused "$port: a generated ticket enabled again"
+done
+echo "passed: generated keys disabled and enabled again"
 
 # hot reload of the plugin lists, the keys unchanged: the data planes keep
 # them while a subsystem runs the plugin, and revoke them once none does

@@ -17,9 +17,9 @@
 
 --- Built-in generator and local policy executor of ssl-session-ticket.
 --
--- It runs in the privileged agent of the traditional and control_plane nodes
--- backed by etcd. Each round compares the record with the local policy and,
--- when they differ or a rotation is due, rewrites the record with an etcd
+-- It runs in the privileged agent of the control_plane nodes backed by etcd.
+-- Each round compares the record with the local policy and, when they differ
+-- or a rotation is due, rewrites the record with an etcd
 -- transaction against the revision it has read: when several nodes act on
 -- the same revision, only one of them succeeds. Rounds pause as long as the
 -- live nodes do not share the same policy.
@@ -56,13 +56,13 @@ local _M = {
 }
 
 
---- Whether this node executes the local policy: a traditional or
--- control_plane node backed by etcd, with the HTTP subsystem whose privileged
--- agent runs the rounds.
+--- Whether this node executes the local policy: a control_plane node backed
+-- by etcd, with the HTTP subsystem whose privileged agent runs the rounds.
+-- Traditional nodes serve the traffic and do not run the rounds.
 function _M.executes_policy()
     local local_conf = core.config.local_conf()
     local role = core.table.try_read_attr(local_conf, "deployment", "role")
-    if role ~= "traditional" and role ~= "control_plane" then
+    if role ~= "control_plane" then
         return false
     end
 

@@ -218,7 +218,10 @@ local function put_ticket_keys(conf, args)
     end
 
     local value
-    value, err = ticket_record.build(keys, {source = "external", disabled = not policy.enabled})
+    -- only a node that executes the policy keeps `disabled` in step with it;
+    -- the other nodes apply their own `enabled` when they use the record
+    local disabled = ticket_generator.executes_policy() and not policy.enabled
+    value, err = ticket_record.build(keys, {source = "external", disabled = disabled})
     if not value then
         core.log.error("failed to build ", ticket_name, " metadata: ", err)
         return 503, {error_msg = err}

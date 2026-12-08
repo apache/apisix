@@ -41,11 +41,17 @@ deployment:
 _EOC_
 
 
+# `--- control_plane: true` runs the node as a control_plane, the only role
+# that executes the local policy
 sub node_yaml_config {
     my ($block) = @_;
 
     if (!defined $block->yaml_config) {
-        $block->set_value("yaml_config", $node_yaml);
+        my $yaml = $node_yaml;
+        if ($block->control_plane) {
+            $yaml =~ s/role: traditional\n  role_traditional:/role: control_plane\n  role_control_plane:/;
+        }
+        $block->set_value("yaml_config", $yaml);
     }
 }
 

@@ -356,6 +356,7 @@ unchanged: true
 
 
 === TEST 9: different policies pause the nodes and the Admin API, until they agree
+--- control_plane: true
 --- extra_yaml_config
 plugins:
   - example-plugin
@@ -417,6 +418,7 @@ the TLS session ticket generator is back to idle
 
 
 === TEST 10: the privileged agent generates and the adapters publish
+--- control_plane: true
 --- extra_yaml_config
 plugin_attr:
   ssl-session-ticket:
@@ -479,7 +481,35 @@ null nil
 
 
 
-=== TEST 12: neither does a standalone node
+=== TEST 12: neither does a traditional node
+--- extra_yaml_config
+plugin_attr:
+  ssl-session-ticket:
+    enabled: true
+    key_source: external
+--- config
+    location /t {
+        content_by_lua_block {
+            local core = require("apisix.core")
+            local status = require("apisix.session_ticket.status")
+            -- the previous tests ran a control_plane with the same node id
+            local own = "/ssl_session_ticket/policy/" .. core.id.get()
+            core.etcd.delete(own)
+            ngx.sleep(7)
+            local _, body = status.get()
+            ngx.say(body.generator, " ", require("apisix.session_ticket.state").get_status("generator"))
+            -- this node registers nothing in etcd
+            ngx.say(core.etcd.get(own).status)
+        }
+    }
+--- response_body
+null nil
+404
+--- timeout: 15
+
+
+
+=== TEST 13: neither does a standalone node
 --- yaml_config
 apisix:
   id: ssl-session-ticket-test
@@ -511,7 +541,7 @@ null nil
 
 
 
-=== TEST 13: the privileged agent generates while only the Stream list has the plugin
+=== TEST 14: the privileged agent generates while only the Stream list has the plugin
 The HTTP subsystem loads the Stream list without running its plugins, so the
 generator does not depend on the init of the plugin.
 --- yaml_config
@@ -523,13 +553,17 @@ apisix:
     tcp:
       - 9100
   enable_resolv_search_opt: false
-  # the plugin lists are then watched in /plugins
-  enable_admin: false
 deployment:
-  role: traditional
-  role_traditional:
+  role: control_plane
+  role_control_plane:
     config_provider: etcd
+  admin:
+    admin_key: null
 --- extra_yaml_config
+plugins:
+  - example-plugin
+stream_plugins:
+  - ssl-session-ticket
 plugin_attr:
   ssl-session-ticket:
     enabled: true
@@ -538,43 +572,17 @@ plugin_attr:
     location /t {
         content_by_lua_block {
             local h = require("lib.ssl_session_ticket")
-            local core = require("apisix.core")
-            local plugin = require("apisix.plugin")
-            local generated = function(s)
+            h.delete_record()
+            local snap = h.wait_state(function(s)
                 return s.state == "ready" and s.origin.source == "generated"
-            end
-
-            h.delete_record()
-            local snap = h.wait_state(generated, 15)
-            ngx.say("both lists: ", snap.state, " ", snap.origin.source)
-
-            h.load_plugins(false, true)
-            h.delete_record()
-            h.wait_state(function(s) return s.state == "empty" end)
-            snap = h.wait_state(generated, 15)
-            ngx.say("Stream only, generated again: ", snap.state, " ", snap.origin.source)
+            end, 15)
+            ngx.say("Stream only: ", snap.state, " ", snap.origin.source)
             local st = h.wait_generator(function(s) return s.state == "ok" end)
             ngx.say("generator: ", st.executes, " ", st.state)
-
-            -- neither list has it
-            local times = plugin.stream_load_times
-            core.etcd.set("/plugins", setmetatable({{name = "example-plugin"}},
-                                                   core.json.array_mt))
-            local deadline = ngx.now() + 5
-            repeat
-                ngx.sleep(0.1)
-                ngx.update_time()
-            until plugin.stream_load_times > times or ngx.now() > deadline
-            st = h.wait_generator(function(s) return s.state == "idle" end)
-            ngx.say("neither list, generator: ", st.executes, " ", st.state)
-
-            core.etcd.delete("/plugins")
             h.delete_record()
         }
     }
 --- response_body
-both lists: ready generated
-Stream only, generated again: ready generated
+Stream only: ready generated
 generator: true ok
-neither list, generator: false idle
---- timeout: 60
+--- timeout: 30

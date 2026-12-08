@@ -63,8 +63,9 @@ APISIX checks these attributes when it starts. Configure them the same way on al
 
 | Deployment                                 | Local policy | Keys |
 |--------------------------------------------|--------------|------|
-| `traditional` and `control_plane` with etcd | Applied: generate the keys, or accept the external ones through the Admin API, and keep the metadata in line with `enabled` and `key_source`. | Used by the node. |
-| `data_plane`                               | Ignored. | Used as the nodes applying the policy publish them. |
+| `control_plane`                            | Applied: generate the keys, or accept the external ones through the Admin API, and keep the metadata in line with `enabled` and `key_source`. | Used by the node. |
+| `traditional` with etcd                    | Only `external` keys, accepted through the Admin API, and `enabled` decides whether the node uses them. `enabled: true` with `key_source: generated` fails on startup: only `control_plane` nodes generate keys, so that the nodes serving the traffic never write them. | Used by the node. |
+| `data_plane`                               | Ignored. | Used as the `control_plane` nodes publish them. |
 | Standalone (YAML, JSON or API-driven)      | Only `external` keys, and `enabled` decides whether they are used. `enabled: true` with `key_source: generated` fails on startup. | Taken from the configuration, see [Standalone Mode](#standalone-mode). |
 | Stream only (`proxy_mode: stream`)         | Not applied: the generator runs in the privileged agent of the HTTP subsystem. | Used as the other nodes publish them. |
 
@@ -90,7 +91,7 @@ These listeners ignore a native `ssl_session_ticket_key`, whether a snippet of `
 
 ## Generated Keys
 
-With `enabled: true` and `key_source: generated`, the privileged agent of every node applying the local policy checks the keys every few seconds:
+With `enabled: true` and `key_source: generated`, the privileged agent of every `control_plane` node checks the keys every few seconds:
 
 * Without keys, it generates the first one, from a cryptographically secure random generator.
 * When `rotation_interval` seconds have passed since the keys were last generated, it adds a new key in front, which issues the tickets from then on, and removes the oldest keys beyond `max_keys`. With the defaults, a key issues tickets for an hour and then decrypts them for 18 more hours.
@@ -100,7 +101,7 @@ With `enabled: true` and `key_source: generated`, the privileged agent of every 
 
 The nodes write the keys with an etcd transaction against the revision they have read: when several nodes are due at the same time, only one of them writes and the others read its keys. If a node fails to generate or to encrypt a key, it writes nothing and the keys in use stay as they are.
 
-The nodes applying the local policy also keep the metadata in line with it:
+The `control_plane` nodes also keep the metadata in line with it:
 
 * With `enabled: false`, the keys are marked disabled and stay in the metadata: the TLS listeners stop using them. Enabling again resumes with them, and the next rotation replaces them over time.
 * Switching to `external` replaces the generated keys with an empty set, waiting for yours. Switching to `generated` replaces the external keys with a new generated one. Keys of one source are never used as keys of the other.
@@ -109,9 +110,11 @@ A node that cannot read the current keys, for example because its `apisix.data_e
 
 ### Policy Consistency
 
-Each node applying the local policy registers a fingerprint of it in etcd, under `/apisix/ssl_session_ticket/policy/`, with a lease that ends about 30 seconds after the node stops. As long as the registered nodes do not all have the same policy, they all stop generating keys and rewriting the metadata, and the Admin API rejects writes to the metadata with `409`. The Control API reports `conflict` in `generator.state`, and the error log tells why. Everything resumes once all the nodes have the same configuration. Changing the policy with a rolling restart therefore pauses the rotation for a while; the published keys stay in use.
+Each `control_plane` node registers a fingerprint of it in etcd, under `/apisix/ssl_session_ticket/policy/`, with a lease that ends about 30 seconds after the node stops. As long as the registered nodes do not all have the same policy, they all stop generating keys and rewriting the metadata, and the Admin API rejects writes to the metadata with `409`. The Control API reports `conflict` in `generator.state`, and the error log tells why. Everything resumes once all the nodes have the same configuration. Changing the policy with a rolling restart therefore pauses the rotation for a while; the published keys stay in use.
 
 A node with `enabled: false` only registers its policy once the metadata exists, so that the nodes that do not use the Plugin do not write to etcd for it. When the Plugin is enabled with a rolling restart, the first node with `enabled: true` therefore creates the keys at once, and every node uses them, before the other nodes have registered: the rotation then pauses until all of them are enabled, and the published keys stay in use meanwhile.
+
+Traditional nodes do not register: nothing checks that they have the same policy, so give them the same local configuration.
 
 ## Plugin Metadata
 
@@ -131,14 +134,14 @@ The Admin API applies these rules to the `ssl-session-ticket` metadata:
 
 | Local policy                              | PUT and DELETE | Effect |
 |-------------------------------------------|----------------|--------|
-| `enabled: false`, `key_source: external`  | Allowed        | The keys are saved, marked disabled, and not used. |
+| `enabled: false`, `key_source: external`  | Allowed        | The keys are saved and not used. |
 | `enabled: true`, `key_source: external`   | Allowed        | The keys are used exactly as given: APISIX does not add, expire, rotate or remove any of them. |
 | `key_source: generated`                   | `409`          | APISIX generates the keys. Switch to `external` to manage them through the Admin API. |
 
 * `PUT` replaces the whole set.
 * The request body only accepts `keys`. Any other field, such as `enabled`, `key_source`, `origin`, `id`, a reference or a per-key time, is rejected. So are a key that is not valid base64, a key that does not decode to 80 bytes, a duplicated key, two keys with the same 16-byte name and more than 256 keys. An invalid request is rejected as a whole: nothing is written and the saved keys stay as they are.
 * The keys have no TTL, the `ttl` argument is rejected.
-* Writes fail with `409` as long as the nodes applying the local policy do not all have the same one, see [Policy Consistency](#policy-consistency).
+* Writes fail with `409` as long as the `control_plane` nodes do not all have the same policy, see [Policy Consistency](#policy-consistency).
 * APISIX adds an `origin` object to the stored metadata: the source of the keys and whether they are disabled by the local policy. You cannot set it.
 * No response contains the keys, neither in clear text nor encrypted: they are replaced with `<redacted>`. Keep the keys yourself, a `GET` result cannot be submitted again.
 * Like the other encrypted fields, the keys are encrypted with `apisix.data_encryption.keyring` before they are saved to etcd when `apisix.data_encryption.enable_encrypt_fields` is true, see [Security](#security). If the encryption fails, the request fails and nothing is written.
@@ -147,7 +150,7 @@ The Admin API applies these rules to the `ssl-session-ticket` metadata:
 
 ### Use Generated Keys
 
-Enable the generated keys in the local configuration of the nodes that apply the local policy, with a private keyring to encrypt them, then reload APISIX:
+Enable the generated keys in the local configuration of the `control_plane` nodes, with a private keyring to encrypt them, then reload APISIX:
 
 ```yaml title="./conf/config.yaml"
 apisix:
