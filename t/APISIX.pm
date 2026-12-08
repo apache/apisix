@@ -279,8 +279,10 @@ if ($version =~ m/\/apisix-nginx-module/) {
 _EOC_
 }
 
-# apisix-runtime 2.x, which APISIX v4 runs on, has apisix-nginx-module but no
-# wasm-nginx-module: v4 removes wasm plugin support (#14349).
+# APISIX v4 removes wasm support (#14349): apisix-runtime 2.x, which it runs
+# on, has apisix-nginx-module but no wasm-nginx-module. This check and the wasm
+# directives and variables will be deleted with the wasm support when
+# apisix-v4-dev is merged into master.
 my $has_wasm = $version =~ m/\/wasm-nginx-module/;
 if ($has_wasm) {
     $a6_ngx_directives .= <<_EOC_;

@@ -167,6 +167,14 @@ To move to another release:
 
 3. Update `ci/runtime.lock`. The `Rust Module` workflow runs on every pull request that changes it.
 
+## CI
+
+APISIX v4 removes five 3.x features ([#14349](https://github.com/apache/apisix/issues/14349)). Their tests keep running on `apisix-v4-dev` until the features are removed, except those of wasm:
+
+- apisix-runtime 2.x has no wasm-nginx-module. `t/APISIX.pm` adds the wasm directives and variables only when nginx has that module, and the tests in `t/wasm` skip themselves without it.
+- The `CI` workflow still builds the Go code in `t/wasm` with TinyGo, and `t/cli/test_wasm.sh` still checks the `nginx.conf` that the CLI generates for wasm plugins.
+- These tests, the TinyGo step and the wasm support will be deleted when `apisix-v4-dev` is merged into `master`.
+
 ## Building the module
 
 On Debian or Ubuntu, with a Rust toolchain, a C compiler and libclang:

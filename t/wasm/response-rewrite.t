@@ -20,8 +20,9 @@ my $nginx_binary = $ENV{'TEST_NGINX_BINARY'} || 'nginx';
 my $version = eval { `$nginx_binary -V 2>&1` };
 
 if ($version !~ m/\/wasm-nginx-module/) {
-    # apisix-runtime 2.x has no wasm-nginx-module: APISIX v4 removes wasm
-    # plugin support (#14349).
+    # APISIX v4 removes wasm support (#14349), and apisix-runtime 2.x has no
+    # wasm-nginx-module. These tests and the wasm support will be deleted when
+    # apisix-v4-dev is merged into master.
     plan(skip_all => "wasm-nginx-module not installed, wasm support is removed in APISIX v4");
 } else {
     plan('no_plan');
