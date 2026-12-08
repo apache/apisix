@@ -172,7 +172,7 @@ To move to another release:
 `apisix-v4-dev` runs the CI workflows of `master`, so that the existing tests keep checking the v4 changes, including the move to apisix-runtime 2.x. The tests do not load the Rust module yet.
 
 - `CI` (the Lua test suite), `CLI Test`, `CI Kubernetes`, `CI Tars` and `Code Lint` install apisix-runtime-debug 2.x with `ci/linux-install-openresty.sh`.
-- `CI Redhat UBI - Daily` runs the Lua test suite on Red Hat UBI 8. The release has no debug package for Red Hat, so it builds the pinned release with `--with-debug` from the recipe in api7/apisix-build-tools, as `master` does with 1.x.
+- `CI Redhat UBI - Daily` is disabled in the repository settings, so it runs for neither `master` nor `apisix-v4-dev`. It still builds apisix-runtime 1.x from source.
 - `Source Code Install` installs APISIX with `make deps`, which still installs the apisix-runtime of `.requirements`, 1.x. The Docker images are built with `make deps` too, and `Docker Standalone Test`, which tests them, does not run for `apisix-v4-dev` yet. See [Planned work](#planned-work).
 - `Rust Module` builds the module against apisix-runtime-dev and checks it.
 - The other workflows, such as `License checker`, `Doc Lint` and `Link Checker`, do not use the runtime.

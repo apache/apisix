@@ -109,18 +109,6 @@ install_apisix_runtime() {
     ./build-apisix-runtime.sh latest
 }
 
-# Build the apisix-runtime 2.x pinned in ci/runtime.lock with --with-debug,
-# from the recipe of its release, as install_apisix_runtime does for 1.x. CI
-# uses it where the release has no apisix-runtime-debug package, on Red Hat.
-install_apisix_runtime_2_debug_from_source() {
-    local version
-    version=$(. ./ci/runtime.lock && echo "$APISIX_RUNTIME_2_VERSION")
-    git clone --depth 1 --branch "apisix-runtime/$version" \
-        https://github.com/api7/apisix-build-tools.git apisix-build-tools-runtime-2
-    (cd apisix-build-tools-runtime-2 && runtime_version=$version ./build-apisix-runtime-2.sh latest)
-    rm -rf apisix-build-tools-runtime-2
-}
-
 install_grpcurl () {
     # For more versions, visit https://github.com/fullstorydev/grpcurl/releases
     GRPCURL_VERSION="1.8.5"

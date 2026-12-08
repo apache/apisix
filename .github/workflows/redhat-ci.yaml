@@ -4,7 +4,7 @@ on:
   schedule:
     - cron: "0 0 * * *"
   pull_request:
-    branches: [master, apisix-v4-dev]
+    branches: [master]
     paths-ignore:
       - 'docs/**'
       - '**/*.md'
@@ -41,7 +41,7 @@ jobs:
         cache-name: cache-deps
       with:
         path: deps
-        key: ${{ runner.os }}-${{ env.cache-name }}-ubi8.6-${{ hashFiles('apisix-master-0.rockspec', 'ci/runtime.lock') }}
+        key: ${{ runner.os }}-${{ env.cache-name }}-ubi8.6-${{ hashFiles('apisix-master-0.rockspec') }}
 
     - name: Extract branch name
       if: ${{ startsWith(github.ref, 'refs/heads/release/') }}
