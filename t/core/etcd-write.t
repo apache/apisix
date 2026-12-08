@@ -1163,6 +1163,8 @@ deployment:
   role: control_plane
   role_control_plane:
     config_provider: etcd
+  admin:
+    admin_key: null
   etcd:
     host:
       - "http://127.0.0.1:2379"
@@ -1218,6 +1220,8 @@ deployment:
   role: control_plane
   role_control_plane:
     config_provider: etcd
+  admin:
+    admin_key: null
   etcd:
     host:
       - "http://127.0.0.1:2379"
@@ -1505,9 +1509,12 @@ deployment:
     location /check {
         content_by_lua_block {
             local etcd = require("apisix.core.etcd")
-            local wres = etcd.set("/no-leak", "1")
+            local wres, werr = etcd.set("/no-leak", "1")
             local got = assert(etcd.get("/no-leak"))
-            ngx.say("post-401 set blocked: ", wres == nil and got.status == 404)
+            ngx.say("post-401 set blocked: ",
+                    wres == nil
+                    and werr == "etcd write is only allowed in control plane admin context"
+                    and got.status == 404)
         }
     }
 --- pipelined_requests eval
@@ -1516,8 +1523,8 @@ deployment:
 [401, 401, 200]
 --- response_body eval
 [qr/wrong apikey/, qr/invalid method for role viewer/, "post-401 set blocked: true\n"]
---- error_log
-etcd write is only allowed in control plane admin context
+--- no_error_log
+[alert]
 
 
 
