@@ -208,6 +208,7 @@ dependencies = [
 name = "ngx_http_apisix_rs_module"
 version = "0.1.0"
 dependencies = [
+ "apisix-expr",
  "cc",
  "nginx-sys",
  "ngx",
