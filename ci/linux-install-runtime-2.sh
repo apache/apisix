@@ -16,12 +16,24 @@
 # limitations under the License.
 #
 
-# Install apisix-runtime 2.x and apisix-runtime-dev from the
+# Install apisix-runtime 2.x, and optionally apisix-runtime-dev, from the
 # api7/apisix-build-tools release pinned in ci/runtime.lock, and check that
-# the installed -dev tree has the pinned ABI fingerprint.
+# what is installed has the pinned version and ABI fingerprint.
+#
+# Usage: ci/linux-install-runtime-2.sh [package...]
+#
+# The packages are apisix-runtime and apisix-runtime-dev. With no argument
+# both are installed. Running APISIX and its tests needs only apisix-runtime;
+# apisix-runtime-dev is only needed to build dynamic modules such as
+# ngx_http_apisix_rs_module.so.
 set -euo pipefail
 
 . ./ci/runtime.lock
+
+pkgs=("$@")
+if [ ${#pkgs[@]} -eq 0 ]; then
+    pkgs=(apisix-runtime apisix-runtime-dev)
+fi
 
 case "$(uname -m)" in
     x86_64|amd64)  deb_arch=amd64; arch_var=AMD64 ;;
@@ -36,12 +48,21 @@ asset_version=$(echo "$version" | sed 's/-/./')
 release="https://github.com/api7/apisix-build-tools/releases/download/apisix-runtime%2F${version}"
 
 debs=()
-for pkg in apisix-runtime apisix-runtime-dev; do
-    if [ "$pkg" == apisix-runtime ]; then
-        sha_var="APISIX_RUNTIME_2_DEB_SHA256_${arch_var}"
-    else
-        sha_var="APISIX_RUNTIME_2_DEV_DEB_SHA256_${arch_var}"
-    fi
+install_dev=false
+for pkg in "${pkgs[@]}"; do
+    case "$pkg" in
+        apisix-runtime)
+            sha_var="APISIX_RUNTIME_2_DEB_SHA256_${arch_var}"
+            ;;
+        apisix-runtime-dev)
+            sha_var="APISIX_RUNTIME_2_DEV_DEB_SHA256_${arch_var}"
+            install_dev=true
+            ;;
+        *)
+            echo "unknown package: $pkg (expected apisix-runtime or apisix-runtime-dev)" >&2
+            exit 1
+            ;;
+    esac
     name="${pkg}_${asset_version}-0.debianbookworm-slim_${deb_arch}.deb"
     wget --no-verbose --tries=3 --retry-connrefused "$release/$name" -O "/tmp/$name"
     echo "${!sha_var}  /tmp/$name" | sha256sum -c -
@@ -50,11 +71,30 @@ done
 sudo apt-get install -y "${debs[@]}"
 rm -f "${debs[@]}"
 
-manifest=/usr/local/openresty/dev/build-manifest.json
-abi=$(sed -n 's/.*"abi_fingerprint": "\([0-9a-f]*\)".*/\1/p' "$manifest")
 abi_var="APISIX_RUNTIME_2_ABI_${arch_var}"
-if [ "$abi" != "${!abi_var}" ]; then
-    echo "apisix-runtime-dev has ABI fingerprint $abi, ci/runtime.lock pins ${!abi_var}" >&2
+abi_pin=${!abi_var}
+
+# nginx of apisix-runtime 2.x appends the fingerprint to the signature it
+# requires of dynamic modules, so the runtime can be checked without
+# apisix-runtime-dev.
+nginx=/usr/local/openresty/nginx/sbin/nginx
+runtime_version=$("$nginx" -V 2>&1 | tr ' ' '\n' | sed -n 's/^-DAPISIX_RUNTIME_VER=//p')
+if [ "$runtime_version" != "$version" ]; then
+    echo "installed apisix-runtime is ${runtime_version:-unknown}, ci/runtime.lock pins $version" >&2
     exit 1
 fi
-echo "installed apisix-runtime $version, ABI $abi"
+abi=$({ grep -aoE 'apisix-abi:[0-9a-f]+' "$nginx" || true; } | sed 's/^apisix-abi://' | sort -u)
+if [ "$abi" != "$abi_pin" ]; then
+    echo "apisix-runtime has ABI fingerprint ${abi:-none}, ci/runtime.lock pins $abi_pin" >&2
+    exit 1
+fi
+
+if [ "$install_dev" = true ]; then
+    manifest=/usr/local/openresty/dev/build-manifest.json
+    abi=$(sed -n 's/.*"abi_fingerprint": "\([0-9a-f]*\)".*/\1/p' "$manifest")
+    if [ "$abi" != "$abi_pin" ]; then
+        echo "apisix-runtime-dev has ABI fingerprint $abi, ci/runtime.lock pins $abi_pin" >&2
+        exit 1
+    fi
+fi
+echo "installed ${pkgs[*]} $version, ABI $abi_pin"

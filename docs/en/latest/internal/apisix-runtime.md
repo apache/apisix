@@ -131,9 +131,11 @@ APISIX_RUNTIME_2_DEV_DEB_SHA256_ARM64=<SHA-256 of the apisix-runtime-dev package
 
 `ci/linux-install-runtime-2.sh` reads it, and then:
 
-1. downloads both packages of that release for the current architecture;
+1. downloads the packages of that release for the current architecture: both by default, or only those named as arguments;
 2. verifies their SHA-256 and installs them;
-3. fails if the installed apisix-runtime-dev has a different fingerprint.
+3. fails if the installed nginx is not that version, or if its module signature or an installed apisix-runtime-dev has a different fingerprint.
+
+The Lua test suite needs only apisix-runtime: `ci/linux-install-openresty.sh` runs `./ci/linux-install-runtime-2.sh apisix-runtime`. Building the module needs apisix-runtime-dev too.
 
 Releases are published on [the releases page of api7/apisix-build-tools](https://github.com/api7/apisix-build-tools/releases), with tags such as `apisix-runtime/2.0.0-alpha.1`:
 
@@ -244,6 +246,6 @@ The v4 release notes should cover these user-visible changes:
   - fetches the pinned apisix-runtime-dev into a cache directory;
   - rebuilds it from local runtime sources when C code changes, without overwriting the installed tree.
 - **`ngx_http_apisix_api.h`**, the versioned public API of apisix-nginx-module and the v4 patches.
-- **CI for `apisix-v4-dev`.** Most workflows, including the Lua test suite, the license check and code lint, run only for `master` and `release/**`, so they do not run for `apisix-v4-dev` yet. Enable them for this branch, and run the Lua tests on apisix-runtime 2.x.
+- **CI for `apisix-v4-dev`.** The Lua test suite (the `CI` workflow) runs on apisix-runtime 2.x for this branch. Most other workflows, including the CLI tests, the license check and code lint, run only for `master` and `release/**`, so they do not run for `apisix-v4-dev` yet. Enable them for this branch.
 - **Rust dependency checks** with cargo-deny and cargo-audit.
 - **Package repositories.** Before the v4 release, decide whether the apisix-runtime 2.x packages are published to the same package repositories as 1.x. If they are, a host that installed only apisix-runtime would be upgraded to 2.x.

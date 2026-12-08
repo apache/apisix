@@ -19,8 +19,10 @@ use t::APISIX;
 my $nginx_binary = $ENV{'TEST_NGINX_BINARY'} || 'nginx';
 my $version = eval { `$nginx_binary -V 2>&1` };
 
-if ($version !~ m/\/apisix-nginx-module/) {
-    plan(skip_all => "apisix-nginx-module not installed");
+if ($version !~ m/\/wasm-nginx-module/) {
+    # apisix-runtime 2.x has no wasm-nginx-module: APISIX v4 removes wasm
+    # plugin support (#14349).
+    plan(skip_all => "wasm-nginx-module not installed, wasm support is removed in APISIX v4");
 } else {
     plan('no_plan');
 }
