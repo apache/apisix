@@ -33,6 +33,8 @@ Read it before you change `rust/`, `ci/runtime.lock`, or anything else that depe
 
 APISIX v4 adds a Rust data plane. The Rust code lives in the `rust/` workspace of this repository and is built into one nginx dynamic module, `ngx_http_apisix_rs_module.so`. The Lua code stays in this repository as before.
 
+Rust is the lower layer: it owns the request entry and provides the capabilities. Lua is the upper layer, where plugins and applications are written on top of those capabilities.
+
 apisix-runtime is the OpenResty-based runtime that APISIX runs on. It contains nginx, ngx_lua and lua-resty-core with their patches, apisix-nginx-module, OpenSSL, LuaJIT and the other C dependencies. API7 maintains it in two repositories and releases it independently of APISIX:
 
 - [api7/apisix-nginx-module](https://github.com/api7/apisix-nginx-module) holds the patches and the C modules.
@@ -57,7 +59,7 @@ The boundary depends on whether code must be compiled into the nginx binary, not
 2. Code that can be compiled into `ngx_http_apisix_rs_module.so` belongs to this repository, even if it is C. An example is the C shim in `rust/module/src/shim.c`.
 3. A runtime patch should only add a generic hook: an entry point, and a function to register a handler for it. What runs in the hook, such as scheduling within a phase, business logic and native plugins, is written in Rust in this repository.
 4. A process has at most one Tokio runtime, and it belongs to `ngx_http_apisix_rs_module.so`. The runtime starts after a worker or helper process has been forked. The master process does not start threads.
-5. New v4 features go into the module rather than the runtime whenever possible. For example, outbound HTTP is implemented with Tokio and hyper, instead of by extending ngx_http_ffi_client.
+5. New v4 features go into the module rather than the runtime whenever possible. For example, routing and upstream selection are implemented in the module, not in a runtime patch.
 
 Small runtime patches keep cross-repository changes rare, and keep the interfaces reviewable in this repository.
 
@@ -68,7 +70,7 @@ Small runtime patches keep cross-repository changes rare, and keep the interface
 | Layer | Contents | Rule |
 |---|---|---|
 | T0: build contract | <ul><li>The nginx headers (core, event, os, http, stream) after patching and configure.</li><li>From `objs/`: `ngx_auto_config.h`, `ngx_auto_headers.h`, `ngx_apisix_abi.h`, and a reduced `Makefile`.</li><li>The OpenSSL, PCRE2, zlib and LuaJIT headers that the nginx headers include.</li></ul> | May be used. A change alters the ABI fingerprint. The module has to be rebuilt, but its source does not have to change. |
-| T1: public APIs | `ngx_http_lua_api.h` of ngx_lua. Later also `ngx_http_apisix_api.h`, a versioned public API of apisix-nginx-module and the v4 patches (see [Planned work](#planned-work)). | May be used. Changes only add to the API; an incompatible change bumps the API version macro. |
+| T1: public APIs | `ngx_http_lua_api.h` of ngx_lua. Later also `ngx_http_apisix_api.h`, the versioned public API that apisix-runtime adds: hooks for the v4 patches and apisix-nginx-module, and a function to run Lua callbacks (see [Rules for the Rust code](#rules-for-the-rust-code) and [Planned work](#planned-work)). | May be used. Changes only add to the API; an incompatible change bumps the API version macro. |
 | T2: internals | <ul><li>All other ngx_lua headers: the request context, configuration structures, the shared dict node layout, and so on.</li><li>The `ngx_http_lua_ffi_*` functions, the private ABI between ngx_lua and lua-resty-core.</li><li>ngx_devel_kit.</li><li>The internals of ngx_http_ffi_client and apisix-nginx-module.</li></ul> | Not shipped in apisix-runtime-dev, so the module cannot use them. |
 
 Internal structures carry no version. If this repository depended on them, an OpenResty upgrade could require source changes here, and the runtime could no longer be released on its own.
@@ -193,10 +195,20 @@ When the installed apisix-runtime-dev changes, nginx-sys regenerates its binding
   - Rust keeps its state in shared memory zones that it allocates itself.
   - To read a Lua shared dict, use `ngx_http_lua_find_zone` and `ngx_http_lua_shared_dict_get`.
   - To write to one, add a public function to ngx_lua through a runtime patch, and propose it upstream.
-- **Lua and Rust.**
-  - Lua calls Rust. The module exports C functions named `apisix_rs_*`, which Lua calls through the LuaJIT FFI, passing the request from `resty.core.base.get_request()`.
-  - To suspend or resume a Lua coroutine, Rust uses only `ngx_http_lua_get_cur_co_ctx`, `ngx_http_lua_set_co_ctx_cleanup` and `ngx_http_lua_co_ctx_resume_helper`.
-- **Outbound HTTP**, including native loggers, uses Tokio and hyper, not ngx_http_ffi_client. The 3.x Lua plugins that use ngx_http_ffi_client keep doing so.
+- **Request entry.**
+  - The module registers its own handlers for the phases it drives, through the standard nginx module API, and becomes the entry for those phases. The v4 configuration template drives them with `apisix_rs_*` directives instead of `*_by_lua` entry points.
+  - The module never replaces or wraps the phase handlers of other modules, ngx_lua included.
+  - Where nginx has no suitable hook, for example for a new response phase, a runtime patch adds a minimal hook and a function to register a handler for it, declared in `ngx_http_apisix_api.h`.
+  - The order relative to other modules is fixed through the module order, and a test checks it.
+  - A request whose plugins are all native never enters Lua. `*_by_lua` directives in user configuration snippets keep working, outside the APISIX request pipeline.
+- **Layering: Rust below, Lua above.** Calls go in both directions, but they always follow the layering:
+  - **Lua calls Rust to use capabilities.** Plugins and applications reach lower-level capabilities through the SDK, which Rust implements. When Lua needs a new lower-level capability, Rust provides it.
+  - **Rust calls Lua only to run plugin callbacks**, the way a framework calls its plugins. Phase scheduling, routing, upstream selection and native plugins run in Rust. Lua plugins are callbacks that the Rust core calls in order, and they can still yield. Rust never relies on Lua code for a capability of its own.
+- **How Lua calls Rust.**
+  - Through the LuaJIT FFI, using the exported `apisix_rs_*` functions and passing the request from `resty.core.base.get_request()`. Functions called on every request use the FFI, which LuaJIT compiles, rather than the Lua C API, which it does not. The Lua C API is fine during initialization.
+  - When a call has to wait for asynchronous work, the Lua coroutine yields, and Rust resumes it with `ngx_http_lua_get_cur_co_ctx`, `ngx_http_lua_set_co_ctx_cleanup` and `ngx_http_lua_co_ctx_resume_helper` from `ngx_http_lua_api.h`.
+- **How Rust runs plugin callbacks.** Only through the function that the runtime adds to ngx_lua for this, declared in `ngx_http_apisix_api.h`. It runs a Lua function for a request as a coroutine that can yield, and tells the module when the function has finished. Rust never touches the coroutine or context structures of ngx_lua.
+- **Outbound HTTP** from Rust uses Tokio and hyper by default. Whether native log delivery uses ngx_http_ffi_client instead is decided when it is built, after a benchmark (see the [v4 improvement plan](https://github.com/apache/apisix/pull/14300)). The 3.x Lua plugins that use ngx_http_ffi_client keep doing so.
 - **apisix-nginx-module and the v4 patches.**
   - Reach them through `ngx_http_apisix_api.h`, once it exists, rather than by reading the fields that the patches add.
   - A field that has to be read directly is part of T0, so the fingerprint covers it.
@@ -236,6 +248,9 @@ The v4 release notes should cover these user-visible changes:
 
 ## Planned work
 
+- **Public APIs for the Rust core.** The core request pipeline depends on them, so they come first. In apisix-nginx-module `2.x`, provide `ngx_http_apisix_api.h` with:
+  - the ngx_lua function that runs a Lua callback for a request as a coroutine that can yield, and tells the module when it has finished. It is worth proposing to OpenResty upstream;
+  - hooks and registration functions for the phases that nginx does not expose, such as the response phase.
 - **Automation.**
   - Publish an apisix-runtime pre-release for every merge into `runtime-2.x`, and open a pull request here that updates `ci/runtime.lock`.
   - In every apisix-build-tools pull request, build this repository's module and run smoke tests. Label the ABI impact of the change as `none`, `rebuild` or `api`.
@@ -243,7 +258,6 @@ The v4 release notes should cover these user-visible changes:
 - **Local development.** A `make dev` target that:
   - fetches the pinned apisix-runtime-dev into a cache directory;
   - rebuilds it from local runtime sources when C code changes, without overwriting the installed tree.
-- **`ngx_http_apisix_api.h`**, the versioned public API of apisix-nginx-module and the v4 patches.
 - **CI for `apisix-v4-dev`.** Most workflows, including the Lua test suite, the license check and code lint, run only for `master` and `release/**`, so they do not run for `apisix-v4-dev` yet. Enable them for this branch, and run the Lua tests on apisix-runtime 2.x.
 - **Rust dependency checks** with cargo-deny and cargo-audit.
 - **Package repositories.** Before the v4 release, decide whether the apisix-runtime 2.x packages are published to the same package repositories as 1.x. If they are, a host that installed only apisix-runtime would be upgraded to 2.x.
