@@ -33,6 +33,8 @@ Read it before you change `rust/`, `ci/runtime.lock`, or anything else that depe
 
 APISIX v4 adds a Rust data plane. The Rust code lives in the `rust/` workspace of this repository and is built into one nginx dynamic module, `ngx_http_apisix_rs_module.so`. The Lua code stays in this repository as before.
 
+Rust is the lower layer: it owns the request entry and provides the capabilities. Lua is the upper layer, where plugins and applications are written on top of those capabilities.
+
 apisix-runtime is the OpenResty-based runtime that APISIX runs on. It contains nginx, ngx_lua and lua-resty-core with their patches, apisix-nginx-module, OpenSSL, LuaJIT and the other C dependencies. API7 maintains it in two repositories and releases it independently of APISIX:
 
 - [api7/apisix-nginx-module](https://github.com/api7/apisix-nginx-module) holds the patches and the C modules.
@@ -199,11 +201,13 @@ When the installed apisix-runtime-dev changes, nginx-sys regenerates its binding
   - Where nginx has no suitable hook, for example for a new response phase, a runtime patch adds a minimal hook and a function to register a handler for it, declared in `ngx_http_apisix_api.h`.
   - The order relative to other modules is fixed through the module order, and a test checks it.
   - A request whose plugins are all native never enters Lua. `*_by_lua` directives in user configuration snippets keep working, outside the APISIX request pipeline.
-- **Rust drives the request; Lua runs plugin callbacks.**
-  - Phase scheduling, routing, upstream selection and native plugins run in Rust. Lua plugins are callbacks that the Rust core calls in order, and they can still yield.
-  - Rust calls Lua only through the function that the runtime adds to ngx_lua for this, declared in `ngx_http_apisix_api.h`: it runs a Lua function for a request as a coroutine that can yield, and tells the module when the function has finished. Rust never touches the coroutine or context structures of ngx_lua.
-  - Lua calls Rust through the LuaJIT FFI, using the exported `apisix_rs_*` functions and passing the request from `resty.core.base.get_request()`. Functions called on every request use the FFI, which LuaJIT compiles, rather than the Lua C API, which it does not. The Lua C API is fine during initialization.
-  - When a Lua call into Rust has to wait for asynchronous work, the Lua coroutine yields, and Rust resumes it with `ngx_http_lua_get_cur_co_ctx`, `ngx_http_lua_set_co_ctx_cleanup` and `ngx_http_lua_co_ctx_resume_helper` from `ngx_http_lua_api.h`.
+- **Layering: Rust below, Lua above.** Calls go in both directions, but they always follow the layering:
+  - **Lua calls Rust to use capabilities.** Plugins and applications reach lower-level capabilities through the SDK, which Rust implements. When Lua needs a new lower-level capability, Rust provides it.
+  - **Rust calls Lua only to run plugin callbacks**, the way a framework calls its plugins. Phase scheduling, routing, upstream selection and native plugins run in Rust. Lua plugins are callbacks that the Rust core calls in order, and they can still yield. Rust never relies on Lua code for a capability of its own.
+- **How Lua calls Rust.**
+  - Through the LuaJIT FFI, using the exported `apisix_rs_*` functions and passing the request from `resty.core.base.get_request()`. Functions called on every request use the FFI, which LuaJIT compiles, rather than the Lua C API, which it does not. The Lua C API is fine during initialization.
+  - When a call has to wait for asynchronous work, the Lua coroutine yields, and Rust resumes it with `ngx_http_lua_get_cur_co_ctx`, `ngx_http_lua_set_co_ctx_cleanup` and `ngx_http_lua_co_ctx_resume_helper` from `ngx_http_lua_api.h`.
+- **How Rust runs plugin callbacks.** Only through the function that the runtime adds to ngx_lua for this, declared in `ngx_http_apisix_api.h`. It runs a Lua function for a request as a coroutine that can yield, and tells the module when the function has finished. Rust never touches the coroutine or context structures of ngx_lua.
 - **Outbound HTTP** from Rust uses Tokio and hyper by default. Whether native log delivery uses ngx_http_ffi_client instead is decided when it is built, after a benchmark (see the [v4 improvement plan](https://github.com/apache/apisix/pull/14300)). The 3.x Lua plugins that use ngx_http_ffi_client keep doing so.
 - **apisix-nginx-module and the v4 patches.**
   - Reach them through `ngx_http_apisix_api.h`, once it exists, rather than by reading the fields that the patches add.
