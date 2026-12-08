@@ -973,3 +973,26 @@ empty external true
 --- response_body
 empty generated true
 ready external 1
+
+
+
+=== TEST 27: a traditional node ignores the disabled flag a control_plane node left
+--- config
+    location /t {
+        content_by_lua_block {
+            local h = require("lib.ssl_session_ticket")
+            local core = require("apisix.core")
+            local record = require("apisix.plugins.ssl-session-ticket.record")
+            core.etcd.set(h.etcd_key, record.build(h.raws(1, 2), {
+                source = "external", disabled = true,
+            }))
+            local _, rev = h.record()
+            local snap = h.wait_state(function(s)
+                return s.origin and s.origin.revision == rev
+            end)
+            ngx.say(snap.state, " ", snap.origin.source, " ", #snap.keys)
+            h.delete_record()
+        }
+    }
+--- response_body
+ready external 2
