@@ -218,7 +218,8 @@ qr/\{"error_msg":"invalid configuration: property \\"status\\" validation failed
     location /t {
         content_by_lua_block {
             local core = require("apisix.core")
-            local res, err = core.etcd.set("/routes/1", core.json.decode([[{
+            local test_etcd = require("lib.test_etcd")
+            local res, err = test_etcd.set("/routes/1", core.json.decode([[{
                     "uri": "/hello",
                     "priority": 0,
                     "id": "1",

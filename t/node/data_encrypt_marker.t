@@ -60,10 +60,10 @@ _EOC_
         return res
     end
     function _G.del(key)
-        assert(require("apisix.core").etcd.delete(key))
+        assert(require("lib.test_etcd").delete(key))
     end
     function _G.put(key, value)
-        local res, err = require("apisix.core").etcd.set(key, value)
+        local res, err = require("lib.test_etcd").set(key, value)
         if not res then
             ngx.say(err)
             return

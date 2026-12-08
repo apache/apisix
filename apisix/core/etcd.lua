@@ -25,31 +25,35 @@ local array_mt          = require("apisix.core.json").array_mt
 local log               = require("apisix.core.log")
 local try_read_attr     = require("apisix.core.table").try_read_attr
 local v3_adapter        = require("apisix.admin.v3_adapter")
+local etcd_ctx          = require("apisix.admin.etcd_ctx")
 local etcd              = require("resty.etcd")
 local clone_tab         = require("table.clone")
 local health_check      = require("resty.etcd.health_check")
 local pl_path           = require("pl.path")
+local getmetatable      = getmetatable
 local ipairs            = ipairs
+local pairs             = pairs
 local setmetatable      = setmetatable
 local string            = string
 local tonumber          = tonumber
+local type              = type
 local ngx_get_phase     = ngx.get_phase
 
 
 local _M = {}
 
 
-local NOT_ALLOW_WRITE_ETCD_WARN = 'Data plane role should not write to etcd. ' ..
-    'This operation will be deprecated in future releases.'
+local NOT_ALLOW_WRITE_ETCD_ERR = "etcd write is only allowed in control plane admin context"
 
-local function is_data_plane()
-    local local_conf, err = fetch_local_conf()
-    if not local_conf then
-        return nil, err
+local function is_control_plane_node(local_conf)
+    local role = try_read_attr(local_conf, "deployment", "role")
+    if role == "control_plane" then
+        return true
     end
 
-    local role = try_read_attr(local_conf, "deployment", "role")
-    if role == "data_plane" then
+    if role == "traditional"
+       and try_read_attr(local_conf, "apisix", "enable_admin") == true
+    then
         return true
     end
 
@@ -57,29 +61,79 @@ local function is_data_plane()
 end
 
 
-
-local function disable_write_if_data_plane()
-    local data_plane, err = is_data_plane()
-    if err then
-        log.error("failed to check data plane role: ", err)
-        -- the guard only warns for now, so failing to read the local config
-        -- must not be stricter than a confirmed data plane role
+local function check_write_permission()
+    local local_conf, err = fetch_local_conf()
+    if not local_conf then
+        log.error("failed to fetch local conf when checking etcd write permission: ", err)
         return false, err
     end
 
-    if data_plane then
-        -- current only warn, will be return false in future releases
-        -- to block etcd write
-        log.warn(NOT_ALLOW_WRITE_ETCD_WARN)
+    if not is_control_plane_node(local_conf) or not etcd_ctx.is_admin_context() then
+        log.error(NOT_ALLOW_WRITE_ETCD_ERR)
+        return false, NOT_ALLOW_WRITE_ETCD_ERR
+    end
+
+    return true
+end
+
+
+local function is_readonly_txn_ops(ops, depth)
+    if ops == nil then
+        return true
+    end
+
+    if type(ops) ~= "table" or depth > 16 then
         return false
     end
 
-    return false, nil
+    local mt = getmetatable(ops)
+    if mt ~= nil and mt ~= array_mt then
+        return false
+    end
+
+    for k, op in pairs(ops) do
+        if type(k) ~= "number" or k < 1 or k % 1 ~= 0
+           or type(op) ~= "table" or getmetatable(op) ~= nil
+        then
+            return false
+        end
+
+        local has_op = false
+        for op_kind, op_val in pairs(op) do
+            has_op = true
+            if op_kind == "requestRange" or op_kind == "request_range" then
+                if type(op_val) ~= "table" or getmetatable(op_val) ~= nil then
+                    return false
+                end
+            elseif op_kind == "requestTxn" or op_kind == "request_txn" then
+                if type(op_val) ~= "table" or getmetatable(op_val) ~= nil then
+                    return false
+                end
+                for sub_k in pairs(op_val) do
+                    if sub_k ~= "compare" and sub_k ~= "success" and sub_k ~= "failure" then
+                        return false
+                    end
+                end
+                if not is_readonly_txn_ops(op_val.success, depth + 1)
+                   or not is_readonly_txn_ops(op_val.failure, depth + 1)
+                then
+                    return false
+                end
+            else
+                return false
+            end
+        end
+
+        if not has_op then
+            return false
+        end
+    end
+
+    return true
 end
 
 
 local function wrap_etcd_client(etcd_cli)
-    -- note: methods txn can read and write, don't use txn to write when data plane role
     local methods_to_wrap = {
         "set",
         "setnx",
@@ -88,7 +142,8 @@ local function wrap_etcd_client(etcd_cli)
         "rmdir",
         "grant",
         "revoke",
-        "keepalive"
+        "keepalive",
+        "txn",
     }
 
     local original_methods = {}
@@ -102,13 +157,26 @@ local function wrap_etcd_client(etcd_cli)
     end
 
     for _, method in ipairs(methods_to_wrap) do
-        etcd_cli[method] = function(self, ...)
-            local disable, err = disable_write_if_data_plane()
-            if disable then
-                return nil, err
-            end
+        if method == "txn" then
+            etcd_cli.txn = function(self, compare, success, failure, ...)
+                if not (is_readonly_txn_ops(success, 1) and is_readonly_txn_ops(failure, 1)) then
+                    local ok, err = check_write_permission()
+                    if not ok then
+                        return nil, err
+                    end
+                end
 
-            return original_methods[method](self, ...)
+                return original_methods.txn(self, compare, success, failure, ...)
+            end
+        else
+            etcd_cli[method] = function(self, ...)
+                local ok, err = check_write_permission()
+                if not ok then
+                    return nil, err
+                end
+
+                return original_methods[method](self, ...)
+            end
         end
     end
 
@@ -437,8 +505,8 @@ end
 
 
 local function set(key, value, ttl)
-    local disable, err = disable_write_if_data_plane()
-    if disable then
+    local ok, err = check_write_permission()
+    if not ok then
         return nil, err
     end
 
@@ -496,8 +564,8 @@ _M.set = set
 
 
 function _M.atomic_set(key, value, ttl, mod_revision)
-    local disable, err = disable_write_if_data_plane()
-    if disable then
+    local ok, err = check_write_permission()
+    if not ok then
         return nil, err
     end
 
@@ -564,8 +632,8 @@ end
 
 
 function _M.push(key, value, ttl)
-    local disable, err = disable_write_if_data_plane()
-    if disable then
+    local ok, err = check_write_permission()
+    if not ok then
         return nil, err
     end
 
@@ -604,8 +672,8 @@ end
 
 
 function _M.delete(key)
-    local disable, err = disable_write_if_data_plane()
-    if disable then
+    local ok, err = check_write_permission()
+    if not ok then
         return nil, err
     end
 
@@ -639,8 +707,8 @@ function _M.delete(key)
 end
 
 function _M.rmdir(key, opts)
-    local disable, err = disable_write_if_data_plane()
-    if disable then
+    local ok, err = check_write_permission()
+    if not ok then
         return nil, err
     end
 
@@ -694,8 +762,8 @@ end
 
 
 function _M.keepalive(id)
-    local disable, err = disable_write_if_data_plane()
-    if disable then
+    local ok, err = check_write_permission()
+    if not ok then
         return nil, err
     end
 

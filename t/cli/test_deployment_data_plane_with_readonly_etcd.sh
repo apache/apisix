@@ -117,21 +117,102 @@ if [ ! "$code" -eq 200 ]; then
 fi
 echo "passed: data_plane can work with etcd"
 
-# prepare for data_plane with read-only etcd
+# prepare for fine-grained etcd RBAC isolation (control_plane readwrite vs data_plane read-only)
 # stop apisix
 make stop
 sleep 3
-# add root user to help disable auth
+
+cleanup_etcd_auth() {
+    make stop >/dev/null 2>&1 || true
+    etcdctl --user=root:test auth disable >/dev/null 2>&1 || true
+    etcdctl user delete apisix-control-plane >/dev/null 2>&1 || true
+    etcdctl role delete control-plane-role >/dev/null 2>&1 || true
+    etcdctl user delete apisix-data-plane >/dev/null 2>&1 || true
+    etcdctl role delete data-plane-role >/dev/null 2>&1 || true
+    etcdctl user delete root >/dev/null 2>&1 || true
+    etcdctl role delete root >/dev/null 2>&1 || true
+}
+trap cleanup_etcd_auth EXIT
+
+# add root user to manage auth
 etcdctl user add "root:test"
 etcdctl role add root
 etcdctl user grant-role root root
-# add readonly user
+# add control-plane user with readwrite access to /apisix
+etcdctl user add "apisix-control-plane:test"
+etcdctl role add control-plane-role
+etcdctl role grant-permission --prefix=true control-plane-role readwrite /apisix
+etcdctl user grant-role apisix-control-plane control-plane-role
+# add data-plane user with read-only access to /apisix
 etcdctl user add "apisix-data-plane:test"
 etcdctl role add data-plane-role
 etcdctl role grant-permission --prefix=true data-plane-role read /apisix
 etcdctl user grant-role apisix-data-plane data-plane-role
 # enable auth
 etcdctl auth enable
+
+# verify etcd RBAC genuinely rejects writes from apisix-data-plane credentials
+if etcdctl --user=apisix-data-plane:test put /apisix/rbac_probe 1 >/dev/null 2>&1; then
+    echo "failed: apisix-data-plane user must not have etcd write permission"
+    exit 1
+fi
+echo "passed: etcd RBAC blocks direct writes from apisix-data-plane user"
+
+# control_plane with readwrite RBAC user can init etcd and write routes via Admin API
+echo '
+deployment:
+    role: control_plane
+    role_control_plane:
+        config_provider: etcd
+    etcd:
+        host:
+            - http://127.0.0.1:2379
+        user: apisix-control-plane
+        password: test
+        prefix: /apisix
+        timeout: 30
+' >conf/config.yaml
+
+out=$(make init 2>&1 || true)
+if ! echo "$out" | grep 'trying to initialize the data of etcd'; then
+    echo "failed: control_plane should init the data of etcd with readwrite RBAC"
+    exit 1
+fi
+
+make run
+sleep 3
+
+admin_key=$(yq '.deployment.admin.admin_key[0].key' conf/config.yaml | sed 's/"//g')
+code=$(curl -o /dev/null -s -w "%{http_code}" http://127.0.0.1:9180/apisix/admin/routes/2 -H "X-API-KEY: $admin_key" -X PUT -d '
+{
+    "upstream": {
+        "nodes": {
+            "127.0.0.1:1980": 1
+        },
+        "type": "roundrobin"
+    },
+    "uri": "/hello-rbac",
+    "plugins": {
+        "serverless-pre-function": {
+            "phase": "rewrite",
+            "functions": ["
+                return function(conf, ctx)
+                    local core = require(\"apisix.core\")
+                    core.etcd.set(\"/dp_write_attempt\", \"blocked\")
+                    return core.response.exit(200)
+                end
+            "]
+        }
+    }
+}')
+if [ ! "$code" -eq 201 ] && [ ! "$code" -eq 200 ]; then
+    echo "failed: control_plane Admin API should write route with readwrite RBAC, got $code"
+    exit 1
+fi
+echo "passed: control_plane Admin API can write to etcd with readwrite RBAC"
+
+make stop
+sleep 3
 
 # data_plane can skip initializing the data when using read-only etcd
 echo '
@@ -159,20 +240,43 @@ if ! echo "$out" | grep 'access from the data plane to etcd should be read-only,
 fi
 echo "passed: data_plane can skip initializing the data of etcd (read-only)"
 
+# clear previous error log so startup errors on read-only DP are caught cleanly
+rm -f logs/error.log
+
 # start apisix to test data_plane can work with read-only etcd
 make run
 sleep 3
 
-code=$(curl -o /dev/null -s -w %{http_code} http://127.0.0.1:9080/hello)
+if grep '\[error\]' logs/error.log >/dev/null 2>&1; then
+    echo "failed: data_plane should start cleanly without error logs under read-only etcd RBAC"
+    cat logs/error.log
+    exit 1
+fi
+echo "passed: data_plane starts cleanly without error logs under read-only etcd RBAC"
+
+code=$(curl -o /dev/null -s -w "%{http_code}" http://127.0.0.1:9080/hello)
 if [ ! "$code" -eq 200 ]; then
     echo "failed: data_plane should be able to access the route when using read-only etcd"
     exit 1
 fi
 echo "passed: data_plane can work with read-only etcd"
 
+code=$(curl -o /dev/null -s -w "%{http_code}" http://127.0.0.1:9080/hello-rbac)
+if [ ! "$code" -eq 200 ]; then
+    echo "failed: data_plane should serve /hello-rbac while blocking plugin etcd write"
+    exit 1
+fi
+if ! grep 'etcd write is only allowed in control plane admin context' logs/error.log >/dev/null 2>&1; then
+    echo "failed: data_plane should block and log plugin etcd write attempt"
+    exit 1
+fi
+dp_val=$(etcdctl --user=root:test get /apisix/dp_write_attempt --print-value-only)
+if [ -n "$dp_val" ]; then
+    echo "failed: /apisix/dp_write_attempt must not be written to etcd"
+    exit 1
+fi
+echo "passed: data_plane blocks plugin etcd write under fine-grained etcd RBAC isolation"
+
 # clean up
-etcdctl --user=root:test auth disable
-etcdctl user delete apisix-data-plane
-etcdctl role delete data-plane-role
-etcdctl user delete root
-etcdctl role delete root
+trap - EXIT
+cleanup_etcd_auth

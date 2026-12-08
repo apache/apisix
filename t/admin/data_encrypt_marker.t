@@ -209,8 +209,8 @@ apisix:
 --- config
     location /t {
         content_by_lua_block {
-            local core = require("apisix.core")
-            assert(core.etcd.set("/routes/1", {
+            local test_etcd = require("lib.test_etcd")
+            assert(test_etcd.set("/routes/1", {
                 id = "1",
                 uri = "/hello",
                 plugins = {
@@ -218,7 +218,7 @@ apisix:
                 },
                 upstream = {nodes = {["127.0.0.1:1980"] = 1}, type = "roundrobin"},
             }))
-            assert(core.etcd.set("/stream_routes/1", {
+            assert(test_etcd.set("/stream_routes/1", {
                 id = "1",
                 plugins = {
                     ["limit-conn"] = {
@@ -244,7 +244,7 @@ apisix:
             code, body = admin("/apisix/admin/stream_routes/1", ngx.HTTP_GET)
             ngx.say(body.value.plugins["limit-conn"].redis_password == mark("hdr"))
 
-            assert(core.etcd.set("/plugin_metadata/azure-functions", {
+            assert(test_etcd.set("/plugin_metadata/azure-functions", {
                 id = "azure-functions",
                 master_apikey = mark("master-key"),
             }))
@@ -269,7 +269,7 @@ apisix:
             ngx.say(code)
             ngx.say(stored("/routes/1").plugins["proxy-rewrite"].headers.set["X-Secret"])
 
-            assert(core.etcd.delete("/stream_routes/1"))
+            assert(test_etcd.delete("/stream_routes/1"))
         }
     }
 --- response_body
@@ -289,8 +289,8 @@ new-hdr
 --- config
     location /t {
         content_by_lua_block {
-            local core = require("apisix.core")
-            assert(core.etcd.set("/routes/1", {
+            local test_etcd = require("lib.test_etcd")
+            assert(test_etcd.set("/routes/1", {
                 id = "1",
                 uri = "/hello",
                 plugins = {
@@ -307,7 +307,7 @@ new-hdr
             code, body = admin("/apisix/admin/routes/1", ngx.HTTP_PATCH, {desc = "patched"})
             ngx.say(code, " ", stored("/routes/1").plugins["proxy-rewrite"].headers.set["X-Secret"])
 
-            assert(core.etcd.delete("/routes/1"))
+            assert(test_etcd.delete("/routes/1"))
         }
     }
 --- response_body
@@ -322,9 +322,9 @@ failed to decrypt the value of plugin [proxy-rewrite] key [headers.set.X-Secret]
 --- config
     location /t {
         content_by_lua_block {
-            local core = require("apisix.core")
+            local test_etcd = require("lib.test_etcd")
             local original = mark("header-secret")
-            assert(core.etcd.set("/routes/1", {
+            assert(test_etcd.set("/routes/1", {
                 id = "1",
                 uri = "/hello",
                 plugins = {

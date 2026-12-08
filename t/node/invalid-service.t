@@ -30,8 +30,8 @@ __DATA__
 --- config
     location /t {
         content_by_lua_block {
-            local core = require("apisix.core")
-            local res, err = core.etcd.set("/services/1", [[mexxxxxxxxxxxxxxx]])
+            local test_etcd = require("lib.test_etcd")
+            local res, err = test_etcd.set("/services/1", [[mexxxxxxxxxxxxxxx]])
 
             if res.status >= 300 then
                 ngx.status = code
@@ -73,7 +73,8 @@ qr{invalid item data of \[/apisix/services/1\], val: mexxxxxxxxxxxxxxx, it shoul
     location /t {
         content_by_lua_block {
             local core = require("apisix.core")
-            local res, err = core.etcd.set("/services/1", core.json.decode([[{
+            local test_etcd = require("lib.test_etcd")
+            local res, err = test_etcd.set("/services/1", core.json.decode([[{
                 "upstream": {
                     "nodes": {
                         "127.0.0.1:1980": 1

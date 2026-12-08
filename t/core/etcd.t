@@ -333,7 +333,8 @@ Host: foo.com
     location /t {
         content_by_lua_block {
             local etcd = require("apisix.core.etcd")
-            assert(etcd.set("/ab", "ab"))
+            local test_etcd = require("lib.test_etcd")
+            assert(test_etcd.set("/ab", "ab"))
             local res, err = etcd.get("/a")
             ngx.status = res.status
         }
@@ -349,7 +350,8 @@ GET /t
     location /t {
         content_by_lua_block {
             local etcd = require("apisix.core.etcd")
-            assert(etcd.set("/ab", "ab"))
+            local test_etcd = require("lib.test_etcd")
+            assert(test_etcd.set("/ab", "ab"))
             local res, err = etcd.get("/a", true)
             assert(err == nil)
             assert(#res.body.list == 1)
@@ -369,7 +371,8 @@ ab
     local apisix = require("apisix")
     apisix.http_init()
     local etcd = require("apisix.core.etcd")
-    assert(etcd.set("/a", "ab"))
+    local test_etcd = require("lib.test_etcd")
+    assert(test_etcd.set("/a", "ab"))
 
     local res, err = etcd.get("/a")
     if not res then
@@ -378,7 +381,7 @@ ab
     end
     ngx.log(ngx.WARN, res.body.node.value)
 
-    local res, err = etcd.delete("/a")
+    local res, err = test_etcd.delete("/a")
     if not res then
         ngx.log(ngx.ERR, err)
         return
@@ -411,8 +414,9 @@ init_by_lua.* 404}
     location /t {
         content_by_lua_block {
             local etcd = require("apisix.core.etcd")
-            assert(etcd.set("/ab", "ab"))
-            assert(etcd.set("/abc", "abc"))
+            local test_etcd = require("lib.test_etcd")
+            assert(test_etcd.set("/ab", "ab"))
+            assert(test_etcd.set("/abc", "abc"))
             -- get prefix
             local res, err = etcd.get("/a", true)
             assert(err == nil)

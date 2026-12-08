@@ -48,7 +48,7 @@ run_tests;
 
 __DATA__
 
-=== TEST 1: sanity check
+=== TEST 1: server-info does not write to etcd
 --- yaml_config
 apisix:
     id: 123456
@@ -60,7 +60,7 @@ plugin_attr:
 --- config
 location /t {
     content_by_lua_block {
-        ngx.sleep(2)
+        ngx.sleep(1)
         local core = require("apisix.core")
         local key = "/data_plane/server_info/" .. core.id.get()
         local res, err = core.etcd.get(key)
@@ -70,13 +70,13 @@ location /t {
             return
         end
 
-        local value = res.body.node.value
-        local json = require("toolkit.json")
-        ngx.say(json.encode(value))
+        ngx.say(res.status)
     }
 }
---- response_body eval
-qr/^{"boot_time":\d+,"etcd_version":"[\d\.]+","hostname":"[a-zA-Z\-0-9\.]+","id":[a-zA-Z\-0-9]+,"version":"[0-9A-Za-z._+-]+"}$/
+--- response_body
+404
+--- no_error_log
+[error]
 
 
 

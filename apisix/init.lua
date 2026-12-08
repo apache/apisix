@@ -34,6 +34,7 @@ local consumer_group  = require("apisix.consumer_group")
 local script          = require("apisix.script")
 local service_fetch   = require("apisix.http.service").get
 local admin_init      = require("apisix.admin.init")
+local enter_http_admin = require("apisix.admin.etcd_ctx").claim_http_admin()
 local get_var         = require("resty.ngxvar").fetch
 local router          = require("apisix.router")
 local apisix_upstream = require("apisix.upstream")
@@ -1728,6 +1729,8 @@ do
     local router
 
 function _M.http_admin()
+    enter_http_admin()
+
     if not router then
         router = admin_init.get()
     end

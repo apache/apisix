@@ -300,8 +300,8 @@ apisix:
             local t = require("lib.test_admin").test
             local core = require("apisix.core")
             -- get plugin conf from etcd, password is encrypted
-            local etcd = require("apisix.core.etcd")
-            local res, err = core.etcd.set("/consumers/foo2", core.json.decode([[{
+            local test_etcd = require("lib.test_etcd")
+            local res, err = test_etcd.set("/consumers/foo2", core.json.decode([[{
                 "username":"foo2",
                 "plugins":{
                     "basic-auth":{
@@ -355,8 +355,8 @@ apisix:
             local t = require("lib.test_admin").test
             local core = require("apisix.core")
             -- get plugin conf from etcd, password is encrypted
-            local etcd = require("apisix.core.etcd")
-            local res, err = core.etcd.set("/consumers/foo2", core.json.decode([[{
+            local test_etcd = require("lib.test_etcd")
+            local res, err = test_etcd.set("/consumers/foo2", core.json.decode([[{
                 "username":"foo2",
                 "plugins":{
                     "basic-auth":{

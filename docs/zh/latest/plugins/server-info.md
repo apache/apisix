@@ -6,7 +6,7 @@ keywords:
   - Plugin
   - Server info
   - server-info
-description: 本文介绍了关于 Apache APISIX `server-info` 插件的基本信息及使用方法。
+description: 了解 Apache APISIX API 网关 server-info 插件如何通过 Control API /v1/server_info 暴露本地实例元数据与 etcd 版本信息。
 ---
 
 <!--
@@ -30,7 +30,7 @@ description: 本文介绍了关于 Apache APISIX `server-info` 插件的基本�
 
 ## 描述
 
-`server-info` 插件可以定期将服务基本信息上报至 etcd。
+`server-info` 插件在本地共享内存中采集当前 APISIX 实例的基础元数据（包括实例 ID、启动时间、主机名、APISIX 版本与 etcd 集群版本），并通过 Control API `/v1/server_info` 接口对外暴露，不再向 etcd 写入上报数据。
 
 :::warning
 
@@ -72,9 +72,9 @@ plugins:                          # plugin list
 
 下表是可以自定义配置的参数：
 
-| 名称            | 类型    | 默认值  | 描述                                                               |
-| --------------- | ------- | ------ | --------------------------------------------------------------- |
-| report_ttl      | integer | 36     | etcd 中服务信息保存的 TTL（单位：秒，最大值：86400，最小值：3）。|
+| 名称            | 类型    | 默认值  | 描述                                                                                   |
+| --------------- | ------- | ------ | -------------------------------------------------------------------------------------- |
+| report_ttl      | integer | 60     | 为保持配置向后兼容而保留（最小值：3，最大值：86400）；插件不再向 etcd 写入或续期上报键。 |
 
 以下是示例是通过修改配置文件（`conf/config.yaml`）中的 `plugin_attr` 部分将 `report_ttl` 设置为 1 分钟：
 
@@ -101,12 +101,6 @@ curl http://127.0.0.1:9090/v1/server_info -s | jq .
   "boot_time": 1608522102
 }
 ```
-
-:::tip
-
-你可以通过 [APISIX Dashboard](/docs/dashboard/USER_GUIDE) 查看服务信息报告。
-
-:::
 
 ## 删除插件
 

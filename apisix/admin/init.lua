@@ -23,6 +23,7 @@ local standalone = require("apisix.admin.standalone")
 local config_validate = require("apisix.admin.config_validate")
 local v3_adapter = require("apisix.admin.v3_adapter")
 local utils = require("apisix.admin.utils")
+local run_with_admin_sync = require("apisix.admin.etcd_ctx").claim_admin_sync()
 local ngx = ngx
 local get_method = ngx.req.get_method
 local ngx_time = ngx.time
@@ -352,8 +353,11 @@ local function plugins_eq(old, new)
 end
 
 
-local function sync_local_conf_to_etcd(reset)
+local function do_sync_local_conf_to_etcd(reset)
     local local_conf = core.config.local_conf()
+    if not local_conf or not local_conf.apisix or not local_conf.apisix.enable_admin then
+        return
+    end
 
     if local_conf.deployment.config_provider == "yaml" then
         -- standalone keeps its configuration in the shared dict, there is no
@@ -417,6 +421,11 @@ local function sync_local_conf_to_etcd(reset)
     if not res then
         core.log.error("failed to set plugins: ", err)
     end
+end
+
+
+local function sync_local_conf_to_etcd(reset)
+    return run_with_admin_sync(do_sync_local_conf_to_etcd, reset)
 end
 
 
