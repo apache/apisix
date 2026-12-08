@@ -1,0 +1,249 @@
+---
+title: APISIX v4 and apisix-runtime
+---
+
+<!--
+#
+# Licensed to the Apache Software Foundation (ASF) under one or more
+# contributor license agreements.  See the NOTICE file distributed with
+# this work for additional information regarding copyright ownership.
+# The ASF licenses this file to You under the Apache License, Version 2.0
+# (the "License"); you may not use this file except in compliance with
+# the License.  You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+-->
+
+This document describes how APISIX v4 is built on apisix-runtime 2.x. It covers:
+
+- which code belongs in this repository and which in the runtime;
+- the build contract between them;
+- how to make a change that spans both.
+
+Read it before you change `rust/`, `ci/runtime.lock`, or anything else that depends on the runtime.
+
+## Overview
+
+APISIX v4 adds a Rust data plane. The Rust code lives in the `rust/` workspace of this repository and is built into one nginx dynamic module, `ngx_http_apisix_rs_module.so`. The Lua code stays in this repository as before.
+
+apisix-runtime is the OpenResty-based runtime that APISIX runs on. It contains nginx, ngx_lua and lua-resty-core with their patches, apisix-nginx-module, OpenSSL, LuaJIT and the other C dependencies. API7 maintains it in two repositories and releases it independently of APISIX:
+
+- [api7/apisix-nginx-module](https://github.com/api7/apisix-nginx-module) holds the patches and the C modules.
+- [api7/apisix-build-tools](https://github.com/api7/apisix-build-tools) holds the recipe that builds and packages the runtime.
+
+APISIX 3.x uses apisix-runtime 1.x. APISIX v4 uses apisix-runtime 2.x together with apisix-runtime-dev 2.x. apisix-runtime-dev contains the headers and build metadata of one apisix-runtime build; dynamic modules are compiled against it. Its version always equals the version of the runtime it describes.
+
+| Component | Repository | Output |
+|---|---|---|
+| Patches to nginx, ngx_lua and lua-resty-core; apisix-nginx-module | api7/apisix-nginx-module, branch `2.x` | Compiled into apisix-runtime |
+| The recipe for OpenResty, OpenSSL, LuaJIT, PCRE2 and the static C modules | api7/apisix-build-tools, branch `runtime-2.x` | The apisix-runtime and apisix-runtime-dev packages |
+| The Rust workspace, including its C shim | This repository, `rust/` | `ngx_http_apisix_rs_module.so` |
+| The Lua core, plugins and CLI | This repository | Lua sources |
+
+This repository never compiles OpenResty. Its CI installs a released apisix-runtime and apisix-runtime-dev, pinned in `ci/runtime.lock`, and builds the module against them.
+
+## Where code belongs
+
+The boundary depends on whether code must be compiled into the nginx binary, not on the language it is written in:
+
+1. Code that must be compiled into the nginx binary belongs to apisix-runtime. This includes patches to nginx, ngx_lua and lua-resty-core, static C modules, and the libraries they need.
+2. Code that can be compiled into `ngx_http_apisix_rs_module.so` belongs to this repository, even if it is C. An example is the C shim in `rust/module/src/shim.c`.
+3. A runtime patch should only add a generic hook: an entry point, and a function to register a handler for it. What runs in the hook, such as scheduling within a phase, business logic and native plugins, is written in Rust in this repository.
+4. A process has at most one Tokio runtime, and it belongs to `ngx_http_apisix_rs_module.so`. The runtime starts after a worker or helper process has been forked. The master process does not start threads.
+5. New v4 features go into the module rather than the runtime whenever possible. For example, outbound HTTP is implemented with Tokio and hyper, instead of by extending ngx_http_ffi_client.
+
+Small runtime patches keep cross-repository changes rare, and keep the interfaces reviewable in this repository.
+
+## apisix-runtime-dev
+
+### What the module may depend on
+
+| Layer | Contents | Rule |
+|---|---|---|
+| T0: build contract | <ul><li>The nginx headers (core, event, os, http, stream) after patching and configure.</li><li>From `objs/`: `ngx_auto_config.h`, `ngx_auto_headers.h`, `ngx_apisix_abi.h`, and a reduced `Makefile`.</li><li>The OpenSSL, PCRE2, zlib and LuaJIT headers that the nginx headers include.</li></ul> | May be used. A change alters the ABI fingerprint. The module has to be rebuilt, but its source does not have to change. |
+| T1: public APIs | `ngx_http_lua_api.h` of ngx_lua. Later also `ngx_http_apisix_api.h`, a versioned public API of apisix-nginx-module and the v4 patches (see [Planned work](#planned-work)). | May be used. Changes only add to the API; an incompatible change bumps the API version macro. |
+| T2: internals | <ul><li>All other ngx_lua headers: the request context, configuration structures, the shared dict node layout, and so on.</li><li>The `ngx_http_lua_ffi_*` functions, the private ABI between ngx_lua and lua-resty-core.</li><li>ngx_devel_kit.</li><li>The internals of ngx_http_ffi_client and apisix-nginx-module.</li></ul> | Not shipped in apisix-runtime-dev, so the module cannot use them. |
+
+Internal structures carry no version. If this repository depended on them, an OpenResty upgrade could require source changes here, and the runtime could no longer be released on its own.
+
+### Layout
+
+apisix-runtime-dev is installed to `/usr/local/openresty/dev`:
+
+```text
+/usr/local/openresty/dev/
+├── nginx/
+│   ├── src/{core,event,os,http,stream}/  # patched nginx headers
+│   └── objs/
+│       ├── Makefile                      # only CFLAGS and ALL_INCS, with paths inside dev/
+│       ├── ngx_auto_config.h
+│       ├── ngx_auto_headers.h
+│       └── ngx_apisix_abi.h              # the ABI fingerprint
+├── modules/ngx_lua/api/ngx_http_lua_api.h
+├── deps/include/                         # OpenSSL, PCRE2, zlib and LuaJIT headers
+├── build-manifest.json                   # version, fingerprint, target, nginx signature, sources
+├── abi-inputs.txt                        # what the fingerprint was computed from
+├── env.sh
+└── LICENSES/
+```
+
+The tree still works after it is moved to another directory. [nginx-sys](https://crates.io/crates/nginx-sys) finds it through `NGINX_BUILD_DIR=<dev>/nginx/objs`. It reads the include paths and definitions from `objs/Makefile`, and takes the module signature from the headers. `env.sh` exports `NGINX_BUILD_DIR`, `APISIX_RUNTIME_DEV_ROOT`, `APISIX_RUNTIME_VERSION` and `APISIX_RUNTIME_ABI`.
+
+### ABI fingerprint
+
+When nginx loads a dynamic module, it checks only two things: `nginx_version`, and the `NGX_MODULE_SIGNATURE` string. The signature describes the platform and a few build features. It does not change when a patch changes the layout of a structure. So a module built against other headers would still load, and then read fields at the wrong offsets.
+
+apisix-runtime 2.x closes that gap:
+
+- After configure and before make, the recipe computes a SHA-256 fingerprint over:
+  - the T0 and T1 headers, including the generated `objs` headers;
+  - the configure arguments and the compile definitions;
+  - the target architecture and glibc version;
+  - the ABI major versions of OpenSSL, LuaJIT and PCRE.
+
+  The contents of the OpenSSL, PCRE2, zlib and LuaJIT headers are not hashed, so a patch release of OpenSSL does not change the fingerprint.
+- The fingerprint is written to `objs/ngx_apisix_abi.h`. A patch in apisix-nginx-module `2.x` appends it to `NGX_MODULE_SIGNATURE` as `,apisix-abi:<fingerprint>`.
+- nginx-sys takes the signature from the same headers, so a module built against apisix-runtime-dev carries the fingerprint of that runtime build. nginx refuses a module with any other fingerprint, or with none, at `nginx -t` or at startup, with the error `module "..." is not binary compatible`.
+- `require("apisix.rs")` returns two fields: `version`, the version of the module, and `abi`, the fingerprint it was built against.
+
+The fingerprint differs per architecture, so `ci/runtime.lock` pins one for each architecture.
+
+## Pinning the runtime
+
+`ci/runtime.lock` pins the apisix-runtime release that this repository uses:
+
+```shell
+APISIX_RUNTIME_2_VERSION=2.0.0-alpha.1
+APISIX_RUNTIME_2_ABI_AMD64=<fingerprint>
+APISIX_RUNTIME_2_DEB_SHA256_AMD64=<SHA-256 of the apisix-runtime package>
+APISIX_RUNTIME_2_DEV_DEB_SHA256_AMD64=<SHA-256 of the apisix-runtime-dev package>
+APISIX_RUNTIME_2_ABI_ARM64=<fingerprint>
+APISIX_RUNTIME_2_DEB_SHA256_ARM64=<SHA-256 of the apisix-runtime package>
+APISIX_RUNTIME_2_DEV_DEB_SHA256_ARM64=<SHA-256 of the apisix-runtime-dev package>
+```
+
+`ci/linux-install-runtime-2.sh` reads it, and then:
+
+1. downloads both packages of that release for the current architecture;
+2. verifies their SHA-256 and installs them;
+3. fails if the installed apisix-runtime-dev has a different fingerprint.
+
+Releases are published on [the releases page of api7/apisix-build-tools](https://github.com/api7/apisix-build-tools/releases), with tags such as `apisix-runtime/2.0.0-alpha.1`:
+
+- The packages of a pre-release are versioned `2.0.0~alpha.1`, so that deb and rpm sort it before `2.0.0`.
+- GitHub shows the `~` as `.` in asset names, for example `apisix-runtime-dev_2.0.0.alpha.1-0.debianbookworm-slim_amd64.deb`.
+- apisix-runtime-dev depends on exactly the same apisix-runtime version.
+- Pre-releases are kept for about a month. The newest pre-release, and the one pinned on `apisix-v4-dev`, are never deleted.
+
+To move to another release:
+
+1. Download the four `.deb` files of the release: apisix-runtime and apisix-runtime-dev, for amd64 and arm64. Compute their SHA-256.
+2. Read the fingerprint of each apisix-runtime-dev package:
+
+   ```shell
+   dpkg-deb --fsys-tarfile apisix-runtime-dev_<version>-0.debianbookworm-slim_amd64.deb \
+       | tar -xO ./usr/local/openresty/dev/build-manifest.json | jq -r .abi_fingerprint
+   ```
+
+3. Update `ci/runtime.lock`. The `Rust Module` workflow runs on every pull request that changes it.
+
+## Building the module
+
+On Debian or Ubuntu, with a Rust toolchain, a C compiler and libclang:
+
+```shell
+./ci/linux-install-runtime-2.sh  # installs apisix-runtime and apisix-runtime-dev, using sudo
+make rust-module                 # builds rust/target/release/ngx_http_apisix_rs_module.so
+./ci/rust-module-check.sh        # checks the module, then loads it into nginx
+```
+
+`make rust-module` builds against `/usr/local/openresty/dev`, or against the directory in `APISIX_RUNTIME_DEV` if it is set.
+
+`ci/rust-module-check.sh` verifies that:
+
+- the module exports only its module symbols and `apisix_rs_*` functions;
+- the module does not link OpenSSL;
+- `openssl-sys` is not in the dependency graph;
+- the nginx of the installed runtime loads the module;
+- `require("apisix.rs")` reports the fingerprint of the installed apisix-runtime-dev.
+
+### Changing the runtime
+
+A change that needs a new patch or a change to a C module starts in the runtime repositories:
+
+1. **Make the change.** Change api7/apisix-nginx-module on `2.x`, or the recipe in api7/apisix-build-tools on `runtime-2.x`.
+
+   To try it locally, build the runtime with `build-apisix-runtime-2.sh` from apisix-build-tools. It builds a source from a local checkout when `<NAME>_SRC` is set, for example `APISIX_NGINX_MODULE_SRC=$HOME/apisix-nginx-module`. It installs the runtime to `/usr/local/openresty`, and apisix-runtime-dev to `/usr/local/openresty/dev`, so `make rust-module` picks the result up.
+2. **Merge it there, then publish a pre-release.** apisix-build-tools pins apisix-nginx-module by commit in `runtime-2/sources.lock`.
+3. **Update this repository.** Update `ci/runtime.lock` here, in the same pull request as any Rust change that needs the new runtime.
+
+When the installed apisix-runtime-dev changes, nginx-sys regenerates its bindings. A module built with stale bindings still carries the old fingerprint, so nginx refuses to load it. Run `cargo clean` and build again.
+
+## Rules for the Rust code
+
+- **Dependencies.** Use only T0 and T1. apisix-runtime-dev does not ship T2.
+- **Shared state.**
+  - Rust keeps its state in shared memory zones that it allocates itself.
+  - To read a Lua shared dict, use `ngx_http_lua_find_zone` and `ngx_http_lua_shared_dict_get`.
+  - To write to one, add a public function to ngx_lua through a runtime patch, and propose it upstream.
+- **Lua and Rust.**
+  - Lua calls Rust. The module exports C functions named `apisix_rs_*`, which Lua calls through the LuaJIT FFI, passing the request from `resty.core.base.get_request()`.
+  - To suspend or resume a Lua coroutine, Rust uses only `ngx_http_lua_get_cur_co_ctx`, `ngx_http_lua_set_co_ctx_cleanup` and `ngx_http_lua_co_ctx_resume_helper`.
+- **Outbound HTTP**, including native loggers, uses Tokio and hyper, not ngx_http_ffi_client. The 3.x Lua plugins that use ngx_http_ffi_client keep doing so.
+- **apisix-nginx-module and the v4 patches.**
+  - Reach them through `ngx_http_apisix_api.h`, once it exists, rather than by reading the fields that the patches add.
+  - A field that has to be read directly is part of T0, so the fingerprint covers it.
+- **ngx_devel_kit** is not used.
+- **TLS.**
+  - nginx and Lua use the OpenSSL of the runtime.
+  - Rust uses rustls with its default crypto provider, aws-lc-rs.
+  - The module must not link libssl or libcrypto, and `openssl-sys` must not enter the dependency graph, including through a vendored OpenSSL.
+  - Outbound TLS in Rust should use the same CA certificates, TLS versions and cipher settings as nginx.
+- **Exported symbols.** The module exports only `ngx_modules`, `ngx_module_names`, `ngx_module_order`, `ngx_http_apisix_rs_module` and the `apisix_rs_*` functions.
+- **WASM.** APISIX v4 does not include wasm-nginx-module. If WASM is needed, it can run inside the module, for example with wasmtime.
+
+## Releases and security fixes
+
+| Change in the runtime | What to do | Does APISIX need a new release? |
+|---|---|---|
+| An OpenSSL fix, or a backported nginx fix, that changes neither `nginx_version` nor the fingerprint | Release only the runtime. | No |
+| `nginx_version` or the fingerprint changes, but the module builds without source changes | Rebuild the module from the released APISIX source against the new apisix-runtime-dev, and ship both together. | No |
+| The module source has to change, because of a T0 API change or an incompatible T1 change | Change the source. | Yes |
+| A vulnerability in a Rust dependency, such as tokio, hyper, rustls or aws-lc-rs | Update `rust/Cargo.lock`. | Yes |
+
+To upgrade the module on a running instance, restart nginx or upgrade the binary with `USR2`. If the `.so` file is replaced and nginx is only reloaded, the old module keeps running.
+
+The v4 release notes should cover these user-visible changes:
+
+- Third-party dynamic modules must be rebuilt against apisix-runtime-dev.
+- WASM plugins are not available.
+- Modules removed from the runtime can no longer be used in custom configuration snippets. The list is in [api7/apisix-build-tools#515](https://github.com/api7/apisix-build-tools/pull/515).
+
+## Branches
+
+| Repository | v4 branch | Later |
+|---|---|---|
+| apache/apisix | `apisix-v4-dev` | |
+| api7/apisix-build-tools | `runtime-2.x` | Merged into `master` at the v4 release, next to the 1.x recipe. |
+| api7/apisix-nginx-module | `2.x` | `main` switches to 2.x at the v4 beta. |
+
+## Planned work
+
+- **Automation.**
+  - Publish an apisix-runtime pre-release for every merge into `runtime-2.x`, and open a pull request here that updates `ci/runtime.lock`.
+  - In every apisix-build-tools pull request, build this repository's module and run smoke tests. Label the ABI impact of the change as `none`, `rebuild` or `api`.
+  - Rebuild the runtime from source every night, to check that the build is reproducible.
+- **Local development.** A `make dev` target that:
+  - fetches the pinned apisix-runtime-dev into a cache directory;
+  - rebuilds it from local runtime sources when C code changes, without overwriting the installed tree.
+- **`ngx_http_apisix_api.h`**, the versioned public API of apisix-nginx-module and the v4 patches.
+- **CI for `apisix-v4-dev`.** Most workflows, including the Lua test suite, the license check and code lint, run only for `master` and `release/**`, so they do not run for `apisix-v4-dev` yet. Enable them for this branch, and run the Lua tests on apisix-runtime 2.x.
+- **Rust dependency checks** with cargo-deny and cargo-audit.
+- **Package repositories.** Before the v4 release, decide whether the apisix-runtime 2.x packages are published to the same package repositories as 1.x. If they are, a host that installed only apisix-runtime would be upgraded to 2.x.
