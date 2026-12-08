@@ -1494,6 +1494,9 @@ deployment:
       - name: admin
         key: edd1c9f034335f136f87ad84b625c8f1
         role: admin
+      - name: viewer
+        key: 4054f7cf07e344346cd3f287985e76a2
+        role: viewer
   etcd:
     host:
       - "http://127.0.0.1:2379"
@@ -1508,11 +1511,11 @@ deployment:
         }
     }
 --- pipelined_requests eval
-["PUT /apisix/admin/routes/1?api_key=wrong-key", "GET /check"]
+["PUT /apisix/admin/routes/1?api_key=wrong-key", "PUT /apisix/admin/routes/1?api_key=4054f7cf07e344346cd3f287985e76a2", "GET /check"]
 --- error_code eval
-[401, 200]
+[401, 401, 200]
 --- response_body eval
-[qr/wrong apikey/, "post-401 set blocked: true\n"]
+[qr/wrong apikey/, qr/invalid method for role viewer/, "post-401 set blocked: true\n"]
 --- error_log
 etcd write is only allowed in control plane admin context
 
@@ -1526,20 +1529,29 @@ etcd write is only allowed in control plane admin context
             local etcd = require("apisix.core.etcd")
             local cli = assert(etcd.new())
 
-            -- 1. Wrapped client locks __metatable and blocks field stripping / grpc_call
+            -- 1. Wrapped client locks __metatable and blocks field stripping / raw handles / credentials
             local mt_locked = (getmetatable(cli) == false)
             local strip_blocked = not pcall(function() cli.set = nil end)
-            local grpc_hidden = (cli.grpc_call == nil)
+            local grpc_hidden = (cli.grpc_call == nil and cli.conn == nil
+                and cli.grpc == nil and cli.call_opts == nil
+                and cli.password == nil and cli.jwt_token == nil
+                and cli.grpc_token == nil and cli.extra_headers == nil
+                and cli.ssl_key == nil)
 
-            -- 2. package.loaded eviction returns registry-anchored singleton with nil claims
+            -- 2. package.loaded eviction returns locked registry singleton with nil claims
             package.loaded["apisix.admin.etcd_ctx"] = nil
             local reloaded_ctx = require("apisix.admin.etcd_ctx")
-            local claims_burned = (reloaded_ctx.claim_http_admin == nil
+            local claims_burned = (getmetatable(reloaded_ctx) == false
+                and reloaded_ctx.claim_http_admin == nil
                 and reloaded_ctx.claim_http_admin_grant == nil
-                and reloaded_ctx.claim_admin_sync == nil)
+                and reloaded_ctx.claim_admin_sync == nil
+                and not pcall(function()
+                    reloaded_ctx.is_admin_context = function() return true end
+                end))
 
             -- 3. pairs(ngx.ctx) inside schema validation exposes zero capability table keys
-            local val_code, val_body = t('/apisix/admin/schema/validate/routes',
+            --    and schema/validate does not grant etcd write permission
+            local val_code = t('/apisix/admin/schema/validate/routes',
                 ngx.HTTP_POST,
                 [[{
                     "uri": "/ctx-probe",
@@ -1551,15 +1563,24 @@ etcd write is only allowed in control plane admin context
                         "serverless-pre-function": {
                             "phase": "rewrite",
                             "functions": [
-                                "for k in pairs(ngx.ctx) do assert(type(k) == 'string') end return function() end"
+                                "for k in pairs(ngx.ctx) do assert(type(k) == 'string') end assert(require('apisix.core.etcd').set('/validate-no-write', '1') == nil) return function() end"
                             ]
                         }
                     }
                 }]])
+            local val_got = assert(etcd.get("/validate-no-write"))
 
-            -- 4. Calling http_admin() directly from a non-admin handler does not leak write capability
-            ngx.send_headers()
+            -- 4. Calling http_admin() directly (even after grant_http_admin executes) clears grant on exit
+            local core = require("apisix.core")
+            ngx.req.set_header("X-API-KEY", "edd1c9f034335f136f87ad84b625c8f1")
+            ngx.req.set_uri("/apisix/admin/nonexistent")
+            ngx.req.set_method(ngx.HTTP_PUT)
+            core.response.exit_insert_callback(function()
+                error("abort_after_grant")
+            end)
             pcall(require("apisix").http_admin)
+            ngx.ctx.apisix_exit_callback_funcs = nil
+            ngx.status = 200
             local wres = etcd.set("/after-http-admin-call", "1")
             local got = assert(etcd.get("/after-http-admin-call"))
 
@@ -1567,7 +1588,7 @@ etcd write is only allowed in control plane admin context
                     ", strip_blocked: ", strip_blocked,
                     ", grpc_hidden: ", grpc_hidden,
                     ", claims_burned: ", claims_burned,
-                    ", ctx_clean: ", val_code == 200,
+                    ", ctx_clean: ", val_code == 200 and val_got.status == 404,
                     ", post_admin_blocked: ", wres == nil and got.status == 404)
         }
     }

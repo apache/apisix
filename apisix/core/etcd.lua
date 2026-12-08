@@ -25,7 +25,7 @@ local array_mt          = require("apisix.core.json").array_mt
 local log               = require("apisix.core.log")
 local try_read_attr     = require("apisix.core.table").try_read_attr
 local v3_adapter        = require("apisix.admin.v3_adapter")
-local etcd_ctx          = require("apisix.admin.etcd_ctx")
+local is_admin_context  = require("apisix.admin.etcd_ctx").is_admin_context
 local etcd              = require("resty.etcd")
 local clone_tab         = require("table.clone")
 local health_check      = require("resty.etcd.health_check")
@@ -64,7 +64,7 @@ local function check_write_permission()
         return false, err
     end
 
-    if not is_control_plane_node(local_conf) or not etcd_ctx.is_admin_context() then
+    if not is_control_plane_node(local_conf) or not is_admin_context() then
         log.error(NOT_ALLOW_WRITE_ETCD_ERR)
         return false, NOT_ALLOW_WRITE_ETCD_ERR
     end
@@ -101,6 +101,7 @@ local function is_readonly_txn_ops(ops, depth)
                 if type(op_val) ~= "table" or getmetatable(op_val) ~= nil then
                     return false
                 end
+
             elseif op_kind == "requestTxn" or op_kind == "request_txn" then
                 if type(op_val) ~= "table" or getmetatable(op_val) ~= nil then
                     return false
@@ -115,6 +116,7 @@ local function is_readonly_txn_ops(ops, depth)
                 then
                     return false
                 end
+
             else
                 return false
             end
@@ -165,6 +167,7 @@ local function wrap_etcd_client(raw_cli)
 
                 return original_methods.txn(raw_cli, compare, success, failure, ...)
             end
+
         else
             guarded[method] = function(_, ...)
                 local ok, err = check_write_permission()
@@ -179,9 +182,14 @@ local function wrap_etcd_client(raw_cli)
 
     local blocked_fields = {
         grpc_call = true,
+        conn = true,
+        grpc = true,
+        call_opts = true,
         password = true,
         jwt_token = true,
         grpc_token = true,
+        extra_headers = true,
+        ssl_key = true,
     }
     local overrides = {}
 

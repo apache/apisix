@@ -167,6 +167,7 @@ echo "passed: etcd RBAC blocks direct writes from apisix-data-plane user"
 # control_plane with readwrite RBAC user can init etcd and write routes via Admin API
 echo '
 plugins:
+    - prometheus
     - serverless-pre-function
     - server-info
 deployment:
@@ -228,6 +229,7 @@ echo '
 apisix:
     enable_control: true
 plugins:
+    - prometheus
     - serverless-pre-function
     - server-info
 deployment:
@@ -268,7 +270,14 @@ if grep '\[error\]' logs/error.log >/dev/null 2>&1; then
 fi
 echo "passed: data_plane starts cleanly without error logs under read-only etcd RBAC"
 
-sinfo=$(curl -s http://127.0.0.1:9090/v1/server_info)
+sinfo=""
+for _ in $(seq 1 20); do
+    sinfo=$(curl -s http://127.0.0.1:9090/v1/server_info)
+    if echo "$sinfo" | grep -E '"etcd_version":"[0-9]+\.[0-9]+' >/dev/null 2>&1; then
+        break
+    fi
+    sleep 0.2
+done
 if ! echo "$sinfo" | grep -E '"etcd_version":"[0-9]+\.[0-9]+' >/dev/null 2>&1; then
     echo "failed: server-info Control API should report concrete etcd_version under read-only etcd RBAC, got: $sinfo"
     exit 1

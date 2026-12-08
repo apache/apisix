@@ -18,6 +18,7 @@ local debug         = debug
 local error         = error
 local pcall         = pcall
 local setmetatable  = setmetatable
+local tostring      = tostring
 local ngx           = ngx
 local ngx_get_phase = ngx and ngx.get_phase
 local is_http       = ngx and ngx.config and ngx.config.subsystem == "http"
@@ -30,8 +31,6 @@ end
 
 local http_admin_scopes = setmetatable({}, { __mode = "k" })
 local admin_ctxs = setmetatable({}, { __mode = "k" })
-
-local _M = {}
 
 
 local function finish_http_admin(ctx, prev_scope, prev_admin, ok, ...)
@@ -95,25 +94,28 @@ local function run_with_admin_sync(fn, ...)
 end
 
 
-function _M.claim_http_admin()
-    _M.claim_http_admin = nil
+local claims = {}
+
+
+function claims.claim_http_admin()
+    claims.claim_http_admin = nil
     return run_with_http_admin
 end
 
 
-function _M.claim_http_admin_grant()
-    _M.claim_http_admin_grant = nil
+function claims.claim_http_admin_grant()
+    claims.claim_http_admin_grant = nil
     return grant_http_admin
 end
 
 
-function _M.claim_admin_sync()
-    _M.claim_admin_sync = nil
+function claims.claim_admin_sync()
+    claims.claim_admin_sync = nil
     return run_with_admin_sync
 end
 
 
-function _M.is_admin_context()
+local function is_admin_context()
     if not is_http then
         return false
     end
@@ -125,6 +127,21 @@ function _M.is_admin_context()
 
     return admin_ctxs[ngx.ctx] == phase
 end
+
+
+local _M = setmetatable({}, {
+    __metatable = false,
+    __index = function(_, k)
+        if k == "is_admin_context" then
+            return is_admin_context
+        end
+
+        return claims[k]
+    end,
+    __newindex = function(_, k)
+        error("cannot modify protected etcd_ctx field: " .. tostring(k), 2)
+    end,
+})
 
 
 if registry then
