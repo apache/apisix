@@ -452,6 +452,7 @@ passed
 
 
 === TEST 8: hit and check default timeout
+--- skip_eval: 2: !$t::APISIX::nginx_with_debug
 --- http_config
 proxy_connect_timeout 12345s;
 --- request

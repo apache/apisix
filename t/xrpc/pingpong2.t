@@ -138,6 +138,7 @@ passed
 
 
 === TEST 2: check the default timeout
+--- skip_eval: 5: !$t::APISIX::nginx_with_debug
 --- request eval
 "POST /t
 " .

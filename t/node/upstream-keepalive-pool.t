@@ -710,6 +710,7 @@ $/
 
 
 === TEST 15: hit
+--- skip_eval: 2: !$t::APISIX::nginx_with_debug
 --- config
     location /t {
         content_by_lua_block {
