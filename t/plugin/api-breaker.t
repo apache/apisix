@@ -731,31 +731,97 @@ GET /t
 
             trigger_breaker()
             ngx.sleep(3)
-            -- Starting another failure cycle proves the previous backoff expired.
-            trigger_breaker()
+            -- Without recovery, the second backoff would still be active.
+            ngx.say("after backoff: ", (request("/breaker-ws?fail=1", ngx.HTTP_GET)))
+        }
+    }
+--- request
+GET /t
+--- response_body
+after backoff: 503
+--- error_log
+change to normal, healthy-127.0.0.1/breaker-ws 3
+phase_func(): breaker_time: 2
+--- no_error_log
+[error]
+phase_func(): breaker_time: 4
+--- timeout: 15
+
+
+
+=== TEST 23: closing old WebSocket connections does not clear an active backoff
+--- upstream_server_config
+    location = /breaker-ws-close {
+        if ($arg_fail) {
+            return 503;
+        }
+        content_by_lua_block {
+            require("lib.server").websocket_hold()
+        }
+    }
+--- config
+    location /t {
+        content_by_lua_block {
+            local request = require("lib.test_admin").test
+            local websocket = require("resty.websocket.client")
+            local code, msg = request("/apisix/admin/routes/breaker-ws-close", ngx.HTTP_PUT, {
+                uri = "/breaker-ws-close",
+                enable_websocket = true,
+                plugins = {
+                    ["api-breaker"] = {
+                        break_response_code = 599,
+                        max_breaker_sec = 8,
+                        healthy = {http_statuses = {101}, successes = 3},
+                        unhealthy = {http_statuses = {503}, failures = 1},
+                    },
+                },
+                upstream = {type = "roundrobin", nodes = {["127.0.0.1:1980"] = 1}},
+            })
+            assert(code < 300, msg)
+            ngx.sleep(0.5)
+
+            local connections = {}
+            for i = 1, 3 do
+                local ws = websocket:new()
+                assert(ws:connect("ws://127.0.0.1:1984/breaker-ws-close"))
+                connections[i] = ws
+            end
+
+            local function failing_request()
+                return request("/breaker-ws-close?fail=1", ngx.HTTP_GET)
+            end
+
+            -- Let the two- and four-second windows expire to reach an eight-second backoff.
+            assert(failing_request() == 503)
+            ngx.sleep(3)
+            assert(failing_request() == 503)
+            ngx.sleep(5)
+            assert(failing_request() == 503)
+            ngx.say("before closing: ", (failing_request()))
+
             for _, ws in ipairs(connections) do
                 assert(ws:send_close())
                 -- websocket_hold returns on the close frame and the tunnel reaches EOF.
                 local _, _, err = ws:recv_frame()
                 assert(err and err:find("closed", 1, true), err)
             end
-            ngx.say("during backoff: ", (request("/breaker-ws?fail=1", ngx.HTTP_GET)))
+            ngx.say("after closing: ", (failing_request()))
         }
     }
 --- request
 GET /t
 --- response_body
-during backoff: 599
+before closing: 599
+after closing: 599
 --- error_log
-change to normal, healthy-127.0.0.1/breaker-ws 3
-phase_func(): breaker_time: 2
+phase_func(): breaker_time: 8
 --- no_error_log
 [error]
---- timeout: 15
+--- timeout: 25
 
 
 
-=== TEST 23: log accounts for a status missing at header time once per plugin scope
+=== TEST 24: log accounts for a status missing at header time once per plugin scope
 --- config
     location /t {
         content_by_lua_block {
