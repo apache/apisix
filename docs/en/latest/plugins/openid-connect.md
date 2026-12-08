@@ -400,6 +400,12 @@ A logout takes effect at once on the worker that handled it, and on the others w
 
 Each worker caches up to 1024 lookups and 1024 store errors; `session.revocation_cache_size` sets both.
 
+#### Concurrent refreshes
+
+Requests with the same session can refresh an expired access token at once. With refresh token rotation and reuse detection, the identity provider rejects the second use of the refresh token, or revokes the whole token family. The `refresh` shared dictionary makes these requests wait for the first refresh and go on with its tokens. A logout with `revoke_tokens_on_logout` also revokes the tokens that other requests have refreshed from the cookie it presents.
+
+The dictionary is local to an APISIX instance: instances that share a session cookie do not coordinate their refreshes. It holds the refreshed tokens for `session.stale_ttl` seconds. Its size is `nginx_config.http.lua_shared_dict.refresh` in `config.yaml`, `1m` by default.
+
 #### Reused sessions
 
 If someone copies a session cookie and uses it before the user's next request, the session is saved under a new ID and the user's cookie becomes an old one. An old cookie presented after `stale_ttl` is always rejected, and the Plugin logs `an exchanged session was used again` at the `warn` level; monitor it. By default nothing else happens: a logout with the user's cookie reaches the copy only within `stale_ttl` seconds of that save, and the copy stays valid until it times out.

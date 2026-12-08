@@ -502,6 +502,7 @@ http {
     # for openid-connect plugin
     lua_shared_dict jwks {* http.lua_shared_dict["jwks"] *}; # cache for JWKs
     lua_shared_dict introspection {* http.lua_shared_dict["introspection"] *}; # cache for JWT verification results
+    lua_shared_dict refresh {* http.lua_shared_dict["refresh"] *}; # coordinates concurrent refreshes of an access token
     {% end %}
 
     {% if enabled_plugins["cas-auth"] then %}

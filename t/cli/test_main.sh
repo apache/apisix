@@ -1008,6 +1008,7 @@ nginx_config:
       discovery: 2m
       jwks: 2m
       introspection: 20m
+      refresh: 2m
       access-tokens: 2m
 ' > conf/config.yaml
 
@@ -1035,6 +1036,11 @@ fi
 
 if ! grep "plugin-limit-conn 20m;" conf/nginx.conf > /dev/null; then
     echo "failed: 'plugin-limit-conn 20m;' not in nginx.conf"
+    exit 1
+fi
+
+if ! grep "lua_shared_dict refresh 2m;" conf/nginx.conf > /dev/null; then
+    echo "failed: 'lua_shared_dict refresh 2m;' not in nginx.conf"
     exit 1
 fi
 

@@ -399,6 +399,12 @@ Cookie 会话存储在客户端，APISIX 通常无法单独将其失效。要启
 
 每个 worker 最多缓存 1024 条查询结果和 1024 条存储错误；`session.revocation_cache_size` 同时作用于两者。
 
+#### 并发刷新
+
+同一会话的多个请求可能同时刷新已过期的访问令牌。启用刷新令牌轮换和重用检测时，身份提供商会拒绝刷新令牌的第二次使用，或吊销整个令牌族。`refresh` 共享字典会让这些请求等待第一次刷新完成，并使用其得到的令牌。启用 `revoke_tokens_on_logout` 的登出，还会吊销其他请求从所提交 Cookie 刷新出的令牌。
+
+该字典仅在单个 APISIX 实例内有效：共享同一会话 Cookie 的多个实例不会协调各自的刷新。字典会将刷新得到的令牌保存 `session.stale_ttl` 秒。其大小由 `config.yaml` 中的 `nginx_config.http.lua_shared_dict.refresh` 设置，默认为 `1m`。
+
 #### 会话复用
 
 如果有人复制了会话 Cookie，并在用户下一次请求之前使用它，会话会以新的 ID 保存，用户的 Cookie 随之变成旧 Cookie。在 `stale_ttl` 之后提交的旧 Cookie 始终会被拒绝，插件会以 `warn` 级别记录 `an exchanged session was used again`，请对其进行监控。默认情况下不会有其他动作：使用用户的 Cookie 登出只能在副本保存后的 `stale_ttl` 秒内影响到副本，之后副本在超时之前一直有效。
