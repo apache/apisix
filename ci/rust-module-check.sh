@@ -40,11 +40,12 @@ unexpected=$(nm -D --defined-only "$so" | awk '{print $3}' \
 if [ -z "$unexpected" ]; then pass "exports only the module symbols and apisix_rs_* functions"
 else fail "unexpected exported symbols: $(echo "$unexpected" | tr '\n' ' ')"; fi
 
-if readelf -d "$so" | grep NEEDED | grep -q -E 'libssl|libcrypto'; then fail "links OpenSSL"
+dynamic=$(readelf -d "$so")
+if grep -q -E 'NEEDED.*(libssl|libcrypto)' <<< "$dynamic"; then fail "links OpenSSL"
 else pass "does not link OpenSSL"; fi
 
-if cargo metadata --manifest-path rust/Cargo.toml --locked --format-version 1 \
-        | grep -q '"name":"openssl-sys"'; then
+metadata=$(cargo metadata --manifest-path rust/Cargo.toml --locked --format-version 1)
+if grep -q '"name":"openssl-sys"' <<< "$metadata"; then
     fail "openssl-sys is in the dependency graph"
 else
     pass "openssl-sys is not in the dependency graph"
