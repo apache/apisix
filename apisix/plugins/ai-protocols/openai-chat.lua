@@ -153,7 +153,12 @@ function _M.parse_sse_event(event, ctx, state)
         -- Extract text content and detect tool calls from choices
         if type(data.choices) == "table" and #data.choices > 0 then
             local texts = {}
-            for _, choice in ipairs(data.choices) do
+            -- Numeric loop avoids LuaJIT BC_ITERL aborts on 1-choice deltas
+            for i = 1, #data.choices do
+                local choice = data.choices[i]
+                if choice == nil then
+                    break
+                end
                 if type(choice) == "table" and type(choice.delta) == "table" then
                     if type(choice.delta.content) == "string" then
                         core.table.insert(texts, choice.delta.content)

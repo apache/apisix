@@ -88,7 +88,11 @@ function _M.parse_sse_event(event, ctx, state)
                 result.raw_usage = usage
             end
             if type(resp.output) == "table" then
-                for _, item in ipairs(resp.output) do
+                for i = 1, #resp.output do
+                    local item = resp.output[i]
+                    if item == nil then
+                        break
+                    end
                     if type(item) == "table" and item.type == "function_call" then
                         result.has_tool_call = true
                         break
