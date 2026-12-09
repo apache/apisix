@@ -273,6 +273,8 @@ The v4 release notes should cover these user-visible changes:
 | api7/apisix-build-tools | `runtime-2.x` | Merged into `master` at the v4 release, next to the 1.x recipe. |
 | api7/apisix-nginx-module | `2.x` | `main` switches to 2.x at the v4 beta. |
 
+`apisix-v4-dev` starts from the 3.21.0 release, the baseline that v4 keeps parity with. It does not follow `master`: commits made on `master` after 3.21.0 are not merged into it as they land, and the branch is synced only after a new APISIX release is published, up to that release. Until then, the CI of `apisix-v4-dev` runs the tests of 3.21.0 and of the v4 changes; the tests added on `master` after 3.21.0 come in with the next sync.
+
 ## Planned work
 
 - **Public APIs for the Rust core.** The core request pipeline depends on them, so they come first. In apisix-nginx-module `2.x`, provide `ngx_http_apisix_api.h` with:
