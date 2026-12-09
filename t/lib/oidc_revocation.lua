@@ -19,6 +19,7 @@
 -- Plugin and a revoked cookie session, a login with Keycloak, and requests with a cookie.
 local http = require("resty.http")
 local json = require("cjson.safe")
+local redis = require("resty.redis")
 local keycloak = require("lib.keycloak")
 local test_admin = require("lib.test_admin").test
 
@@ -121,6 +122,33 @@ function _M.get(httpc, path, cookie)
 end
 
 
+-- puts the route and logs in: returns the cookie and an HTTP client, or nil, nil and an error
+function _M.start(session, extra)
+    local ok, err = _M.put_route(session, extra)
+    if not ok then
+        return nil, nil, err
+    end
+
+    return _M.login()
+end
+
+
+-- waits for `wait` seconds, which is past 75% of the rolling timeout of the session, where a
+-- request refreshes the session and hands out a cookie with a new session id; returns that
+-- cookie, or nil and an error
+function _M.refresh(httpc, cookie, wait)
+    ngx.sleep(wait)
+    local res, err = _M.get(httpc, "/uri", cookie)
+    if not res or res.status ~= 200 then
+        return nil, "refreshing request failed: " .. tostring(res and res.status or err)
+    end
+
+    local refreshed = _M.cookie(res)
+    assert(cookie ~= refreshed)
+    return refreshed
+end
+
+
 -- the status of a request with the cookie
 function _M.status(httpc, path, cookie)
     local res, err = _M.get(httpc, path, cookie)
@@ -129,6 +157,53 @@ function _M.status(httpc, path, cookie)
     end
 
     return res.status
+end
+
+
+-- a connection to Redis
+function _M.redis()
+    local red = redis:new()
+    red:set_timeout(1000)
+    assert(red:connect("127.0.0.1", 6379))
+    return red
+end
+
+
+-- deletes the keys with the prefix: the records of an earlier run may not have expired yet
+function _M.clear(red, prefix)
+    for _, key in ipairs(assert(red:keys(prefix .. "*"))) do
+        assert(red:del(key))
+    end
+end
+
+
+-- the number of revocation marks with the prefix; the keys also hold the records of the
+-- exchanges, which are "<time>:<key of the new session>", not the mark "1"
+function _M.marks(red, prefix)
+    local count = 0
+    for _, key in ipairs(assert(red:keys(prefix .. "*"))) do
+        if assert(red:get(key)) == "1" then
+            count = count + 1
+        end
+    end
+    return count
+end
+
+
+-- returns a function that lets Redis write again, or not: a Redis that is over its memory
+-- limit and does not evict still answers reads but rejects writes
+function _M.writes(red)
+    local maxmemory = assert(red:config("get", "maxmemory"))[2]
+    local policy = assert(red:config("get", "maxmemory-policy"))[2]
+    return function(allowed)
+        if allowed then
+            assert(red:config("set", "maxmemory", maxmemory))
+            assert(red:config("set", "maxmemory-policy", policy))
+        else
+            assert(red:config("set", "maxmemory-policy", "noeviction"))
+            assert(red:config("set", "maxmemory", 1))
+        end
+    end
 end
 
 
