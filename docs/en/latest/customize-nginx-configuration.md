@@ -61,3 +61,28 @@ nginx_config:
 ```
 
 Pay attention to the indent of `nginx_config` and sub indent of the sub entries, the incorrect indent may cause `./bin/apisix start` to fail to generate Nginx configuration in `conf/nginx.conf`.
+
+## Accept request-header names that NGINX considers invalid
+
+NGINX [rejects request-header names that it considers invalid](https://nginx.org/en/docs/http/ngx_http_core_module.html#ignore_invalid_headers) by default. A dot is invalid under this rule, so a header such as `X.Client.Version` can be discarded before APISIX Plugins or the Upstream receive it. `underscores_in_headers` affects underscores only and does not allow dots.
+
+Prefer changing the client integration to use a conventional header name with letters, digits, and hyphens. This avoids parsing differences among proxies, security devices, APISIX, and Upstream applications.
+
+If a fixed integration requires dotted header names, test the compatibility change in a non-production environment. Add the directive to the HTTP context:
+
+```yaml
+nginx_config:
+    http_configuration_snippet: |
+        ignore_invalid_headers off;
+```
+
+Validate and reload APISIX:
+
+```shell
+./bin/apisix test
+./bin/apisix reload
+```
+
+Confirm that `conf/nginx.conf` contains `ignore_invalid_headers off;`. Send the integration's real client request through the complete ingress path to a configured request-echo Upstream. Verify in the Upstream response or access log that the exact dotted header name and value were received. Reading an NGINX `$http_*` variable is not an equivalent test. A dotted name cannot be represented directly as a normal `$http_<name>` variable, and variable availability does not prove that the header was forwarded.
+
+This directive affects every HTTP Route on the APISIX instance and broadens the accepted header syntax. Verify any load balancer or proxy before APISIX, review downstream parsing behavior, and monitor rejected or ambiguous requests after rollout. To roll back, remove the directive, test and reload APISIX, and repeat the Upstream verification.
