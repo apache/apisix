@@ -2,20 +2,26 @@ name: Docker Standalone Test
 
 on:
   push:
-    branches: [master, 'release/**']
+    branches: [master, 'release/**', apisix-v4-dev]
     paths:
       - 'apisix/cli/ops.lua'
       - 'docker/debian-dev/**'
       - 't/cli/test_standalone_docker.sh'
       - 'Makefile'
+      - 'utils/install-dependencies.sh'
+      - 'ci/runtime.lock'
+      - 'ci/linux-install-runtime-2.sh'
       - '.github/workflows/docker-standalone.yml'
   pull_request:
-    branches: [master, 'release/**']
+    branches: [master, 'release/**', apisix-v4-dev]
     paths:
       - 'apisix/cli/ops.lua'
       - 'docker/debian-dev/**'
       - 't/cli/test_standalone_docker.sh'
       - 'Makefile'
+      - 'utils/install-dependencies.sh'
+      - 'ci/runtime.lock'
+      - 'ci/linux-install-runtime-2.sh'
       - '.github/workflows/docker-standalone.yml'
 
 concurrency:

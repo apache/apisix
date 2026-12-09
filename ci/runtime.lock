@@ -18,8 +18,9 @@
 # apisix-runtime 2.x that ngx_http_apisix_rs_module (rust/) is built against
 # and tested with: the apisix-runtime and apisix-runtime-dev packages of an
 # api7/apisix-build-tools release, pinned by version, SHA-256 and the ABI
-# fingerprint of that runtime build. ci/linux-install-runtime-2.sh reads it.
-# The fingerprint covers the target too, so each architecture has its own.
+# fingerprint of that runtime build. ci/linux-install-runtime-2.sh reads it,
+# and "make deps" installs apisix-runtime with it. The fingerprint covers the
+# target too, so each architecture has its own.
 APISIX_RUNTIME_2_VERSION=2.0.0-alpha.1
 APISIX_RUNTIME_2_ABI_AMD64=0461def0c455ffadf2eb62273c846e2e2612d56a7dc573ddb424ceb2a7af28ce
 APISIX_RUNTIME_2_DEB_SHA256_AMD64=f13ca07fbb5a05b9edbda8a6cd1454b2c3cb588943cb194b48c59b7198c4eac5
@@ -39,3 +40,15 @@ APISIX_RUNTIME_2_DEBUG_DEV_DEB_SHA256_AMD64=d90ed5083e3253e9cdef861b18f21b71a280
 APISIX_RUNTIME_2_DEBUG_ABI_ARM64=9b2ef26f4374290e2bbf6bfc9d7002b021fe3ad9c3e2ef6eae8b7635123e095e
 APISIX_RUNTIME_2_DEBUG_DEB_SHA256_ARM64=64ef00bcafd35e362bb5fb7ddab7e9928613db3c98a6aed7d98e8cecca57b265
 APISIX_RUNTIME_2_DEBUG_DEV_DEB_SHA256_ARM64=cb47a5887bb0958cff96e2801303cfe201738b6e27dc350a0daaceefed88f542
+
+# The apisix-runtime .rpm packages of the same release, which "make deps"
+# installs on RHEL 8 and 9 and the distributions rebuilt from them. Each has
+# its own ABI fingerprint.
+APISIX_RUNTIME_2_EL8_ABI_AMD64=fd2997432f9fee94e2a4964433e3fe2f55c4bda91ee2ba34380a67dc31044e08
+APISIX_RUNTIME_2_EL8_RPM_SHA256_AMD64=37a5be6a25189b1e8470a6672aec333eac188c6f6f65a71ceae722d737f46c09
+APISIX_RUNTIME_2_EL8_ABI_ARM64=01ddb73bbc1afc3163148a06a161612f5098e074344359a7b05305f8f85980c1
+APISIX_RUNTIME_2_EL8_RPM_SHA256_ARM64=014015b241b8c18a1fe8386ddd0eb3443a00710d0663613ece6f81596476b116
+APISIX_RUNTIME_2_EL9_ABI_AMD64=072aeb103aa07e860141489f5a9cc873195b4140e2c8612bbcc708c569a80c70
+APISIX_RUNTIME_2_EL9_RPM_SHA256_AMD64=e37c7a1603093e994e1230cc8650c6c9297f8bde27dba83a1ca2017ba98a524b
+APISIX_RUNTIME_2_EL9_ABI_ARM64=87c4918c04777e28f04cd381ae7e2a9058b8e4591e85948c1272ccbfc296ae69
+APISIX_RUNTIME_2_EL9_RPM_SHA256_ARM64=a9f75b1946e9b6cbc600851f9b9045b1a183f906bd0f850c09273463a6ec7a0d

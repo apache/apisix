@@ -53,6 +53,9 @@ IMAGE_NAME = apache/apisix
 ENV_APISIX_IMAGE_TAG_NAME  ?= $(IMAGE_NAME):$(VERSION)
 
 -include .requirements
+# apisix-v4-dev runs on the apisix-runtime 2.x release pinned in ci/runtime.lock.
+# "make deps" installs it, instead of the APISIX_RUNTIME of .requirements.
+-include ci/runtime.lock
 export
 
 ifneq ($(shell whoami), root)
@@ -236,7 +239,7 @@ reload: runtime
 
 .PHONY: install-runtime
 install-runtime:
-ifneq ($(ENV_RUNTIME_VER), $(APISIX_RUNTIME))
+ifneq ($(ENV_RUNTIME_VER), $(APISIX_RUNTIME_2_VERSION))
 	./utils/install-dependencies.sh
 	@sudo $(ENV_INSTALL) /usr/local/openresty/bin/openresty $(ENV_INST_BINDIR)/openresty
 endif
