@@ -27,6 +27,7 @@ publish.workspace = true
 crate-type = ["cdylib"]
 
 [dependencies]
+apisix-expr = { path = "../expr" }
 # nginx-sys must be a direct dependency, so that build.rs receives the include
 # paths and defines of apisix-runtime-dev as DEP_NGINX_INCLUDE and
 # DEP_NGINX_CFLAGS.
