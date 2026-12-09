@@ -241,7 +241,12 @@ reload: runtime
 install-runtime:
 ifneq ($(ENV_RUNTIME_VER), $(APISIX_RUNTIME_2_VERSION))
 	./utils/install-dependencies.sh
-	@sudo $(ENV_INSTALL) /usr/local/openresty/bin/openresty $(ENV_INST_BINDIR)/openresty
+# The apisix-runtime 2.x packages link /usr/bin/openresty to the runtime
+# already, and the install of uutils coreutils, the default on Ubuntu 26.04,
+# refuses to copy a file onto a link to it.
+	@if [ ! "$(ENV_INST_BINDIR)/openresty" -ef /usr/local/openresty/bin/openresty ]; then \
+		sudo $(ENV_INSTALL) /usr/local/openresty/bin/openresty $(ENV_INST_BINDIR)/openresty; \
+	fi
 endif
 
 .PHONY: uninstall-runtime
