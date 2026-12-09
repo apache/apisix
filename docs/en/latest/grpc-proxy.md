@@ -29,6 +29,41 @@ gRPC client -> APISIX -> gRPC/gRPCS server
 * `scheme`: the `scheme` of the route's upstream must be `grpc` or `grpcs`.
 * `uri`: format likes /service/method, Example：/helloworld.Greeter/SayHello
 
+### Upstream authority
+
+APISIX derives the gRPC upstream authority from the Upstream's `pass_host` setting:
+
+| `pass_host` | Upstream authority |
+| --- | --- |
+| `pass` (default) | The client request's `Host` value. |
+| `node` | The selected Upstream node's host or domain, including a non-default port. |
+| `rewrite` | The configured `upstream_host`; this field is required with `rewrite`. |
+
+For `grpcs`, the same value is also used as the upstream TLS server name. Set `pass_host: rewrite` and `upstream_host` when the authority and certificate name must differ from the client-facing host or selected node address:
+
+```json
+{
+  "scheme": "grpcs",
+  "pass_host": "rewrite",
+  "upstream_host": "grpc.example.com",
+  "type": "roundrobin",
+  "nodes": {
+    "192.0.2.10:50052": 1
+  }
+}
+```
+
+Custom OpenResty builds require an additional compatibility check. If you replace the bundled runtime, inspect `openresty -V`: when it reports `apisix-nginx-module`, APISIX sets the HTTP/2 `:authority` pseudo-header directly. Without the module, APISIX sets `Host` as the compatibility fallback; conforming gRPC servers use it when `:authority` is absent.
+
+For a custom build, verify the target binary and generated configuration instead of assuming a minimum module version:
+
+```shell
+openresty -V 2>&1 | grep -F "apisix-nginx-module"
+grep -n "grpc_set_header" conf/nginx.conf
+```
+
+Send a request through each intended `pass_host` mode and inspect the authority recorded by the gRPC upstream. An Admin API success only validates the resource; it does not prove what the target Runtime generated or what the upstream received.
+
 ### Example
 
 #### create proxying gRPC route

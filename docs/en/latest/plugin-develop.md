@@ -72,6 +72,14 @@ Once the plugins configuration is defined in `conf/config.yaml`, the new plugins
 
 :::
 
+## Apply plugin changes
+
+Choose the operation according to the files that changed. After updating an enabled plugin's main Lua file, install the same reviewed file on every APISIX node and call `PUT /apisix/admin/plugins/reload` on each node. The endpoint is node-local, and an HTTP `200` response with `done` means only that the node accepted the reload notification. Check the error log and send successful and rejected requests through the changed plugin before continuing the rollout.
+
+Changes to `config.yaml`, including the plugin list or `extra_lua_path`, require `apisix test` followed by `apisix reload`. Use `apisix reload` for helper Lua modules because the plugin reload endpoint does not clear every cached dependency in `package.loaded`. Changes to OpenResty modules, native libraries, environment variables, or initialization that cannot safely run again require the deployment's rolling-restart procedure.
+
+See [Hot reload](./terminology/plugin.md#hot-reload) for the complete reload matrix, lifecycle behavior, and rollback guidance.
+
 ## Writing plugins
 
 The [`example-plugin`](https://github.com/apache/apisix/blob/master/apisix/plugins/example-plugin.lua) plugin in this repo provides an example.

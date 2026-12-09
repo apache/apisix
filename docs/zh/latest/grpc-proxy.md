@@ -28,6 +28,41 @@ title: gRPC 代理
 * `scheme`: Route 对应的 Upstream 的 `scheme` 必须设置为 `grpc` 或者 `grpcs`
 * `uri`: 格式为 /service/method 如：/helloworld.Greeter/SayHello
 
+### 上游 authority
+
+APISIX 根据 Upstream 的 `pass_host` 配置生成 gRPC 上游 authority：
+
+| `pass_host` | 上游 authority |
+| --- | --- |
+| `pass`（默认） | 客户端请求的 `Host` 值。 |
+| `node` | 选中的上游节点主机名或域名；非默认端口也会包含在内。 |
+| `rewrite` | 配置的 `upstream_host`；使用 `rewrite` 时必须设置该字段。 |
+
+对于 `grpcs`，同一值还会作为上游 TLS 服务名称。当 authority 和证书名称需要与客户端主机名或节点地址不同时，设置 `pass_host: rewrite` 和 `upstream_host`：
+
+```json
+{
+  "scheme": "grpcs",
+  "pass_host": "rewrite",
+  "upstream_host": "grpc.example.com",
+  "type": "roundrobin",
+  "nodes": {
+    "192.0.2.10:50052": 1
+  }
+}
+```
+
+自定义 OpenResty 构建需要额外检查兼容性。如果替换了随 APISIX 提供的运行时，请检查 `openresty -V`：当输出包含 `apisix-nginx-module` 时，APISIX 会直接设置 HTTP/2 `:authority` 伪标头；不包含该模块时，APISIX 会设置 `Host` 作为兼容回退，符合规范的 gRPC 服务会在缺少 `:authority` 时使用该值。
+
+对于自定义构建，不要推测最低模块版本，应直接检查目标二进制和生成的配置：
+
+```shell
+openresty -V 2>&1 | grep -F "apisix-nginx-module"
+grep -n "grpc_set_header" conf/nginx.conf
+```
+
+分别使用计划采用的 `pass_host` 模式发送请求，并检查 gRPC 上游记录的 authority。Admin API 成功只代表资源通过校验，不能证明目标 Runtime 生成了什么配置，也不能证明上游实际收到了哪个值。
+
 ## 示例
 
 ### 创建代理 gRPC 的 Route
