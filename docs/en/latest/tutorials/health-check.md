@@ -36,6 +36,8 @@ Active health check mainly means that APISIX actively detects the survivability 
 
 When N consecutive probes sent to healthy node `A` fail, the node will be marked as unhealthy, and the unhealthy node will be ignored by APISIX's load balancer and cannot receive requests; if For an unhealthy node, if M consecutive probes are successful, the node will be re-marked as healthy and can be proxied.
 
+An `HTTPS` probe presents the client certificate that APISIX uses to proxy requests to the upstream: `upstream.tls.client_cert` and `upstream.tls.client_key`, or the `client` SSL object named by `upstream.tls.client_cert_id`. This lets you actively check an upstream that requires mutual TLS.
+
 ## Passive check
 
 Passive health check refers to judging whether the corresponding upstream node is healthy by judging the response status of the request forwarded from APISIX to the upstream node. Compared with the active health check, the passive health check method does not need to initiate additional probes, but it cannot sense the node status in advance, and there may be a certain amount of failed requests.

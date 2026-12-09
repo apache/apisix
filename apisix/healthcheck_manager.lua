@@ -22,6 +22,8 @@ local pairs    = pairs
 local tostring = tostring
 local core = require("apisix.core")
 local config_local   = require("apisix.core.config_local")
+local apisix_secret  = require("apisix.secret")
+local apisix_ssl     = require("apisix.ssl")
 local resource = require("apisix.resource")
 local upstream_utils = require("apisix.utils.upstream")
 local healthcheck
@@ -31,7 +33,7 @@ local jp = require("jsonpath")
 local config_util = require("apisix.core.config_util")
 
 local _M = {}
--- resource_path -> {version = ver, checker = checker, checks = checks}
+-- resource_path -> {version = ver, checker = checker, checks = checks, tls = tls}
 local working_pool = {}
 local waiting_pool = {}      -- resource_path -> resource_ver
 
@@ -83,6 +85,49 @@ local function compute_targets(up_conf)
 end
 
 
+-- Parse the client certificate that the proxy presents to this upstream, so that an
+-- active https check can also complete the handshake with an upstream that requires
+-- mutual TLS. The certificate is taken from `tls.client_cert`/`tls.client_key`, or
+-- from the `client` ssl object named by `tls.client_cert_id`, as on the proxy path
+-- (resolve_upstream_client_cert in apisix/init.lua, set_http_upstream_tls in
+-- apisix/upstream.lua). Returns the parsed certificate and key, nothing when the
+-- upstream has no client certificate, or nil, nil and an error.
+local function fetch_client_cert(up_conf)
+    local tls = up_conf.tls
+    if not (tls and (tls.client_cert or tls.client_cert_id)) then
+        return
+    end
+
+    local cert, key = tls.client_cert, tls.client_key
+    if tls.client_cert_id then
+        local router = require("apisix.router")
+        local upstream_ssl = router.router_ssl.get_by_id(tls.client_cert_id)
+        if not upstream_ssl or upstream_ssl.type ~= "client" then
+            return nil, nil, "ssl id [" .. tls.client_cert_id
+                        .. "] does not exist or its type is not 'client'"
+        end
+
+        upstream_ssl = apisix_secret.fetch_secrets(upstream_ssl, true)
+        cert, key = upstream_ssl.cert, upstream_ssl.key
+    end
+
+    -- the name is only used for logging
+    local name = get_healthchecker_name(up_conf)
+    local parsed_cert, err = apisix_ssl.fetch_cert(name, cert)
+    if not parsed_cert then
+        return nil, nil, "failed to parse client cert: " .. err
+    end
+
+    local parsed_key
+    parsed_key, err = apisix_ssl.fetch_pkey(name, key)
+    if not parsed_key then
+        return nil, nil, "failed to parse client key: " .. err
+    end
+
+    return parsed_cert, parsed_key
+end
+
+
 local function create_checker(up_conf)
     if not up_conf.checks then
         return nil
@@ -97,11 +142,23 @@ local function create_checker(up_conf)
         healthcheck = require("resty.healthcheck")
     end
 
+    local ssl_cert, ssl_key
+    if up_conf.checks.active.type == "https" then
+        local err
+        ssl_cert, ssl_key, err = fetch_client_cert(up_conf)
+        if err then
+            core.log.error("failed to get the client certificate of upstream ",
+                           up_conf.resource_key, " for the health check: ", err)
+        end
+    end
+
     local checker, err = healthcheck.new({
         name = get_healthchecker_name(up_conf),
         shm_name = healthcheck_shdict_name,
         checks = up_conf.checks,
         events_module = "resty.events",
+        ssl_cert = ssl_cert,
+        ssl_key = ssl_key,
     })
 
     if not checker then
@@ -274,11 +331,14 @@ function _M.fetch_node_status(checker, ip, port, hostname)
 end
 
 
-local function add_working_pool(resource_path, resource_ver, checker, checks)
+local function add_working_pool(resource_path, resource_ver, checker, checks, tls)
     working_pool[resource_path] = {
         version = resource_ver,
         checker = checker,
         checks = checks,
+        -- the checker holds the client certificate taken from `tls`, so a `tls`
+        -- change needs a new checker even when `checks` is unchanged
+        tls = tls,
     }
 end
 
@@ -362,7 +422,7 @@ local function timer_create_checker()
                 goto continue
             end
 
-            -- Reuse path: if a checker exists and the `checks` config is unchanged
+            -- Reuse path: if a checker exists and neither `checks` nor `tls` changed
             -- (only the nodes changed), reconcile its targets in place instead of
             -- rebuilding. Rebuilding leaves fetch_checker with no checker for the
             -- rebuild window (traffic then skips health filtering) and discards the
@@ -375,16 +435,17 @@ local function timer_create_checker()
                and not existing_checker.checker.dead
                and upstream.checks
                and core.table.deep_eq(existing_checker.checks, upstream.checks)
+               and core.table.deep_eq(existing_checker.tls, upstream.tls)
                and sync_checker_targets(existing_checker.checker, upstream) then
                 add_working_pool(resource_path, resource_ver, existing_checker.checker,
-                                 upstream.checks)
+                                 upstream.checks, upstream.tls)
                 core.log.info("reused checker with incremental targets: ",
                               tostring(existing_checker.checker), " for resource: ",
                               resource_path, " and version: ", resource_ver)
                 goto continue
             end
 
-            -- Rebuild path: checks changed (or no checker exists). delayed_clear()
+            -- Rebuild path: checks or tls changed (or no checker exists). delayed_clear()
             -- MUST run before create_checker() re-adds the targets -- the new checker
             -- shares the same shm target list, and add_target() only un-marks a
             -- target's purge_time when re-added *after* it was marked. Clearing first
@@ -418,7 +479,8 @@ local function timer_create_checker()
             -- Keep successful targets live, but let the existing version-mismatch
             -- path retry registration until all additions and removals succeed.
             local reconciled_ver = targets_complete and resource_ver or nil
-            add_working_pool(resource_path, reconciled_ver, checker, upstream.checks)
+            add_working_pool(resource_path, reconciled_ver, checker, upstream.checks,
+                             upstream.tls)
             if existing_checker then
                 existing_checker.checker.dead = true
                 existing_checker.checker:stop()
