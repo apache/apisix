@@ -41,7 +41,7 @@ Each category is labeled with its goals. A category can have more than one; the 
 
 ## Development approach and quality requirements
 
-V4 is developed on a branch of the community repository, replacing one module at a time in small steps. Each PR is delivered on its own and carries its own quality; we do not rush a large batch of changes and then run one big regression at the end. The branch is synced with the main branch regularly, and behavior fixes made on the main branch after 3.21.0 (Consumer rewrite order, Stream worker respawn, log TLS and compressed bodies, and so on) come in with each sync.
+V4 is developed on a branch of the community repository, replacing one module at a time in small steps. Each PR is delivered on its own and carries its own quality; we do not rush a large batch of changes and then run one big regression at the end. The branch starts from 3.21.0 and is synced with the main branch only after each new APISIX release; behavior fixes made on the main branch after 3.21.0 (Consumer rewrite order, Stream worker respawn, log TLS and compressed bodies, and so on) come in with these syncs.
 
 - **Low-level refactoring**: passes the existing end-to-end (E2E) test cases. Historical unit tests that are tied to the Lua implementation can be rewritten along with the refactoring.
 - **New features**: pass the existing test cases and add new test cases that cover the feature.

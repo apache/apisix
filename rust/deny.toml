@@ -1,0 +1,66 @@
+#
+# Licensed to the Apache Software Foundation (ASF) under one or more
+# contributor license agreements.  See the NOTICE file distributed with
+# this work for additional information regarding copyright ownership.
+# The ASF licenses this file to You under the Apache License, Version 2.0
+# (the "License"); you may not use this file except in compliance with
+# the License.  You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+
+# cargo-deny policy for the Rust workspace. CI runs
+#
+#   cargo deny --manifest-path rust/Cargo.toml --locked check
+#
+# Changing a list below is a supply-chain decision: say why in the pull
+# request.
+
+[graph]
+# The targets that the module is built for.
+targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]
+
+[advisories]
+version = 2
+# Any RustSec advisory, including unmaintained and unsound crates, fails the
+# check. Ignore one only with an issue that tracks its removal.
+ignore = []
+yanked = "deny"
+
+[licenses]
+version = 2
+# The licenses of the dependencies, all in category A of the ASF 3rd party
+# license policy (https://www.apache.org/legal/resolved.html). Allowing
+# another license needs the same review.
+allow = ["Apache-2.0", "BSD-3-Clause", "ISC", "MIT", "Unicode-3.0"]
+confidence-threshold = 0.93
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+# The workspace crates depend on each other by path.
+allow-wildcard-paths = true
+# nginx and Lua use the OpenSSL of apisix-runtime, and Rust code uses rustls.
+# A second OpenSSL, or BoringSSL, in the same process would clash with it.
+deny = [
+    # OpenSSL bindings, and the OpenSSL that openssl-src builds.
+    "openssl",
+    "openssl-sys",
+    "openssl-src",
+    # Uses OpenSSL on Linux.
+    "native-tls",
+    # BoringSSL.
+    "boring",
+    "boring-sys",
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

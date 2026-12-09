@@ -1,8 +1,10 @@
 name: Rust Module
 
 # Build ngx_http_apisix_rs_module.so (rust/) against apisix-runtime-dev from
-# the apisix-runtime 2.x release pinned in ci/runtime.lock, then check that
-# nginx of that runtime loads it.
+# the apisix-runtime 2.x release pinned in ci/runtime.lock, check that nginx
+# of that runtime loads it, and run the tests of the Rust workspace. Check the
+# dependencies of the workspace with cargo-deny (rust/deny.toml) and
+# cargo-audit.
 
 on:
   push:
@@ -55,3 +57,26 @@ jobs:
 
       - name: Check the module
         run: ./ci/rust-module-check.sh
+
+      - name: Test the Rust workspace
+        env:
+          NGINX_BUILD_DIR: /usr/local/openresty/dev/nginx/objs
+        run: cargo test --locked --workspace --manifest-path rust/Cargo.toml
+
+  supply-chain:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install cargo-deny and cargo-audit
+        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        with:
+          tool: cargo-deny@0.22.3,cargo-audit@0.23.0
+
+      - name: Check advisories, bans, licenses and sources
+        run: cargo deny --manifest-path rust/Cargo.toml --locked check
+
+      - name: Audit Cargo.lock
+        run: cargo audit --file rust/Cargo.lock

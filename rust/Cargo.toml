@@ -20,10 +20,15 @@
 # ci/runtime.lock and "make rust-module").
 [workspace]
 resolver = "2"
-members = ["module"]
+members = ["module", "expr"]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0"
 publish = false
+
+# Unwind, so that the module can catch a panic at each callback from nginx
+# or Lua and fail only the request, instead of aborting the worker.
+[profile.release]
+panic = "unwind"
