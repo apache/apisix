@@ -310,7 +310,7 @@ plugins:
 
 ## 热加载
 
-要在 APISIX 运行期间重新加载已启用插件的主 Lua 文件，请通过 [Admin API](../admin-api.md) 发送请求：
+如果只修改了已启用插件的主 Lua 文件，可以在 APISIX 运行期间通过 [Admin API](../admin-api.md) 重新加载插件：
 
 :::note
 
@@ -326,11 +326,11 @@ admin_key=$(yq '.deployment.admin.admin_key[0].key' conf/config.yaml | sed 's/"/
 curl http://127.0.0.1:9180/apisix/admin/plugins/reload -H "X-API-KEY: $admin_key" -X PUT
 ```
 
-该接口只会重载收到请求的 APISIX 节点。在多节点部署中，需要先向每个节点安装相同的插件制品，再明确调用各节点的 Admin API。通过负载均衡后的 Admin API 发送一次请求，并不能证明所有节点都已更新。
+该接口只会在收到请求的 APISIX 节点上重新加载插件。如果部署了多个节点，请在每个节点安装同一版本的插件文件，再逐个调用节点的 Admin API。通过负载均衡器发送一次请求，无法确认所有节点都已完成更新。
 
-接口返回 HTTP `200` 和 `done`，仅表示该节点已接受重载通知。Worker 会异步处理通知。确认重载成功前，需要检查错误日志，并发送实际请求验证修改后的插件。
+看到 HTTP `200` 和响应体中的 `done` 时，只能确认节点已接受重载通知。工作进程会异步处理通知。请检查错误日志，再发送实际请求，确认修改后的插件已生效。
 
-有关其他类型变更的操作以及发布和回滚步骤，请参阅[应用插件变更](../plugin-develop.md#应用插件变更)。
+如果修改了其他文件，或需要分批更新、回滚插件，请参阅[应用插件变更](../plugin-develop.md#应用插件变更)。
 
 :::note 注意
 

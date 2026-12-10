@@ -30,15 +30,15 @@ title: gRPC 代理
 
 ### 上游 authority
 
-APISIX 根据 Upstream 的 `pass_host` 配置生成 gRPC 上游 authority：
+APISIX 根据上游配置中的 `pass_host` 决定转发 gRPC 请求时使用的 authority：
 
 | `pass_host` | 上游 authority |
 | --- | --- |
-| `pass`（默认） | 客户端请求的 `Host` 值。 |
-| `node` | 选中的上游节点主机名或域名；非默认端口也会包含在内。 |
-| `rewrite` | 配置的 `upstream_host`；使用 `rewrite` 时必须设置该字段。 |
+| `pass`（默认） | 沿用客户端请求中的 `Host`。 |
+| `node` | 使用所选上游节点的主机地址。端口不是默认值时，也会带上端口。 |
+| `rewrite` | 使用 `upstream_host` 指定的值。选择此模式时，必须设置 `upstream_host`。 |
 
-对于 `grpcs`，APISIX 还会将选定的主机值用于 `grpc_ssl_name`。启用证书验证时，NGINX 使用该名称验证上游证书。若要在 TLS 握手中发送该名称，还需要启用 [`grpc_ssl_server_name`](https://nginx.org/en/docs/http/ngx_http_grpc_module.html#grpc_ssl_server_name)，该指令默认关闭。当 authority 和证书名称需要与客户端主机名或节点地址不同时，设置 `pass_host: rewrite` 和 `upstream_host`：
+使用 `grpcs` 时，APISIX 也会将按上述规则选出的主机名用作 `grpc_ssl_name`。启用证书验证后，NGINX 会用这个名称校验上游证书。如果还要在 TLS 握手中把该名称作为 SNI 发送，则需要启用默认关闭的 [`grpc_ssl_server_name`](https://nginx.org/en/docs/http/ngx_http_grpc_module.html#grpc_ssl_server_name) 指令。如果发往上游的 authority 和校验证书所用的名称需要与客户端请求中的主机名或上游节点地址不同，请将 `pass_host` 设为 `rewrite`，并通过 `upstream_host` 指定所需名称：
 
 ```json
 {
@@ -52,16 +52,16 @@ APISIX 根据 Upstream 的 `pass_host` 配置生成 gRPC 上游 authority：
 }
 ```
 
-自定义 OpenResty 构建需要额外检查兼容性。如果替换了随 APISIX 提供的运行时，请检查 `openresty -V`：当输出包含 `apisix-nginx-module` 时，APISIX 会直接设置 HTTP/2 `:authority` 伪标头；不包含该模块时，APISIX 会设置 `Host` 作为兼容回退，符合规范的 gRPC 服务会在缺少 `:authority` 时使用该值。
+如果使用自行编译的 OpenResty，请检查 `openresty -V` 的输出。若输出包含 `apisix-nginx-module`，APISIX 会直接设置 HTTP/2 的 `:authority` 伪标头。若未包含该模块，APISIX 会改用 `Host` 标头。遵循 gRPC 规范的服务在收到不含 `:authority` 的请求时会使用 `Host`。
 
-对于自定义构建，不要推测最低模块版本，应直接检查目标二进制和生成的配置：
+模块版本号不足以判断实际行为。请检查部署使用的 OpenResty 程序及生成的 NGINX 配置：
 
 ```shell
 openresty -V 2>&1 | grep -F "apisix-nginx-module"
 grep -n "grpc_set_header" conf/nginx.conf
 ```
 
-分别使用计划采用的 `pass_host` 模式发送请求，并检查 gRPC 上游记录的 authority。Admin API 成功只代表资源通过校验，不能证明目标 Runtime 生成了什么配置，也不能证明上游实际收到了哪个值。
+用每种计划启用的 `pass_host` 模式各发送一次请求，查看上游 gRPC 服务记录的 authority。Admin API 返回成功只表示资源通过了校验。实际生成的配置和上游收到的值需要分别确认。
 
 ## 示例
 
