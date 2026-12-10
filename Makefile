@@ -456,9 +456,28 @@ test: runtime
 
 ### rust-module : Build ngx_http_apisix_rs_module.so against apisix-runtime-dev
 APISIX_RUNTIME_DEV ?= /usr/local/openresty/dev
+# nginx-sys regenerates its bindings only when the mtime of objs/Makefile or
+# objs/ngx_auto_config.h moves forward, and dpkg installs them with the build
+# time of the package. So that another apisix-runtime-dev in the same place,
+# such as apisix-runtime-debug-dev, does not leave stale bindings behind,
+# RUST_RUNTIME_ABI_STAMP records the ABI fingerprint that rust/target was built
+# against. When the installed one differs, nginx-sys is cleaned, and cargo
+# rebuilds it and what uses it.
+RUST_RUNTIME_ABI_STAMP := rust/target/apisix-runtime-dev.abi
 .PHONY: rust-module
 rust-module:
 	@$(call func_echo_status, "$@ -> [ Start ]")
+	@abi=$$(sed -n 's/.*"abi_fingerprint": "\([0-9a-f]*\)".*/\1/p' $(APISIX_RUNTIME_DEV)/build-manifest.json); \
+	if [ -z "$$abi" ]; then \
+		echo "no ABI fingerprint in $(APISIX_RUNTIME_DEV)/build-manifest.json" >&2; \
+		exit 1; \
+	fi; \
+	if [ "$$abi" != "$$(cat $(RUST_RUNTIME_ABI_STAMP) 2>/dev/null)" ]; then \
+		echo "building against apisix-runtime-dev ABI $$abi: cleaning nginx-sys to regenerate its bindings"; \
+		cargo clean --locked -p nginx-sys --manifest-path rust/Cargo.toml && \
+		cargo clean --locked --release -p nginx-sys --manifest-path rust/Cargo.toml && \
+		mkdir -p rust/target && echo "$$abi" > $(RUST_RUNTIME_ABI_STAMP); \
+	fi
 	NGINX_BUILD_DIR=$(APISIX_RUNTIME_DEV)/nginx/objs cargo build --release --locked --manifest-path rust/Cargo.toml
 	cp rust/target/release/libngx_http_apisix_rs_module.so rust/target/release/ngx_http_apisix_rs_module.so
 	@$(call func_echo_success_status, "$@ -> [ Done ]")

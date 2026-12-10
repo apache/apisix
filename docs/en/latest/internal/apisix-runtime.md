@@ -210,6 +210,8 @@ make rust-module                 # builds rust/target/release/ngx_http_apisix_rs
 
 `make rust-module` builds against `/usr/local/openresty/dev`, or against the directory in `APISIX_RUNTIME_DEV` if it is set.
 
+nginx-sys regenerates its bindings only when one of its environment variables, such as `NGINX_BUILD_DIR`, changes, or when `objs/Makefile` or `objs/ngx_auto_config.h` gets a newer mtime. Installing another apisix-runtime-dev in the same place, such as apisix-runtime-debug-dev in place of apisix-runtime-dev, does neither: dpkg gives each file the build time of the package. A module built with stale bindings still carries the old fingerprint, so nginx refuses to load it. So `make rust-module` writes the fingerprint that it builds against to `rust/target/apisix-runtime-dev.abi`. When the installed apisix-runtime-dev has another fingerprint, it first runs `cargo clean -p nginx-sys` for the dev and release profiles, and cargo then regenerates the bindings and rebuilds the crates that use them. With the same fingerprint, the build stays incremental. `cargo build` and `cargo test` do not check the fingerprint, so after installing another apisix-runtime-dev, run `make rust-module` before them.
+
 `ci/rust-module-check.sh` verifies that:
 
 - the module exports only its module symbols and `apisix_rs_*` functions;
@@ -228,7 +230,7 @@ A change that needs a new patch or a change to a C module starts in the runtime 
 2. **Merge it there, then publish a pre-release.** apisix-build-tools pins apisix-nginx-module by commit in `runtime-2/sources.lock`.
 3. **Update this repository.** Update `ci/runtime.lock` here, in the same pull request as any Rust change that needs the new runtime.
 
-When the installed apisix-runtime-dev changes, nginx-sys regenerates its bindings. A module built with stale bindings still carries the old fingerprint, so nginx refuses to load it. Run `cargo clean` and build again.
+When the installed apisix-runtime-dev has a new fingerprint, `make rust-module` regenerates the bindings, as described in [Building the module](#building-the-module).
 
 ## Rules for the Rust code
 
