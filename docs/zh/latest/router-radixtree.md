@@ -55,9 +55,9 @@ title: 路由 RadixTree
 
 完全匹配 -> 深度前缀匹配
 
-使用默认的 `radixtree_host_uri` 路由器时，路径优先级只在同一个路由器分组内比较。APISIX 会先查找 `host` 或 `hosts` 与请求匹配的路由；只有该分组没有匹配项时，才回退到未配置主机的路由。如果路由配置了 `service_id` 且自身未配置主机，它会继承服务的 `hosts`，并参与主机分组的匹配。
+使用默认路由器 `radixtree_host_uri` 时，APISIX 会先在 `host` 或 `hosts` 与请求主机名匹配的路由中查找符合路径条件的路由。只有这一步没有找到匹配项，才会查找未指定主机名的路由。如果路由设置了 `service_id`，但没有指定主机名，它会继承服务的 `hosts`，并按这些主机名参与匹配。
 
-例如，一条主机为 `api.example.com`、URI 为 `/anything/*` 的路由，会优先处理该主机发往 `/anything/demo` 的请求，即使另一条未配置主机的路由使用了精确 URI `/anything/demo`。当请求使用其他主机时，主机分组没有匹配项，APISIX 才会回退到未配置主机的精确路由。因此，主机路由与纯 URI 路由之间不会进行全局路径精确度比较。
+例如，有两条路由：一条匹配主机名 `api.example.com` 和路径 `/anything/*`，另一条不限制主机名，精确匹配路径 `/anything/demo`。当请求为 `GET /anything/demo` 且主机名为 `api.example.com` 时，第一条路由优先匹配。换成其他主机名后，请求会匹配第二条路由。
 
 以下是规则：
 
