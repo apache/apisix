@@ -49,6 +49,9 @@ jobs:
           sudo ./ci/${{ matrix.os_name }}_runner.sh before_install
           sudo ./ci/${{ matrix.os_name }}_runner.sh do_install
 
+      - name: Build ngx_http_apisix_rs_module
+        run: make rust-module
+
       - name: Run test cases
         run: |
           ./ci/tars-ci.sh run_case

@@ -266,6 +266,16 @@ install: runtime
 	$(ENV_INSTALL) conf/debug.yaml /usr/local/apisix/conf/debug.yaml
 	$(ENV_INSTALL) conf/cert/* /usr/local/apisix/conf/cert/
 
+	# ngx_http_apisix_rs_module, built by "make rust-module". The CLI loads it
+	# unless apisix.enable_rust_module is false.
+	$(ENV_INSTALL) -d /usr/local/apisix/modules/
+	@if [ -f modules/ngx_http_apisix_rs_module.so ]; then \
+		$(ENV_INSTALL) modules/ngx_http_apisix_rs_module.so /usr/local/apisix/modules/; \
+	else \
+		echo "modules/ngx_http_apisix_rs_module.so is not built: run make rust-module first," \
+			"or set apisix.enable_rust_module to false"; \
+	fi
+
 	# directories listed in alphabetical order
 	$(ENV_INSTALL) -d $(ENV_INST_LUADIR)/apisix
 	$(ENV_INSTALL) apisix/*.lua $(ENV_INST_LUADIR)/apisix/
@@ -310,6 +320,9 @@ install: runtime
 
 	$(ENV_INSTALL) -d $(ENV_INST_LUADIR)/apisix/inspect
 	$(ENV_INSTALL) apisix/inspect/*.lua $(ENV_INST_LUADIR)/apisix/inspect/
+
+	$(ENV_INSTALL) -d $(ENV_INST_LUADIR)/apisix/native
+	$(ENV_INSTALL) apisix/native/*.lua $(ENV_INST_LUADIR)/apisix/native/
 
 	$(ENV_INSTALL) -d $(ENV_INST_LUADIR)/apisix/plugins
 	$(ENV_INSTALL) apisix/plugins/*.lua $(ENV_INST_LUADIR)/apisix/plugins/
@@ -454,7 +467,7 @@ test: runtime
 	@$(call func_echo_success_status, "$@ -> [ Done ]")
 
 
-### rust-module : Build ngx_http_apisix_rs_module.so against apisix-runtime-dev
+### rust-module : Build ngx_http_apisix_rs_module.so against apisix-runtime-dev into modules/
 APISIX_RUNTIME_DEV ?= /usr/local/openresty/dev
 # nginx-sys regenerates its bindings only when the mtime of objs/Makefile or
 # objs/ngx_auto_config.h moves forward, and dpkg installs them with the build
@@ -480,6 +493,9 @@ rust-module:
 	fi
 	NGINX_BUILD_DIR=$(APISIX_RUNTIME_DEV)/nginx/objs cargo build --release --locked --manifest-path rust/Cargo.toml
 	cp rust/target/release/libngx_http_apisix_rs_module.so rust/target/release/ngx_http_apisix_rs_module.so
+	# install replaces the file, so that an nginx that loaded the old one keeps it
+	$(ENV_INSTALL) -d modules
+	$(ENV_INSTALL) rust/target/release/libngx_http_apisix_rs_module.so modules/ngx_http_apisix_rs_module.so
 	@$(call func_echo_success_status, "$@ -> [ Done ]")
 
 

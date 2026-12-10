@@ -64,8 +64,9 @@ else
     # APISIX v4 runs on apisix-runtime 2.x, pinned in ci/runtime.lock. CI
     # installs its debug build, as it did with 1.x: some tests check the debug
     # logs of nginx and its C modules, which only an nginx built with
-    # --with-debug writes. The tests do not need apisix-runtime-debug-dev.
-    ./ci/linux-install-runtime-2.sh apisix-runtime-debug
+    # --with-debug writes. The tests load ngx_http_apisix_rs_module, which
+    # "make rust-module" builds against apisix-runtime-debug-dev.
+    ./ci/linux-install-runtime-2.sh apisix-runtime-debug apisix-runtime-debug-dev
 fi
 
 # patch lua-resty-events

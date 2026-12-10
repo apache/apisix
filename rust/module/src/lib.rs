@@ -22,13 +22,15 @@
 //! appends the ABI fingerprint of its headers to the module signature, so
 //! nginx refuses to load this module into a runtime it was not built for.
 //!
-//! For now the module only registers itself and tells Lua which version and
-//! ABI it was built for: `require("apisix.rs")` returns `{ version, abi }`.
-//! It also carries the shared expression library, apisix-expr, which nothing
-//! calls yet.
+//! For now the module registers itself and tells Lua which version and ABI
+//! it was built for: `require("apisix.rs")` returns `{ version, abi }`. It
+//! also exports the shared expression library, apisix-expr, to Lua through
+//! the `apisix_rs_expr_*` functions (see `expr.rs`).
 
 use std::ffi::{c_char, c_void};
 use std::ptr;
+
+mod expr;
 
 use ngx::ffi::{
     ngx_conf_t, ngx_http_module_t, ngx_int_t, ngx_module_t, ngx_uint_t, NGX_APISIX_ABI,
@@ -62,13 +64,6 @@ pub static mut ngx_http_apisix_rs_module: ngx_module_t = ngx_module_t {
 ngx::ngx_modules!(ngx_http_apisix_rs_module);
 
 unsafe extern "C" fn postconfiguration(cf: *mut ngx_conf_t) -> ngx_int_t {
-    // Keep apisix-expr linked into the module until its callers move here:
-    // only the addresses of its entry points are taken, so none of its code
-    // runs.
-    std::hint::black_box((
-        apisix_expr::Expr::compile as fn(&_) -> _,
-        apisix_expr::Expr::eval as fn(&_, &_) -> _,
-    ));
     apisix_rs_register_lua(cf)
 }
 

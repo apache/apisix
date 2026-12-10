@@ -102,3 +102,5 @@ ci/pod/otelcol-contrib/data-otlp.json
 t/plugin/__pycache__/
 # Rust build output
 rust/target
+# ngx_http_apisix_rs_module.so, built by make rust-module
+/modules/

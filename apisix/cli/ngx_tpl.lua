@@ -18,6 +18,9 @@
 return [=[
 # Configuration File - Nginx Server Configs
 # This is a read-only file, do not try to modify it.
+{% if rust_module_path then %}
+load_module {* rust_module_path *};
+{% end %}
 {% if user and user ~= '' then %}
 user {* user *};
 {% end %}

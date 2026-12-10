@@ -19,7 +19,7 @@ local core          = require("apisix.core")
 local config_util   = require("apisix.core.config_util")
 local enable_debug  = require("apisix.debug").enable_debug
 local wasm          = require("apisix.wasm")
-local expr          = require("resty.expr.v1")
+local apisix_expr   = require("apisix.native.expr")
 local secret        = require("apisix.secret")
 
 local ngx           = ngx
@@ -551,9 +551,9 @@ local function meta_filter(ctx, plugin_name, plugin_conf)
     local ex, ok, err
     if ctx then
         ex, err = expr_lrucache(plugin_name .. ctx.conf_type .. ctx.conf_id,
-                                 ctx.conf_version, expr.new, filter)
+                                 ctx.conf_version, apisix_expr.new, filter)
     else
-        ex, err = expr.new(filter)
+        ex, err = apisix_expr.new(filter)
     end
     if not ex then
         core.log.warn("failed to get the 'vars' expression: ", err ,
@@ -1063,7 +1063,7 @@ local function check_single_plugin_schema(name, plugin_conf, schema_type, skip_d
 
         if plugin_conf._meta then
             if plugin_conf._meta.filter then
-                ok, err = expr.new(plugin_conf._meta.filter)
+                ok, err = apisix_expr.validate(plugin_conf._meta.filter)
                 if not ok then
                     return nil, "failed to validate the 'vars' expression: " .. err
                 end

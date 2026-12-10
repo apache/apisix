@@ -14,7 +14,7 @@
 -- See the License for the specific language governing permissions and
 -- limitations under the License.
 --
-local expr = require("resty.expr.v1")
+local apisix_expr = require("apisix.native.expr")
 local core = require("apisix.core")
 local apisix_upstream = require("apisix.upstream")
 local resource = require("apisix.admin.resource")
@@ -134,7 +134,7 @@ local function check_conf(id, conf, need_id, schema, opts)
     end
 
     if conf.vars then
-        ok, err = expr.new(conf.vars)
+        ok, err = apisix_expr.validate(conf.vars)
         if not ok then
             return nil, {error_msg = "failed to validate the 'vars' expression: " .. err}
         end

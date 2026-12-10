@@ -19,7 +19,7 @@ local radixtree = require("resty.radixtree")
 local router = require("apisix.utils.router")
 local service_fetch = require("apisix.http.service").get
 local core = require("apisix.core")
-local expr = require("resty.expr.v1")
+local apisix_expr = require("apisix.native.expr")
 local plugin_checker = require("apisix.plugin").plugin_checker
 local event = require("apisix.core.event")
 local ipairs = ipairs
@@ -58,6 +58,17 @@ function _M.create_radixtree_uri_router(routes, uri_routes, with_parameter)
                 filter_fun = filter_fun()
             end
 
+            local vars = route.value.vars
+            if vars and apisix_expr.active() then
+                filter_fun, err = apisix_expr.radixtree_filter(vars, filter_fun)
+                if not filter_fun then
+                    core.log.error("failed to compile the 'vars' expression: ", err,
+                                   " route id: ", route.value.id)
+                    goto CONTINUE
+                end
+                vars = nil
+            end
+
             local hosts = route.value.hosts or route.value.host
             if not hosts and route.value.service_id then
                 local service = service_fetch(route.value.service_id)
@@ -78,7 +89,7 @@ function _M.create_radixtree_uri_router(routes, uri_routes, with_parameter)
                 hosts = hosts,
                 remote_addrs = route.value.remote_addrs
                                or route.value.remote_addr,
-                vars = route.value.vars,
+                vars = vars,
                 filter_fun = filter_fun,
                 handler = function (api_ctx, match_opts)
                     api_ctx.matched_params = nil
@@ -124,7 +135,7 @@ local function check_route(route)
     end
 
     if route.vars then
-        ok, err = expr.new(route.vars)
+        ok, err = apisix_expr.validate(route.vars)
         if not ok then
             return nil, "failed to validate the 'vars' expression: " .. err
         end
