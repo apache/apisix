@@ -2843,9 +2843,13 @@ coraza-waf: configure_failed:
             assert(code < 300, body)
             ngx.sleep(0.5)
             local function show(label, res)
-                ngx.say(label, ": ", res.status, " ", res.headers["X-WAF-status"], " ",
-                        res.headers["X-WAF-rule-ids"], " ", res.headers["X-WAF-error"], " ",
-                        res.status ~= 200 and res.body:gsub("%s+$", ""):sub(1, 40) or "")
+                local line = label .. ": " .. res.status .. " " .. tostring(res.headers["X-WAF-status"])
+                             .. " " .. tostring(res.headers["X-WAF-rule-ids"]) .. " "
+                             .. tostring(res.headers["X-WAF-error"])
+                if res.status ~= 200 and res.body ~= "" then
+                    line = line .. " " .. res.body:gsub("%s+$", ""):sub(1, 40)
+                end
+                ngx.say(line)
             end
             local plain = {["User-Agent"] = "curl/8.0", Accept = "*/*", Host = "localhost"}
             show("clean", waf.request("/hello", {headers = plain}))
@@ -2862,10 +2866,10 @@ coraza-waf: configure_failed:
         }
     }
 --- response_body
-clean: 200 pass nil nil 
+clean: 200 pass nil nil
 scanner: 403 blocked 10941 nil {"error_msg":"blocked by WAF"}
 SQL injection: 403 blocked true true true
-rejected_code: 418 blocked 10941 nil 
+rejected_code: 418 blocked 10941 nil
 --- no_error_log
 [error]
 
