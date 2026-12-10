@@ -21,9 +21,12 @@
 //! the garbage collector frees it. To evaluate the rule, Lua passes one slot
 //! per variable of the rule, in the order of [`Expr::variables`], all of
 //! them unfetched at first. When the evaluation reads a variable whose slot
-//! is unfetched, [`apisix_rs_expr_eval`] returns [`EVAL_NEED`] with the index
+//! is unfetched, [`apisix_rs_expr_eval`] returns [`EVAL_NEED`] plus the index
 //! of that variable. Lua reads the variable from `ctx.var`, which may yield,
-//! fills in its slot and calls again.
+//! fills in its slot and calls again. [`apisix_rs_expr_eval1`] takes the
+//! first variable as arguments instead, so that a rule that it decides takes
+//! one call and no slots: LuaJIT's interpreter, which runs most of the
+//! router, makes every write to a slot costly.
 //!
 //! The evaluation has no side effects, so each call starts from the
 //! beginning of the rule. A rule that reads k variables takes k + 1 calls,
@@ -46,7 +49,7 @@ use apisix_expr::{Context, Expr, Value};
 pub const EVAL_FALSE: c_int = 0;
 /// [`apisix_rs_expr_eval`]: the rule is true.
 pub const EVAL_TRUE: c_int = 1;
-/// [`apisix_rs_expr_eval`]: fill in the slot of the variable `*need`.
+/// [`apisix_rs_expr_eval`]: `EVAL_NEED + i` asks for the variable `i`.
 pub const EVAL_NEED: c_int = 2;
 /// [`apisix_rs_expr_eval`]: the evaluation failed, see [`apisix_rs_expr_errmsg`].
 pub const EVAL_ERROR: c_int = -1;
@@ -240,21 +243,41 @@ pub unsafe extern "C" fn apisix_rs_expr_var(
     }
 }
 
-/// Evaluates a rule with the variables in `values`, which has one slot per
-/// variable of the rule. Returns [`EVAL_TRUE`], [`EVAL_FALSE`],
-/// [`EVAL_NEED`] with the index of the variable to fill in at `*need`, or
-/// [`EVAL_ERROR`].
+/// The return code of an evaluation: its result, [`EVAL_ERROR`], or
+/// [`EVAL_NEED`] plus the index of the variable that it needs.
+fn result_code<E: Display>(result: Result<bool, E>, need: Option<usize>) -> c_int {
+    if let Some(index) = need {
+        return match c_int::try_from(index) {
+            Ok(i) if i <= c_int::MAX - EVAL_NEED => EVAL_NEED + i,
+            _ => {
+                set_error("too many variables");
+                EVAL_ERROR
+            }
+        };
+    }
+    match result {
+        Ok(true) => EVAL_TRUE,
+        Ok(false) => EVAL_FALSE,
+        Err(err) => {
+            set_error(err);
+            EVAL_ERROR
+        }
+    }
+}
+
+/// Evaluates the rule `handle` with the slots `values`. Returns
+/// [`EVAL_TRUE`], [`EVAL_FALSE`], [`EVAL_NEED`] plus the index of the
+/// variable to fill in, or [`EVAL_ERROR`].
 ///
 /// # Safety
 ///
-/// `handle` must be a live rule from [`apisix_rs_expr_compile`], `values`
-/// must point to `n` valid [`RawValue`]s, and `need` must be writable.
+/// `handle` must be a live rule from [`apisix_rs_expr_compile`], and
+/// `values` must point to `n` valid [`RawValue`]s.
 #[no_mangle]
 pub unsafe extern "C" fn apisix_rs_expr_eval(
     handle: *const Handle,
     values: *const RawValue,
     n: usize,
-    need: *mut usize,
 ) -> c_int {
     guard(EVAL_ERROR, || {
         let handle = &*handle;
@@ -277,18 +300,68 @@ pub unsafe extern "C" fn apisix_rs_expr_eval(
             need: Cell::new(None),
         };
         let result = handle.expr.eval(&slots);
-        if let Some(index) = slots.need.get() {
-            *need = index;
-            return EVAL_NEED;
-        }
-        match result {
-            Ok(true) => EVAL_TRUE,
-            Ok(false) => EVAL_FALSE,
-            Err(err) => {
-                set_error(err);
-                EVAL_ERROR
+        result_code(result, slots.need.get())
+    })
+}
+
+/// The variables of an evaluation that has only the first one.
+struct First<'a> {
+    names: &'a [Box<str>],
+    first: RawValue,
+    need: Cell<Option<usize>>,
+}
+
+impl Context for First<'_> {
+    fn get(&self, name: &str) -> Option<Value<'_>> {
+        let index = self.names.iter().position(|n| &**n == name)?;
+        if index != 0 {
+            if self.need.get().is_none() {
+                self.need.set(Some(index));
             }
+            return None;
         }
+        // SAFETY: Lua passes a valid scalar value, and keeps its string
+        // alive for the duration of apisix_rs_expr_eval1().
+        unsafe { value(&self.first, false) }
+    }
+}
+
+/// Evaluates the rule `handle` with the value of its first variable given
+/// as arguments, and the others unfetched. `kind` is that of a [`RawValue`]
+/// other than `ARRAY` and `OBJECT`; `num` is the value of a `NUMBER`, and
+/// `ptr` and `len` that of a `STRING`. Returns what [`apisix_rs_expr_eval`]
+/// returns.
+///
+/// # Safety
+///
+/// `handle` must be a live rule from [`apisix_rs_expr_compile`], and `ptr`
+/// must point to `len` readable bytes if `kind` is `STRING`.
+#[no_mangle]
+pub unsafe extern "C" fn apisix_rs_expr_eval1(
+    handle: *const Handle,
+    kind: c_int,
+    num: f64,
+    ptr: *const c_char,
+    len: usize,
+) -> c_int {
+    guard(EVAL_ERROR, || {
+        let handle = &*handle;
+        if handle.vars.is_empty() || !matches!(kind, NIL | NULL | FALSE | TRUE | NUMBER | STRING) {
+            set_error("apisix_rs_expr_eval1 needs a rule with variables and a scalar value");
+            return EVAL_ERROR;
+        }
+        let ctx = First {
+            names: &handle.vars,
+            first: RawValue {
+                kind,
+                len,
+                num,
+                ptr: ptr.cast(),
+            },
+            need: Cell::new(None),
+        };
+        let result = handle.expr.eval(&ctx);
+        result_code(result, ctx.need.get())
     })
 }
 
@@ -339,10 +412,8 @@ mod tests {
         }
     }
 
-    fn eval(handle: *const Handle, values: &[RawValue]) -> (c_int, usize) {
-        let mut need = usize::MAX;
-        let rc = unsafe { apisix_rs_expr_eval(handle, values.as_ptr(), values.len(), &mut need) };
-        (rc, need)
+    fn eval(handle: *const Handle, values: &[RawValue]) -> c_int {
+        unsafe { apisix_rs_expr_eval(handle, values.as_ptr(), values.len()) }
     }
 
     #[test]
@@ -352,19 +423,37 @@ mod tests {
         assert_eq!(unsafe { apisix_rs_expr_nvars(h) }, 2);
 
         let mut values = [unfetched(), unfetched()];
-        assert_eq!(eval(h, &values), (EVAL_NEED, 0));
+        assert_eq!(eval(h, &values), EVAL_NEED);
 
         // arg_a matches: OR stops, so arg_b is never asked for.
         values[0] = string("x");
-        assert_eq!(eval(h, &values).0, EVAL_TRUE);
+        assert_eq!(eval(h, &values), EVAL_TRUE);
 
         values[0] = string("z");
-        assert_eq!(eval(h, &values), (EVAL_NEED, 1));
+        assert_eq!(eval(h, &values), EVAL_NEED + 1);
         values[1] = RawValue {
             kind: NIL,
             ..unfetched()
         };
-        assert_eq!(eval(h, &values).0, EVAL_FALSE);
+        assert_eq!(eval(h, &values), EVAL_FALSE);
+        unsafe { apisix_rs_expr_free(h) };
+    }
+
+    #[test]
+    fn eval1_takes_the_first_variable_as_arguments() {
+        let h = compile(r#"[["arg_a", "==", "x"], ["arg_b", "==", 1]]"#);
+        let eval1 = |kind, num, s: &str| unsafe {
+            apisix_rs_expr_eval1(h, kind, num, s.as_ptr().cast(), s.len())
+        };
+        assert_eq!(eval1(STRING, 0.0, "x"), EVAL_NEED + 1);
+        assert_eq!(eval1(STRING, 0.0, "z"), EVAL_FALSE);
+        assert_eq!(eval1(NIL, 0.0, ""), EVAL_FALSE);
+        assert_eq!(eval1(ARRAY, 0.0, ""), EVAL_ERROR);
+        unsafe { apisix_rs_expr_free(h) };
+
+        let h = compile(r#"[["arg_n", "==", 1]]"#);
+        let rc = unsafe { apisix_rs_expr_eval1(h, NUMBER, 1.0, ptr::null(), 0) };
+        assert_eq!(rc, EVAL_TRUE);
         unsafe { apisix_rs_expr_free(h) };
     }
 
@@ -378,7 +467,7 @@ mod tests {
             num: 0.0,
             ptr: elements.as_ptr().cast(),
         }];
-        assert_eq!(eval(h, &values).0, EVAL_TRUE);
+        assert_eq!(eval(h, &values), EVAL_TRUE);
         unsafe { apisix_rs_expr_free(h) };
     }
 
@@ -396,7 +485,7 @@ mod tests {
             num: 1.0,
             ..unfetched()
         }];
-        assert_eq!(eval(h, &values).0, EVAL_ERROR);
+        assert_eq!(eval(h, &values), EVAL_ERROR);
         assert!(!errmsg().is_empty());
         unsafe { apisix_rs_expr_free(h) };
     }
