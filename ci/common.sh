@@ -32,12 +32,13 @@ export_or_prefix() {
 create_lua_deps() {
     echo "Create lua deps"
 
-    # The runtime is installed by now. Pass its version, so that "make deps"
-    # does not replace it with the APISIX_RUNTIME of .requirements: on
-    # apisix-v4-dev, CI runs the apisix-runtime 2.x pinned in ci/runtime.lock.
+    # The runtime is installed by now: the debug build of the apisix-runtime
+    # 2.x release pinned in ci/runtime.lock, or for Tongsuo and FIPS a runtime
+    # built from source. Pass its version, so that "make deps" keeps it
+    # instead of installing the release build of ci/runtime.lock.
     local runtime_ver
     runtime_ver=$(openresty -V 2>&1 | tr ' ' '\n' | sed -n 's/^-DAPISIX_RUNTIME_VER=//p')
-    make deps APISIX_RUNTIME="$runtime_ver"
+    make deps APISIX_RUNTIME_2_VERSION="$runtime_ver"
 
     # just for jwt-auth test
     luarocks install lua-resty-openssl --tree deps

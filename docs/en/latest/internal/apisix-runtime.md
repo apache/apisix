@@ -138,6 +138,15 @@ APISIX_RUNTIME_2_DEBUG_DEV_DEB_SHA256_AMD64=<SHA-256 of the apisix-runtime-debug
 APISIX_RUNTIME_2_DEBUG_ABI_ARM64=<fingerprint of the debug build>
 APISIX_RUNTIME_2_DEBUG_DEB_SHA256_ARM64=<SHA-256 of the apisix-runtime-debug package>
 APISIX_RUNTIME_2_DEBUG_DEV_DEB_SHA256_ARM64=<SHA-256 of the apisix-runtime-debug-dev package>
+
+APISIX_RUNTIME_2_EL8_ABI_AMD64=<fingerprint of the el8 package>
+APISIX_RUNTIME_2_EL8_RPM_SHA256_AMD64=<SHA-256 of the apisix-runtime el8 package>
+APISIX_RUNTIME_2_EL8_ABI_ARM64=<fingerprint of the el8 package>
+APISIX_RUNTIME_2_EL8_RPM_SHA256_ARM64=<SHA-256 of the apisix-runtime el8 package>
+APISIX_RUNTIME_2_EL9_ABI_AMD64=<fingerprint of the el9 package>
+APISIX_RUNTIME_2_EL9_RPM_SHA256_AMD64=<SHA-256 of the apisix-runtime el9 package>
+APISIX_RUNTIME_2_EL9_ABI_ARM64=<fingerprint of the el9 package>
+APISIX_RUNTIME_2_EL9_RPM_SHA256_ARM64=<SHA-256 of the apisix-runtime el9 package>
 ```
 
 `ci/linux-install-runtime-2.sh` reads it, and then:
@@ -146,7 +155,9 @@ APISIX_RUNTIME_2_DEBUG_DEV_DEB_SHA256_ARM64=<SHA-256 of the apisix-runtime-debug
 2. verifies their SHA-256 and installs them;
 3. fails if the installed nginx is not that version, or if its module signature or an installed -dev package has a different fingerprint than the one pinned for that build.
 
-The `Rust Module` workflow runs it with no argument, and builds the module against apisix-runtime-dev. The Lua test suite does not need a -dev package, but runs on the debug build: `ci/linux-install-openresty.sh` runs `./ci/linux-install-runtime-2.sh apisix-runtime-debug`. If the tests load the module one day, it has to be built against apisix-runtime-debug-dev for them.
+On Debian and Ubuntu it installs the `.deb` packages, which are built on Debian bookworm. On RHEL 8 and 9, and the distributions rebuilt from them, it installs the `.rpm` of apisix-runtime built for that major version, which has its own fingerprint; the other packages are not pinned as `.rpm`. It stops on any other distribution.
+
+The `Rust Module` workflow runs it with no argument, and builds the module against apisix-runtime-dev. `make deps` runs `./ci/linux-install-runtime-2.sh apisix-runtime`, through `utils/install-dependencies.sh`, when the installed runtime is not the pinned version. The Lua test suite does not need a -dev package, but runs on the debug build: `ci/linux-install-openresty.sh` runs `./ci/linux-install-runtime-2.sh apisix-runtime-debug`. If the tests load the module one day, it has to be built against apisix-runtime-debug-dev for them.
 
 Releases are published on [the releases page of api7/apisix-build-tools](https://github.com/api7/apisix-build-tools/releases), with tags such as `apisix-runtime/2.0.0-alpha.1`:
 
@@ -157,15 +168,18 @@ Releases are published on [the releases page of api7/apisix-build-tools](https:/
 
 To move to another release:
 
-1. Download the eight `.deb` files of the release: apisix-runtime, apisix-runtime-dev, apisix-runtime-debug and apisix-runtime-debug-dev, for amd64 and arm64. Compute their SHA-256.
-2. Read the fingerprint of each apisix-runtime-dev and apisix-runtime-debug-dev package:
+1. Download the eight `.deb` files of the release: apisix-runtime, apisix-runtime-dev, apisix-runtime-debug and apisix-runtime-debug-dev, for amd64 and arm64. Download the four `.rpm` files of apisix-runtime too, for el8 and el9 on x86_64 and aarch64. Compute their SHA-256.
+2. Read the fingerprint of each apisix-runtime-dev and apisix-runtime-debug-dev package, and that of each `.rpm` from its nginx:
 
    ```shell
    dpkg-deb --fsys-tarfile apisix-runtime-dev_<version>-0.debianbookworm-slim_amd64.deb \
        | tar -xO ./usr/local/openresty/dev/build-manifest.json | jq -r .abi_fingerprint
+   rpm2cpio apisix-runtime-<version>-0.el8.x86_64.rpm \
+       | cpio -i --quiet --to-stdout ./usr/local/openresty/nginx/sbin/nginx \
+       | grep -aoE 'apisix-abi:[0-9a-f]+' | sort -u | cut -d: -f2
    ```
 
-3. Update `ci/runtime.lock`. The `Rust Module` workflow runs on every pull request that changes it.
+3. Update `ci/runtime.lock`. Every workflow that installs the runtime runs on a pull request that changes it, `Rust Module` and `Docker Standalone Test` included.
 
 ## CI
 
@@ -173,7 +187,8 @@ To move to another release:
 
 - `CI` (the Lua test suite), `CLI Test`, `CI Kubernetes`, `CI Tars` and `Code Lint` install apisix-runtime-debug 2.x with `ci/linux-install-openresty.sh`.
 - `CI Redhat UBI - Daily` is disabled in the repository settings, so it runs for neither `master` nor `apisix-v4-dev`. It still builds apisix-runtime 1.x from source.
-- `Source Code Install` installs APISIX with `make deps`, which still installs the apisix-runtime of `.requirements`, 1.x. The Docker images are built with `make deps` too, and `Docker Standalone Test`, which tests them, does not run for `apisix-v4-dev` yet. See [Planned work](#planned-work).
+- `Source Code Install` installs APISIX with `make deps`, on Ubuntu and on UBI 8. `make deps` installs the apisix-runtime package of the release pinned in `ci/runtime.lock`, the `.deb` or the el8 `.rpm`. The Docker images are built with `make deps` too, so ``Build and Push `apisix:dev` to DockerHub on Commit`` and `Docker Standalone Test`, which test them, run on 2.x. `Docker Standalone Test` also runs when `ci/runtime.lock`, `ci/linux-install-runtime-2.sh` or `utils/install-dependencies.sh` changes.
+- `.requirements` still names apisix-runtime 1.x. Only the builds of the runtime from source use it: that of `CI Redhat UBI - Daily`, and the Tongsuo and FIPS builds of `ci/linux-install-openresty.sh`, which no enabled workflow runs.
 - `Rust Module` builds the module against apisix-runtime-dev and checks it.
 - The other workflows, such as `License checker`, `Doc Lint` and `Link Checker`, do not use the runtime.
 
@@ -287,6 +302,5 @@ The v4 release notes should cover these user-visible changes:
 - **Local development.** A `make dev` target that:
   - fetches the pinned apisix-runtime-dev into a cache directory;
   - rebuilds it from local runtime sources when C code changes, without overwriting the installed tree.
-- **Images and source install on apisix-runtime 2.x.** `make deps` installs the apisix-runtime of `.requirements`, which is still 1.x, and the Docker images are built with it. Before the v4 images and packages are built, make `make deps` install 2.x, build the images on it, and run `Docker Standalone Test` for `apisix-v4-dev`.
 - **Rust dependency checks** with cargo-deny and cargo-audit.
 - **Package repositories.** Before the v4 release, decide whether the apisix-runtime 2.x packages are published to the same package repositories as 1.x. If they are, a host that installed only apisix-runtime would be upgraded to 2.x.
