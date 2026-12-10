@@ -28,7 +28,6 @@ local timers = require("apisix.timers")
 local state  = require("apisix.session_ticket.state")
 local status = require("apisix.session_ticket.status")
 local record = require("apisix.plugins.ssl-session-ticket.record")
-local generator = require("apisix.plugins.ssl-session-ticket.generator")
 local ngx    = ngx
 local type   = type
 local tonumber = tonumber
@@ -63,8 +62,7 @@ local _M = {
 
 function _M.check_schema(conf, schema_type)
     if schema_type == core.schema.TYPE_METADATA then
-        -- A stored record also carries the `origin` envelope that only APISIX
-        -- writes, and it is validated where it is consumed (see sync) rather
+        -- A stored record is validated where it is consumed (see sync) rather
         -- than here: a record rejected here would be dropped by the config
         -- watcher, which also logs its value, and the previous keys would stay
         -- in use instead of being reported as unavailable. The Admin API checks
@@ -104,37 +102,11 @@ local function to_candidate(value, revision)
         return {state = "unavailable", record = true, revision = revision, error = err}
     end
 
-    local disabled = rec.disabled
-    local role = core.table.try_read_attr(core.config.local_conf(), "deployment", "role")
-    if standalone then
-        -- nothing rewrites a standalone record, the local policy decides
-        local policy = record.policy()
-        disabled = disabled or not (policy and policy.enabled)
-    elseif role == "traditional" then
-        -- the local policy decides, whatever a control_plane node left in the
-        -- record, and only external keys are used, not the ones a generator left
-        local policy = record.policy()
-        disabled = not (policy and policy.enabled) or rec.source ~= "external"
+    if #rec.keys == 0 then
+        return {state = "empty", record = true, revision = revision}
     end
 
-    if disabled or #rec.keys == 0 then
-        return {
-            state = "empty",
-            record = true,
-            revision = revision,
-            source = rec.source,
-            disabled = disabled,
-        }
-    end
-
-    return {
-        state = "ready",
-        record = true,
-        revision = revision,
-        source = rec.source,
-        disabled = false,
-        keys = rec.keys,
-    }
+    return {state = "ready", record = true, revision = revision, keys = rec.keys}
 end
 
 
@@ -285,13 +257,6 @@ function _M.init()
         state.set_status(HTTP_RUNS, state.process_generation() or 0)
     end
     timers.register_timer(timer_name, sync)
-
-    if generator.executes_policy() and ngx.worker.id() == 0 then
-        local policy, err = record.policy()
-        if not policy then
-            core.log.error(err)
-        end
-    end
 end
 
 

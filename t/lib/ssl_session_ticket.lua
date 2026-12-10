@@ -126,21 +126,6 @@ function _M.record()
 end
 
 
--- a complete local policy: enabled generated keys, 1h / 19 unless overridden
-function _M.policy(over)
-    over = over or {}
-    local gen = over.generated or {}
-    return {
-        enabled = over.enabled == nil and true or over.enabled,
-        key_source = over.key_source or "generated",
-        generated = {
-            rotation_interval = gen.rotation_interval or 3600,
-            max_keys = gen.max_keys or 19,
-        },
-    }
-end
-
-
 -- the stored record parsed (keys decrypted) and its revision
 function _M.parsed()
     local value, rev = _M.record()
@@ -160,11 +145,10 @@ function _M.delete_record()
 end
 
 
--- write the n-th key alone as an external record
+-- write the n-th key alone as the record
 function _M.put_record(n)
     local record = require("apisix.plugins.ssl-session-ticket.record")
-    return core.etcd.set(_M.etcd_key, record.build(_M.raws(n), {source = "external",
-                                                                disabled = false}))
+    return core.etcd.set(_M.etcd_key, record.build(_M.raws(n)))
 end
 
 
@@ -258,24 +242,6 @@ function _M.wait_applied(timeout)
     return _M.wait_status(function(st)
         return snap and st.version == snap.version and st.reason ~= "worker_lag"
     end, timeout)
-end
-
-
--- wait until the generator status of this node satisfies f (by default: it
--- has run once and is not in conflict), returns the last status read
-function _M.wait_generator(f, timeout)
-    f = f or function(st) return st.state ~= "conflict" end
-    local deadline = ngx.now() + (timeout or 10)
-    local st
-    repeat
-        st = state.get_status("generator")
-        if st and f(st) then
-            return st
-        end
-        ngx.sleep(0.2)
-        ngx.update_time()
-    until ngx.now() > deadline
-    return st
 end
 
 

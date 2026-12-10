@@ -69,7 +69,6 @@ __DATA__
         local cmd, rev, n = line:match("^(%w+) ?(%d*) ?(%d*)$")
         if cmd == "publish" then
             local res, err = h.publish({state = "ready", record = true,
-                                        source = "external", disabled = false,
                                         revision = tonumber(rev),
                                         keys = h.raws(tonumber(n))})
             ngx.say(res or err)
@@ -101,8 +100,7 @@ __DATA__
                 return (data:gsub("\n$", ""))
             end
 
-            ngx.say((h.publish({state = "ready", record = true, source = "external",
-                                revision = 10, keys = h.raws(1, 2)})))
+            ngx.say((h.publish({state = "ready", record = true, revision = 10, keys = h.raws(1, 2)})))
             local snap = state.read()
             local http_view = snap.version .. " " .. snap.state .. " "
                               .. table.concat(h.b64s(1, 2), ",")
@@ -134,8 +132,7 @@ duplicate
         content_by_lua_block {
             local h = require("lib.ssl_session_ticket")
             local state = require("apisix.session_ticket.state")
-            local cand = {state = "ready", record = true, source = "external",
-                          revision = 20, keys = h.raws(1)}
+            local cand = {state = "ready", record = true, revision = 20, keys = h.raws(1)}
             ngx.say((h.publish(cand)))
             local snap = state.read()
             ngx.sleep(1.1)
@@ -165,7 +162,7 @@ true true
             local function publish(at, revision, n)
                 ngx.now = function() return at end
                 local res, err = h.publish({state = "ready", record = true,
-                                            source = "external", revision = revision,
+                                            revision = revision,
                                             keys = h.raws(n)})
                 ngx.now = now
                 local snap = state.read()
@@ -209,22 +206,17 @@ stale seq=3 at=900 key=3
                         snap.origin and snap.origin.revision or "no record")
             end
 
-            show(h.publish({state = "ready", record = true, source = "external",
-                            revision = 20, keys = h.raws(1)}))
+            show(h.publish({state = "ready", record = true, revision = 20, keys = h.raws(1)}))
             -- deleted at revision 30
             show(h.publish({state = "empty", record = false, revision = 30}))
             -- late events of the deleted record
-            show(h.publish({state = "ready", record = true, source = "external",
-                            revision = 20, keys = h.raws(1)}))
-            show(h.publish({state = "ready", record = true, source = "external",
-                            revision = 25, keys = h.raws(2)}))
+            show(h.publish({state = "ready", record = true, revision = 20, keys = h.raws(1)}))
+            show(h.publish({state = "ready", record = true, revision = 25, keys = h.raws(2)}))
             -- still no record, later: only the watermark moves
             show(h.publish({state = "empty", record = false, revision = 35}))
-            show(h.publish({state = "ready", record = true, source = "external",
-                            revision = 33, keys = h.raws(2)}))
+            show(h.publish({state = "ready", record = true, revision = 33, keys = h.raws(2)}))
             -- created again
-            show(h.publish({state = "ready", record = true, source = "external",
-                            revision = 40, keys = h.raws(3)}))
+            show(h.publish({state = "ready", record = true, revision = 40, keys = h.raws(3)}))
         }
     }
 --- response_body
@@ -248,8 +240,7 @@ published 3 ready 1 40
             local dict = ngx.shared["ssl-session-ticket"]
             h.wait_workers()
 
-            ngx.say((h.publish({state = "ready", record = true, source = "external",
-                                revision = 50, keys = h.raws(1)})))
+            ngx.say((h.publish({state = "ready", record = true, revision = 50, keys = h.raws(1)})))
 
             -- no memory left
             local n = 0
@@ -262,7 +253,7 @@ published 3 ready 1 40
                 many[i] = i
             end
             local res, err = h.publish({state = "ready", record = true,
-                                        source = "external", revision = 51,
+                                        revision = 51,
                                         keys = h.raws(unpack(many))})
             ngx.say(res, " ", err)
 
@@ -278,8 +269,7 @@ published 3 ready 1 40
                 dict:delete("junk" .. i)
             end
             local failed_seq = snap.seq
-            ngx.say((h.publish({state = "ready", record = true, source = "external",
-                                revision = 51, keys = h.raws(unpack(many))})))
+            ngx.say((h.publish({state = "ready", record = true, revision = 51, keys = h.raws(unpack(many))})))
             snap = state.read()
             ngx.say(snap.gate, " ", snap.state, " ", #snap.keys, " ",
                     snap.seq == failed_seq + 1)
@@ -309,8 +299,7 @@ ready ready 200 true
             local dict = ngx.shared["ssl-session-ticket"]
             h.wait_workers()
 
-            ngx.say((h.publish({state = "ready", record = true, source = "external",
-                                revision = 60, keys = h.raws(1)})))
+            ngx.say((h.publish({state = "ready", record = true, revision = 60, keys = h.raws(1)})))
 
             -- as if the dictionary was full at startup
             dict:flush_all()
@@ -324,8 +313,7 @@ ready ready 200 true
 
             ngx.say(state.init())
             ngx.say(state.read())
-            ngx.say(h.publish({state = "ready", record = true, source = "external",
-                               revision = 61, keys = h.raws(1)}))
+            ngx.say(h.publish({state = "ready", record = true, revision = 61, keys = h.raws(1)}))
             local _, body = h.req("/v1/ssl_session_ticket", ngx.HTTP_GET)
             body = json.decode(body)
             ngx.say(body.status, " ", body.reason, " ", body.key_count, " ",
@@ -360,8 +348,7 @@ none pending 0
             local dict = ngx.shared["ssl-session-ticket"]
             h.wait_workers()
 
-            ngx.say((h.publish({state = "ready", record = true, source = "external",
-                                revision = 70, keys = h.raws(1, 2)})))
+            ngx.say((h.publish({state = "ready", record = true, revision = 70, keys = h.raws(1, 2)})))
             local snap = state.read()
             local rec = {target_version = snap.version, applied_version = snap.version,
                          contexts = {{id = 1, ok = true}}}
@@ -446,8 +433,7 @@ true
             local dict = ngx.shared["ssl-session-ticket"]
             h.wait_workers()
 
-            ngx.say((h.publish({state = "ready", record = true, source = "external",
-                                revision = 80, keys = h.raws(1)})))
+            ngx.say((h.publish({state = "ready", record = true, revision = 80, keys = h.raws(1)})))
 
             -- the control record moved on but the snapshot did not follow
             local ctl = dict:get("ctl")
@@ -485,8 +471,7 @@ ready
         while ngx.now() < deadline do
             rev = rev + 1
             local keys = rev % 2 == 1 and h.raws(1, 2) or h.raws(3)
-            h.publish({state = "ready", record = true, source = "external",
-                       revision = rev, keys = keys})
+            h.publish({state = "ready", record = true, revision = rev, keys = keys})
             ngx.sleep(0)
             ngx.update_time()
         end
@@ -604,10 +589,10 @@ apisix/session_ticket/status.lua: [] []
 
 === TEST 11: the adapters publish the record of the Admin API, and a deletion
 --- extra_yaml_config
-plugin_attr:
-  ssl-session-ticket:
-    enabled: true
-    key_source: external
+plugins:
+  - ssl-session-ticket
+stream_plugins:
+  - ssl-session-ticket
 --- stream_conf_enable
 --- config
     location /t {
@@ -617,8 +602,8 @@ plugin_attr:
             local code = h.put_keys(1, 2)
             local _, rev = h.record()
             local snap = h.wait_state(function(s) return s.origin and s.origin.revision == rev end)
-            ngx.say(code, " ", snap.state, " ", #snap.keys, " ", snap.origin.source,
-                    " ", snap.keys[1] == h.key(1) and snap.keys[2] == h.key(2))
+            ngx.say(code, " ", snap.state, " ", #snap.keys, " ",
+                    snap.keys[1] == h.key(1) and snap.keys[2] == h.key(2))
 
             -- every adapter has had the time to see it: still one version
             ngx.sleep(2.2)
@@ -631,12 +616,11 @@ plugin_attr:
             ngx.say(code, " ", snap.state, " ", #snap.keys)
 
             -- a late event of the deleted record
-            ngx.say((h.publish({state = "ready", record = true, source = "external",
-                                revision = rev, keys = h.raws(1, 2)})))
+            ngx.say((h.publish({state = "ready", record = true, revision = rev, keys = h.raws(1, 2)})))
         }
     }
 --- response_body
-201 ready 2 external true
+201 ready 2 true
 once: true
 200 empty 0
 stale
@@ -648,10 +632,6 @@ stale
 --- extra_yaml_config
 plugins:
   - example-plugin
-plugin_attr:
-  ssl-session-ticket:
-    enabled: true
-    key_source: external
 --- stream_conf_enable
 --- config
     location /t {
@@ -671,18 +651,19 @@ plugin_attr:
 
 === TEST 13: a record the data plane cannot load is unavailable, never half used
 --- extra_yaml_config
-plugin_attr:
-  ssl-session-ticket:
-    enabled: true
-    key_source: external
+plugins:
+  - ssl-session-ticket
+stream_plugins:
+  - ssl-session-ticket
 --- config
     location /t {
         content_by_lua_block {
             local h = require("lib.ssl_session_ticket")
             local core = require("apisix.core")
             local json = require("toolkit.json")
-            -- written straight into etcd, without the origin only APISIX adds
-            core.etcd.set(h.etcd_key, {id = "ssl-session-ticket", keys = h.b64s(4)})
+            -- written straight into etcd, with a key that is not base64
+            core.etcd.set(h.etcd_key, {id = "ssl-session-ticket",
+                                       keys = {h.b64(4), "not base64!"}})
             local _, rev = h.record()
             local snap = h.wait_state(function(s) return s.origin and s.origin.revision == rev end)
             ngx.say(snap.state, " ", #snap.keys, " ", snap.error)
@@ -694,37 +675,15 @@ plugin_attr:
         }
     }
 --- response_body
-unavailable 0 missing origin
-degraded invalid_state true missing origin
+unavailable 0 keys[2] is not valid base64
+degraded invalid_state true keys[2] is not valid base64
 --- error_log
-is unavailable: missing origin
+is unavailable: keys[2] is not valid base64
 --- timeout: 15
 
 
 
-=== TEST 14: a disabled record publishes no key
---- extra_yaml_config
-plugin_attr:
-  ssl-session-ticket:
-    enabled: false
-    key_source: external
---- config
-    location /t {
-        content_by_lua_block {
-            local h = require("lib.ssl_session_ticket")
-            local code = h.put_keys(5)
-            local _, rev = h.record()
-            local snap = h.wait_state(function(s) return s.origin and s.origin.revision == rev end)
-            ngx.say(code, " ", snap.state, " ", #snap.keys, " ", snap.origin.disabled)
-        }
-    }
---- response_body
-201 empty 0 true
---- timeout: 15
-
-
-
-=== TEST 15: a process that shuts down gives its slot to a newer configuration generation
+=== TEST 14: a process that shuts down gives its slot to a newer configuration generation
 --- config
     location /t {
         content_by_lua_block {
@@ -759,7 +718,7 @@ true nil
 
 
 
-=== TEST 16: the lock of a process that died while holding it expires
+=== TEST 15: the lock of a process that died while holding it expires
 --- config
     location /t {
         content_by_lua_block {
@@ -775,7 +734,7 @@ true nil
 
             local start = ngx.now()
             local res, err = h.publish({state = "ready", record = true,
-                                        source = "external", revision = base + 100,
+                                        revision = base + 100,
                                         keys = h.raws(1)})
             ngx.update_time()
             ngx.say(res or err, " after the expiry: ",
@@ -789,7 +748,7 @@ released: true
 
 
 
-=== TEST 17: a new configuration generation starts its revisions again
+=== TEST 16: a new configuration generation starts its revisions again
 For example a standalone configuration, whose version starts again with the
 processes of a reload.
 --- config
@@ -799,16 +758,13 @@ processes of a reload.
             local state = require("apisix.session_ticket.state")
 
             local gen = state.read_control().generation
-            ngx.say((h.publish({state = "ready", record = true, source = "external",
-                               revision = 900000, keys = h.raws(1), generation = gen})))
+            ngx.say((h.publish({state = "ready", record = true, revision = 900000, keys = h.raws(1), generation = gen})))
             ngx.say((state.enter_generation(gen + 1)))
-            ngx.say((h.publish({state = "ready", record = true, source = "external",
-                               revision = 20, keys = h.raws(2), generation = gen + 1})))
+            ngx.say((h.publish({state = "ready", record = true, revision = 20, keys = h.raws(2), generation = gen + 1})))
             local snap = state.read()
             ngx.say(snap.state, " ", ngx.encode_base64(snap.keys[1]) == h.b64(2))
             -- the previous generation can no longer write
-            ngx.say((h.publish({state = "ready", record = true, source = "external",
-                               revision = 900001, keys = h.raws(3), generation = gen})))
+            ngx.say((h.publish({state = "ready", record = true, revision = 900001, keys = h.raws(3), generation = gen})))
         }
     }
 --- response_body
@@ -820,7 +776,7 @@ stale
 
 
 
-=== TEST 18: the versions of a file are numbered in the order the node holds them
+=== TEST 17: the versions of a file are numbered in the order the node holds them
 A process that has not loaded the current version yet gets no number, so the
 version it still has can not take the place of a newer one.
 --- config
@@ -858,7 +814,7 @@ lagging after the restore: false
 
 
 
-=== TEST 19: a revocation turns off the keys published while it waited for the lock
+=== TEST 18: a revocation turns off the keys published while it waited for the lock
 --- config
     location /t {
         content_by_lua_block {
@@ -867,8 +823,7 @@ lagging after the restore: false
             local dict = ngx.shared[state.DICT_NAME]
 
             local base = (state.read_control() or {}).revision or 0
-            ngx.say((h.publish({state = "ready", record = true, source = "external",
-                               revision = base + 100, keys = h.raws(1)})))
+            ngx.say((h.publish({state = "ready", record = true, revision = base + 100, keys = h.raws(1)})))
 
             dict:delete("lock")
             assert(dict:safe_add("lock", "held", 5))
@@ -876,8 +831,7 @@ lagging after the restore: false
             local th = ngx.thread.spawn(state.revoke, state.process_generation())
             dict:delete("lock")
             -- takes the lock first, without yielding
-            ngx.say((h.publish({state = "ready", record = true, source = "external",
-                               revision = base + 200, keys = h.raws(2)})))
+            ngx.say((h.publish({state = "ready", record = true, revision = base + 200, keys = h.raws(2)})))
             local _, res, err = ngx.thread.wait(th)
             ngx.say(res or err)
             local snap = state.read()
@@ -892,7 +846,7 @@ empty 0
 
 
 
-=== TEST 20: a round that waited for the lock while its plugin was unloaded writes nothing back
+=== TEST 19: a round that waited for the lock while its plugin was unloaded writes nothing back
 --- config
     location /t {
         content_by_lua_block {
@@ -902,8 +856,7 @@ empty 0
             local gen = state.process_generation()
 
             local base = (state.read_control() or {}).revision or 0
-            local cand = {state = "ready", record = true, source = "external",
-                          revision = base + 100, keys = h.raws(1), generation = gen}
+            local cand = {state = "ready", record = true, revision = base + 100, keys = h.raws(1), generation = gen}
             ngx.say((state.publish(cand)))
 
             local retired = false

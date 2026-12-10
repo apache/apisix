@@ -39,11 +39,6 @@ local os_date = os.date
 local str_match = string.match
 
 
--- the status that the built-in generator saves in the state
-local GENERATOR = "generator"
--- the generator reports every few seconds
-local GENERATOR_SILENT = 30
-
 -- the public example keyring of conf/config.yaml.example and the defaults
 local DEFAULT_KEYRING = {
     qeddd145sfvddff3 = true,
@@ -143,44 +138,6 @@ local function zero_workers()
 end
 
 
--- the built-in generator runs in the privileged agent of the control_plane
--- nodes backed by etcd, which only the HTTP subsystem has
-local function generator_status(local_conf, subsystems)
-    local role = core.table.try_read_attr(local_conf, "deployment", "role")
-    if role ~= "control_plane" or core.config.type ~= "etcd"
-       or not subsystems.http
-    then
-        return core.json.null
-    end
-
-    local st = state.get_status(GENERATOR)
-    if type(st) ~= "table" then
-        local attr = core.table.try_read_attr(local_conf, "plugin_attr", "ssl-session-ticket")
-        local executes = type(attr) == "table" and attr.enabled == true
-                         and (attr.key_source or "generated") == "generated"
-        return {executes = executes, state = "idle", last_generated_at = core.json.null,
-                error = core.json.null}
-    end
-
-    local res = {
-        executes = st.executes == true,
-        state = st.state,
-        last_generated_at = type(st.last_generated_at) == "number"
-                            and iso_time(st.last_generated_at) or core.json.null,
-        error = type(st.error) == "string" and st.error or core.json.null,
-    }
-
-    -- the rounds stopped without a word, e.g. the process was killed
-    local silent = type(st.at) == "number" and ngx.time() - st.at
-    if res.executes and silent and silent > GENERATOR_SILENT then
-        res.state = "failed"
-        res.error = "no report from the generator for " .. silent .. " seconds"
-    end
-
-    return res
-end
-
-
 local function error_reason(err)
     local code = type(err) == "string" and str_match(err, "^[%w_]+")
     return code and error_reasons[code] or "apply_failed"
@@ -255,10 +212,6 @@ local function off_reason(enabled, snap)
         return "local_switch_off"
     end
 
-    if snap.gate == "ready" and snap.origin and snap.origin.disabled then
-        return "disabled_by_policy"
-    end
-
     -- no keys, or no source has confirmed any yet, e.g. the Plugin is not
     -- enabled in this configuration
     return "empty_keys"
@@ -280,13 +233,11 @@ function _M.get()
         effective_key_count = core.json.null,
         fully_applied = false,
         version = core.json.null,
-        source = core.json.null,
         source_version = core.json.null,
         updated_at = core.json.null,
         updated_at_sec_ago = core.json.null,
         workers = zero_workers(),
         subsystems = {},
-        generator = generator_status(core.config.local_conf(), subsystems),
         warnings = setmetatable(_M.keyring_warnings(), core.json.array_mt),
         last_apply_error = core.json.null,
     }
@@ -335,7 +286,6 @@ function _M.get()
 
     body.version = snap.version
     if snap.origin then
-        body.source = snap.origin.source or core.json.null
         body.source_version = snap.origin.revision and tostring(snap.origin.revision)
                               or core.json.null
     end

@@ -20,8 +20,7 @@
 # APISIX nodes resume each other's TLS sessions with the shared session ticket
 # keys: HTTPS and Stream (direct TLS, and the server that terminates a mixed
 # `tls` + `tls_passthrough` listen), TLSv1.2 and TLSv1.3, with the keys of the
-# Admin API (external) or of the built-in generator, in the traditional
-# (external keys only), control_plane + data_plane and standalone
+# Admin API, in the traditional, control_plane + data_plane and standalone
 # deployments, with both subsystems, Stream only and HTTP only.
 #
 # Node 0 runs from this directory, nodes 1 and 2 from copies of it. They share
@@ -87,10 +86,9 @@ end() {
 }
 trap end EXIT
 
-# write_conf <node> <role> <key source> [proxy mode] [ssl_session_tickets]
-# ENABLED=false disables the keys in the local policy
+# write_conf <node> <role> [proxy mode] [ssl_session_tickets]
 write_conf() {
-    local i=$1 role=$2 source=$3 mode=${4:-http&stream} tickets=$5
+    local i=$1 role=$2 mode=${3:-http&stream} tickets=$4
     local provider=etcd admin=""
     if [ "$role" = standalone ]; then
         role=traditional
@@ -141,9 +139,6 @@ deployment:
         config_provider: $provider
 $admin
 plugin_attr:
-    ssl-session-ticket:
-        enabled: ${ENABLED:-true}
-        key_source: $source
     prometheus:
         enable_export_server: false
 " > "$(node_dir $i)/conf/config.yaml"
@@ -172,27 +167,20 @@ keys_json() {
 admin_url="http://127.0.0.1:$(admin_port 0)"
 
 # admin <method> <path> [body]: the response body, and fails the test on an
-# error. Writes are paused for a while when the nodes have just changed
-# their local policy: retried.
+# error
 admin() {
     local method=$1 path=$2 body=$3
-    local out code deadline=$(( $(date +%s) + 40 ))
+    local out code
     wait_for_tcp 127.0.0.1 "$(admin_port 0)" 20
-    while true; do
-        out=$(curl -sk -w '\n%{http_code}' -X "$method" "$admin_url/apisix/admin/$path" \
-                   -H "X-API-KEY: $admin_key" ${body:+-d "$body"})
-        code=${out##*$'\n'}
-        out=${out%$'\n'*}
-        if [ "$code" -lt 300 ]; then
-            echo "$out"
-            return 0
-        fi
-        if ! echo "$out" | grep -q 'writes are paused' || [ "$(date +%s)" -ge "$deadline" ]; then
-            echo "failed: $method $path: $code $out" >&2
-            exit 1
-        fi
-        sleep 1
-    done
+    out=$(curl -sk -w '\n%{http_code}' -X "$method" "$admin_url/apisix/admin/$path" \
+               -H "X-API-KEY: $admin_key" ${body:+-d "$body"})
+    code=${out##*$'\n'}
+    out=${out%$'\n'*}
+    if [ "$code" -ge 300 ]; then
+        echo "failed: $method $path: $code $out" >&2
+        exit 1
+    fi
+    echo "$out"
 }
 
 # the revision of the record of the keys
@@ -220,8 +208,6 @@ setup_routes() {
 # another local version than the given one
 wait_status() {
     local i=$1 want=$2 rev=$3 old=$4
-    # a change of the local policy pauses the policy nodes until all of them
-    # have it, see their policy registry
     local deadline=$(( $(date +%s) + 60 ))
     { set +x; } 2>/dev/null
     while [ "$(date +%s)" -lt "$deadline" ]; do
@@ -334,13 +320,13 @@ cross_all() {
 
 etcdctl del "$record_key" > /dev/null
 etcdctl del --prefix /apisix/stream_routes > /dev/null
-write_conf 0 traditional external "http&stream" true
+write_conf 0 traditional "http&stream" true
 sed -i 's/^    admin:$/    admin:\
         https_admin: true\
         admin_api_mtls:\
             admin_ssl_cert: "..\/t\/certs\/apisix_admin_ssl.crt"\
             admin_ssl_cert_key: "..\/t\/certs\/apisix_admin_ssl.key"/' conf/config.yaml
-write_conf 1 traditional external
+write_conf 1 traditional
 start_node 0
 start_node 1
 
@@ -461,64 +447,24 @@ stop_node 1
 make stop
 
 
-# a traditional node refuses generated keys: only a control_plane writes them
-
-write_conf 0 traditional generated
-if out=$(cd "$(node_dir 0)" && ./bin/apisix start 2>&1); then
-    echo "failed: a traditional node should refuse generated keys"
-    exit 1
-fi
-if ! echo "$out" | grep -q "generated keys are maintained by a control_plane node"; then
-    echo "failed: unexpected error: $out"
-    exit 1
-fi
-echo "passed: a traditional node refuses generated keys"
-
-
-# a control plane generates the keys, two data planes use them
+# a control plane accepts the keys through its Admin API, two data planes use
+# them
 
 etcdctl del "$record_key" > /dev/null
-write_conf 0 control_plane generated
-write_conf 1 data_plane generated
-write_conf 2 data_plane generated
+write_conf 0 control_plane
+write_conf 1 data_plane
+write_conf 2 data_plane
 (cd "$(node_dir 0)" && ./bin/apisix start)
 wait_for_tcp 127.0.0.1 "$(admin_port 0)" 20
 start_node 1
 start_node 2
-wait_status 1 ok
-wait_status 2 ok
-rev=$(etcdctl get "$record_key" -w fields | grep '"ModRevision"' | grep -o '[0-9]*')
+admin_url="http://127.0.0.1:$(admin_port 0)"
+admin PUT plugin_metadata/ssl-session-ticket "{\"keys\": $(keys_json 8 9)}" > /dev/null
+rev=$(revision)
 wait_status 1 ok "$rev"
 wait_status 2 ok "$rev"
-cross_all 1 2 any
-echo "passed: generated keys of a control plane on data planes"
-
-# n -> 0 -> n: disabled by the local policy, then enabled again with the
-# same keys
-for port in https_port tls_port; do
-    handshake "$($port 1)" 1.2 "$work/sess/$port-generated" > /dev/null
-done
-ENABLED=false write_conf 0 control_plane generated
-(cd "$(node_dir 0)" && ./bin/apisix reload)
-wait_status 1 off
-wait_status 2 off
-if ! echo "$status" | grep -q '"reason":"disabled_by_policy"'; then
-    echo "failed: the keys are not disabled by the policy: $status"
-    exit 1
-fi
-for port in https_port tls_port; do
-    expect_eq "$(handshake "$($port 2)" 1.2 "$work/sess/x" "$work/sess/$port-generated")" New \
-              "$port: a generated ticket once disabled"
-done
-write_conf 0 control_plane generated
-(cd "$(node_dir 0)" && ./bin/apisix reload)
-wait_status 1 ok
-wait_status 2 ok
-for port in https_port tls_port; do
-    expect_eq "$(handshake "$($port 2)" 1.2 "$work/sess/x" "$work/sess/$port-generated")" \
-              Reused "$port: a generated ticket enabled again"
-done
-echo "passed: generated keys disabled and enabled again"
+cross_all 1 2 8
+echo "passed: the keys of a control plane on data planes"
 
 # hot reload of the plugin lists, the keys unchanged: the data planes keep
 # them while a subsystem runs the plugin, and revoke them once none does
@@ -552,7 +498,7 @@ wait_tickets() {
 # reload_lists <HTTP plugins> <Stream plugins>: on the control plane, which
 # writes them to /plugins for the data planes
 reload_lists() {
-    write_conf 0 control_plane generated
+    write_conf 0 control_plane
     {
         echo "plugins:"
         for p in $1; do echo "    - $p"; done
@@ -605,7 +551,7 @@ make stop
 # standalone nodes, the same keys in their configuration
 
 for i in 1 2; do
-    write_conf $i standalone external
+    write_conf $i standalone
     {
         echo "ssls:"
         echo "  - id: 1"
@@ -639,15 +585,14 @@ stop_node 2
 # Stream only, then HTTP only: each subsystem initializes and converges alone
 
 etcdctl del "$record_key" > /dev/null
-write_conf 1 traditional external stream
-write_conf 2 traditional external stream
+write_conf 1 traditional stream
+write_conf 2 traditional stream
 start_node 1 "$(tls_port 1)"
 start_node 2 "$(tls_port 2)"
 # no keys yet: no stateless ticket
 expect_eq "$(handshake "$(tls_port 1)" 1.2 "$work/sess/stream")" New "Stream session without keys"
 expect_eq "$(ticket_key "$work/sess/stream")" "" "key of the Stream ticket without keys"
-etcdctl put "$record_key" "{\"id\":\"ssl-session-ticket\",\"keys\":$(keys_json 6),\
-\"origin\":{\"source\":\"external\",\"disabled\":false}}" > /dev/null
+etcdctl put "$record_key" "{\"id\":\"ssl-session-ticket\",\"keys\":$(keys_json 6)}" > /dev/null
 wait_ticket 1 tls_port 6
 wait_ticket 2 tls_port 6
 cross_all 1 2 6 "tls_port mixed_port"
@@ -655,8 +600,8 @@ stop_node 1
 stop_node 2
 echo "passed: Stream only"
 
-write_conf 0 traditional external http
-write_conf 1 traditional external http
+write_conf 0 traditional http
+write_conf 1 traditional http
 start_node 0
 start_node 1
 admin_url="http://127.0.0.1:$(admin_port 0)"

@@ -420,14 +420,12 @@ end
 
 
 -- identifies what a reader of the snapshot would see, so that the same record
--- interpreted differently (e.g. after a reload changed the local policy or the
--- keyring) is not mistaken for a duplicate; it never leaves the dictionary
+-- interpreted differently (e.g. after a reload changed the keyring) is not
+-- mistaken for a duplicate; it never leaves the dictionary
 local function content_tag(cand)
     local parts = {
         cand.state,
         cand.record and "1" or "0",
-        cand.source or "",
-        cand.disabled and "1" or "0",
         truncate(cand.error) or "",
     }
     if cand.state == "ready" then
@@ -451,8 +449,6 @@ local function encode_snapshot(epoch, seq, cand, published_at)
     local origin
     if cand.record then
         origin = {
-            source = cand.source,
-            disabled = cand.disabled and true or false,
             -- a string, so that the JSON encoder keeps every digit
             revision = str_format("%d", cand.revision),
         }
@@ -560,12 +556,12 @@ end
 -- The candidate is a complete target, parsed, decrypted and validated by the
 -- producer beforehand:
 --
---  * `state`: "ready" (non-empty `keys`), "empty" (no record, an empty array
---    or a disabled record) or "unavailable" (the record cannot be loaded).
+--  * `state`: "ready" (non-empty `keys`), "empty" (no record or an empty
+--    array) or "unavailable" (the record cannot be loaded).
 --  * `revision`: revision of the record (etcd modifiedIndex, configuration
 --    version in standalone). Without a record, the latest revision the
 --    producer has observed, which is never reported as a source version.
---  * `record`: whether a record exists; `source` and `disabled` describe it.
+--  * `record`: whether a record exists.
 --  * `keys`: ordered array of 80-byte keys, for "ready" only.
 --  * `error`: reason of "unavailable"; it must not contain key material.
 --  * `generation`: config generation of the producer, nil when unknown.
@@ -573,7 +569,7 @@ end
 -- A candidate older than the watermark is ignored, so is a repeated one
 -- unless the previous attempt failed: retrying the same revision after a local
 -- failure produces a new version. The same revision with a different content
--- (the record read with another local policy or keyring after a reload) is
+-- (the record read with another keyring after a reload) is
 -- published as a new version too. A candidate of a newer config generation
 -- always publishes, one of an older generation never does.
 --
@@ -787,8 +783,8 @@ end
 -- key may be used, and "pending" is never a final target.
 --
 -- @treturn table|nil version, seq, gate, state ("ready", "empty",
--- "unavailable" or "pending"), keys (raw), updated_at, origin (source,
--- disabled, revision; nil without a record) and error
+-- "unavailable" or "pending"), keys (raw), updated_at, origin (revision; nil
+-- without a record) and error
 -- @treturn string|nil the error, e.g. "inconsistent"
 function _M.read()
     local dict = get_dict()
@@ -1061,8 +1057,8 @@ local STATUS_PREFIX = "s:"
 local MAX_STATUS_LEN = 1024
 
 
---- Save the status of a producer (e.g. the built-in generator), so that the
--- Control API of any process can report it. It must not contain key material.
+--- Save the status of a producer, so that any process can read it. It must
+-- not contain key material.
 --
 -- @tparam string name the producer
 -- @tparam table status a small table, at most MAX_STATUS_LEN bytes as JSON

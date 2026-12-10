@@ -20,7 +20,6 @@ local yaml = require("lyaml")
 local pairs = pairs
 local pcall = pcall
 local require = require
-local type = type
 local schema_def = require("apisix.schema_def")
 
 
@@ -509,38 +508,6 @@ function _M.validate(yaml_conf)
     local ok, err = validator(yaml_conf.deployment)
     if not ok then
         return false, "invalid deployment " .. role .. " configuration: " .. err
-    end
-
-    -- the local policy of ssl-session-ticket: the control_plane nodes execute
-    -- it, the traditional and standalone ones apply it, the data_plane ones
-    -- backed by etcd ignore it
-    local ticket_attr = yaml_conf.plugin_attr and yaml_conf.plugin_attr["ssl-session-ticket"]
-    -- the first validation runs before `deployment.config_provider` is set
-    local role_conf = yaml_conf.deployment["role_" .. role]
-    local provider = yaml_conf.deployment.config_provider
-                     or type(role_conf) == "table" and role_conf.config_provider
-                     or "etcd"
-    local standalone = provider == "yaml" or provider == "json"
-    if type(ticket_attr) == "table" and (role ~= "data_plane" or standalone) then
-        local ticket_schema = require("apisix.plugins.ssl-session-ticket.schema")
-        local ok, err = jsonschema.generate_validator(ticket_schema.attr)(ticket_attr)
-        if not ok then
-            return false, "invalid plugin_attr.ssl-session-ticket: " .. err
-        end
-
-        local generated = ticket_attr.enabled == true
-                          and (ticket_attr.key_source or "generated") == "generated"
-        if generated and standalone then
-            return false, "invalid plugin_attr.ssl-session-ticket: generated keys need "
-                          .. "etcd, set key_source to external in standalone mode "
-                          .. "(config_provider " .. provider .. ")"
-        end
-
-        if generated and role == "traditional" then
-            return false, "invalid plugin_attr.ssl-session-ticket: generated keys are "
-                          .. "maintained by a control_plane node, set key_source to "
-                          .. "external on traditional nodes"
-        end
     end
 
     return true

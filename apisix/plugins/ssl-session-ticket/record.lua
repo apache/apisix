@@ -15,17 +15,13 @@
 -- limitations under the License.
 --
 
---- The record of the ssl-session-ticket plugin and the local policy.
+--- The record of the ssl-session-ticket plugin.
 --
--- The record is the plugin metadata `/apisix/plugin_metadata/ssl-session-ticket`:
+-- The record is the plugin metadata `/apisix/plugin_metadata/ssl-session-ticket`,
+-- written through the Admin API:
 --
 --     {
---         "keys": ["<key>", ...],
---         "origin": {
---             "source": "generated",
---             "disabled": false,
---             "generated_at": 1793072518
---         }
+--         "keys": ["<key>", ...]
 --     }
 --
 -- Each key is the base64 of 80 random bytes. Like the other encrypted fields,
@@ -34,8 +30,6 @@
 -- otherwise. A stored key is read encrypted (marked), also when the config
 -- watcher received the record while the plugin was not loaded and decrypted it
 -- in place. The first key issues tickets, all of them decrypt.
--- `origin` is only written by APISIX itself (the Admin API and the built-in
--- generator); a record of a standalone configuration may leave it out.
 --
 -- Errors never include key material, nor anything derived from it.
 
@@ -44,7 +38,6 @@ local plugin          = require("apisix.plugin")
 local state           = require("apisix.session_ticket.state")
 local schema          = require("apisix.plugins.ssl-session-ticket.schema")
 local data_encryption = require("apisix.core.data_encryption")
-local str_util        = require("resty.string")
 local ngx             = ngx
 local type            = type
 local ipairs          = ipairs
@@ -71,47 +64,6 @@ local _M = {
 
 -- the body of PUT /apisix/admin/plugin_metadata/ssl-session-ticket
 _M.metadata_schema = schema.metadata
--- plugin_attr.ssl-session-ticket, the local policy of the nodes executing it
-_M.attr_schema = schema.attr
-
-
-local origin_schema = {
-    type = "object",
-    properties = {
-        source = {type = "string", enum = {"generated", "external"}},
-        disabled = {type = "boolean"},
-        generated_at = {type = "integer", minimum = 0},
-    },
-    required = {"source", "disabled"},
-}
-
-
---- The local policy, with the defaults filled in.
---
--- @treturn table|nil `{enabled = bool, key_source = "generated"|"external",
--- generated = {rotation_interval = n, max_keys = n}}`
--- @treturn string|nil the error
-function _M.policy()
-    local attr = plugin.plugin_attr(NAME)
-    local conf = type(attr) == "table" and core.table.deepcopy(attr) or {}
-    local ok, err = core.schema.check(_M.attr_schema, conf)
-    if not ok then
-        return nil, "invalid plugin_attr." .. NAME .. ": " .. err
-    end
-
-    return conf
-end
-
-
---- Fingerprint of a local policy: the same on every node configured alike.
-function _M.policy_fingerprint(policy)
-    local gen = policy.generated or {}
-    local s = "enabled=" .. tostring(policy.enabled)
-              .. ";key_source=" .. policy.key_source
-              .. ";rotation_interval=" .. tostring(gen.rotation_interval)
-              .. ";max_keys=" .. tostring(gen.max_keys)
-    return str_sub(str_util.to_hex(ngx.sha1_bin(s)), 1, 8)
-end
 
 
 -- The ciphers of the keyring, read once per process like
@@ -242,63 +194,24 @@ function _M.check_request(body)
 end
 
 
-local function check_origin(origin, standalone)
-    if origin == nil then
-        if standalone then
-            return true
-        end
-
-        return nil, "missing origin"
-    end
-
-    if type(origin) ~= "table" then
-        return nil, "invalid origin"
-    end
-
-    local ok, err = core.schema.check(origin_schema, core.table.deepcopy(origin))
-    if not ok then
-        return nil, "invalid origin: " .. err
-    end
-
-    if standalone and origin.source ~= "external" then
-        return nil, "standalone mode only supports external keys"
-    end
-
-    return true
-end
-
-
 --- Parse a stored record.
 --
--- `opts.standalone` accepts a record without `origin`, whose keys are never
--- encrypted; otherwise a key is encrypted when it carries the marker.
+-- With `opts.standalone`, the keys are never encrypted; otherwise a key is
+-- encrypted when it carries the marker.
 --
--- @treturn table|nil `{keys = {raw...}, source = s, disabled = b, origin = t}`
+-- @treturn table|nil `{keys = {raw...}}`
 -- @treturn string|nil the error
 function _M.parse(value, opts)
-    local standalone = opts and opts.standalone
     if type(value) ~= "table" then
         return nil, "invalid record"
     end
 
-    local ok, err = check_origin(value.origin, standalone)
-    if not ok then
-        return nil, err
-    end
-
-    local keys
-    keys, err = decode_keys(value.keys, not standalone)
+    local keys, err = decode_keys(value.keys, not (opts and opts.standalone))
     if not keys then
         return nil, err
     end
 
-    local origin = value.origin
-    return {
-        keys = keys,
-        source = origin and origin.source or "external",
-        disabled = origin and origin.disabled or false,
-        origin = origin,
-    }
+    return {keys = keys}
 end
 
 
@@ -309,7 +222,7 @@ function _M.check_standalone(value)
     end
 
     for k in pairs(value) do
-        if k ~= "id" and k ~= "keys" and k ~= "origin" and k ~= "modifiedIndex" then
+        if k ~= "id" and k ~= "keys" and k ~= "modifiedIndex" then
             return nil, "unknown field " .. tostring(k)
         end
     end
@@ -321,10 +234,9 @@ end
 --- Build the record to store.
 --
 -- @tparam table keys the raw 80-byte keys, in order
--- @tparam table origin the origin envelope
 -- @treturn table|nil the record, keys encrypted if needed
 -- @treturn string|nil the error
-function _M.build(keys, origin)
+function _M.build(keys)
     local ring = storing_ring()
     local list = core.table.new(#keys, 0)
     for i, raw in ipairs(keys) do
@@ -343,7 +255,6 @@ function _M.build(keys, origin)
     return {
         id = NAME,
         keys = setmetatable(list, core.json.array_mt),
-        origin = origin,
     }
 end
 

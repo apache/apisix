@@ -65,22 +65,6 @@ deployment:
 _EOC_
     }
 
-    # only a control_plane node executes the local policy
-    if ($block->control_plane) {
-        my $yaml = $block->yaml_config;
-        $yaml =~ s/role: traditional\n  role_traditional:/role: control_plane\n  role_control_plane:/;
-        $block->set_value("yaml_config", $yaml);
-    }
-
-    if (!defined $block->extra_yaml_config) {
-        $block->set_value("extra_yaml_config", <<_EOC_);
-plugin_attr:
-  ssl-session-ticket:
-    enabled: true
-    key_source: external
-_EOC_
-    }
-
     t::lib::SslSessionTicket::block_defaults($block);
 });
 
@@ -88,7 +72,7 @@ run_tests;
 
 __DATA__
 
-=== TEST 1: without a record there is no source and no source version
+=== TEST 1: without a record there is no source version
 --- config
     location /t {
         content_by_lua_block {
@@ -99,13 +83,13 @@ __DATA__
             local code, body = h.req("/v1/ssl_session_ticket", ngx.HTTP_GET)
             body = json.decode(body)
             ngx.say(code, " ", body.status, " ", body.reason, " ", body.key_count, " ",
-                    body.fully_applied, " ", body.source, " ", body.source_version)
+                    body.fully_applied, " ", body.source_version)
         }
     }
 --- response_body
-200 degraded module_not_active 0 false nil nil
+200 degraded module_not_active 0 false nil
 --- response_body_takeover
-200 off empty_keys 0 true nil nil
+200 off empty_keys 0 true nil
 --- timeout: 15
 
 
@@ -123,11 +107,6 @@ deployment:
     config_provider: etcd
   admin:
     admin_key: null
-plugin_attr:
-  ssl-session-ticket:
-    enabled: true
-    key_source: external
---- extra_yaml_config
 --- config
     location /t {
         content_by_lua_block {
@@ -144,7 +123,7 @@ plugin_attr:
             ngx.say(code, " ", body.status, " ", body.reason, " ", body.enabled)
             ngx.say("key_count: ", body.key_count, " effective: ", body.effective_key_count,
                     " fully_applied: ", body.fully_applied)
-            ngx.say("source: ", body.source, " ", body.source_version == tostring(rev))
+            ngx.say("source_version: ", body.source_version == tostring(rev))
             ngx.say("version: ", body.version:match("^%x+:%d+$") ~= nil)
             ngx.say("updated_at: ", body.updated_at:match("^%d+%-%d+%-%d+T%d+:%d+:%d+Z$") ~= nil,
                     " ", body.updated_at_sec_ago >= 0)
@@ -155,34 +134,30 @@ plugin_attr:
                         sub.contexts, " ", json.encode(sub.workers))
             end
             ngx.say("warnings: ", json.encode(body.warnings))
-            -- a traditional node does not execute the local policy
-            ngx.say("generator: ", type(body.generator) == "table")
         }
     }
 --- response_body
 leak: false
 200 degraded module_not_active true
 key_count: 3 effective: nil fully_applied: false
-source: external true
+source_version: true
 version: true
 updated_at: true true
 workers: {"applied":0,"failed":0,"pending":0,"total":0}
 http: false degraded module_not_active 0 {"applied":0,"failed":0,"pending":0,"total":0}
 stream: false off nil 0 {"applied":0,"failed":0,"pending":0,"total":0}
 warnings: []
-generator: false
 --- response_body_takeover
 leak: false
 200 ok nil true
 key_count: 3 effective: 3 fully_applied: true
-source: external true
+source_version: true
 version: true
 updated_at: true true
 workers: {"applied":1,"failed":0,"pending":0,"total":1}
 http: true ok nil 1 {"applied":1,"failed":0,"pending":0,"total":1}
 stream: false off nil 0 {"applied":0,"failed":0,"pending":0,"total":0}
 warnings: []
-generator: false
 --- timeout: 15
 
 
@@ -280,14 +255,13 @@ stream_plugins:
             h.wait_status()
             local code, body = h.req("/v1/ssl_session_ticket", ngx.HTTP_GET)
             body = json.decode(body)
-            ngx.say(code, " ", body.status, " ", body.reason, " ", body.key_count, " ",
-                    body.source)
+            ngx.say(code, " ", body.status, " ", body.reason, " ", body.key_count)
         }
     }
 --- response_body
-200 degraded module_not_active 0 nil
+200 degraded module_not_active 0
 --- response_body_takeover
-200 off empty_keys 0 nil
+200 off empty_keys 0
 --- timeout: 15
 
 
@@ -408,33 +382,3 @@ ciphertext: false
 ["<redacted>","<redacted>","<redacted>"]
 ciphertext: false
 --- timeout: 15
-
-
-
-=== TEST 10: a generator that does not report any more is not reported as working
---- control_plane: true
---- config
-    location /t {
-        content_by_lua_block {
-            local h = require("lib.ssl_session_ticket")
-            local json = require("toolkit.json")
-            local state = require("apisix.session_ticket.state")
-            local generator = require("apisix.plugins.ssl-session-ticket.generator")
-            local function show(step)
-                local _, body = h.req("/v1/ssl_session_ticket", ngx.HTTP_GET)
-                local g = json.decode(body).generator
-                ngx.say(step, ": ", g.executes, " ", g.state, " ", type(g.error) == "string")
-            end
-
-            -- its last report, a minute ago
-            state.set_status(generator.status_name, {executes = true, state = "ok",
-                                                     at = ngx.time() - 60})
-            show("silent")
-            -- the plugin is unloaded
-            generator.stopped()
-            show("stopped")
-        }
-    }
---- response_body
-silent: true failed true
-stopped: false idle false

@@ -166,8 +166,7 @@ if ssl_session_ticket_takeover; then
     etcdctl put /apisix/stream_routes/1 \
         '{"upstream": {"nodes": {"127.0.0.1:2379": 1}, "type": "roundrobin"}}' > /dev/null
     etcdctl put /apisix/plugin_metadata/ssl-session-ticket \
-        "{\"id\":\"ssl-session-ticket\",\"keys\":[\"$shared\"],\
-\"origin\":{\"source\":\"external\",\"disabled\":false}}" > /dev/null
+        "{\"id\":\"ssl-session-ticket\",\"keys\":[\"$shared\"]}" > /dev/null
 
     # the name of the key of the TLSv1.2 ticket of a new session, if any
     ticket_of() {
@@ -184,9 +183,6 @@ if ssl_session_ticket_takeover; then
     for line in "ssl_session_ticket_key $PWD/logs/ticket.key;" "include $PWD/logs/ticket.conf;"; do
         write_conf true
         echo "
-    ssl-session-ticket:
-        enabled: true
-        key_source: external
 nginx_config:
     http_server_configuration_snippet: |
         $line

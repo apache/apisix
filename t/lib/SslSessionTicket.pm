@@ -21,8 +21,7 @@ package t::lib::SslSessionTicket;
 use strict;
 use warnings;
 
-# The same node id in every test, as a restarted node keeps it: the policy
-# registered by the previous test is then replaced, not left in conflict.
+# The same node id in every test, as a restarted node keeps it.
 my $node_yaml = <<_EOC_;
 apisix:
   id: ssl-session-ticket-test
@@ -41,17 +40,11 @@ deployment:
 _EOC_
 
 
-# `--- control_plane: true` runs the node as a control_plane, the only role
-# that executes the local policy
 sub node_yaml_config {
     my ($block) = @_;
 
     if (!defined $block->yaml_config) {
-        my $yaml = $node_yaml;
-        if ($block->control_plane) {
-            $yaml =~ s/role: traditional\n  role_traditional:/role: control_plane\n  role_control_plane:/;
-        }
-        $block->set_value("yaml_config", $yaml);
+        $block->set_value("yaml_config", $node_yaml);
     }
 }
 
@@ -89,12 +82,7 @@ sub listener_block {
     }
 
     if (!defined $block->yaml_config) {
-        $block->set_value("yaml_config", $node_yaml . <<_EOC_);
-plugin_attr:
-  ssl-session-ticket:
-    enabled: true
-    key_source: external
-_EOC_
+        $block->set_value("yaml_config", $node_yaml);
     }
 
     my $config = $block->config // "";

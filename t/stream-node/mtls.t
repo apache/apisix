@@ -60,10 +60,6 @@ apisix:
       - kL6oUAWX1wOJ4QTKiSaEkoHnCs7gb3xR
       - qeddd145sfvddff3
       - edd1c9f0985e76a2
-plugin_attr:
-  ssl-session-ticket:
-    enabled: true
-    key_source: external
 _EOC_
     }
 });
