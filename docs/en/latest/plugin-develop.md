@@ -74,11 +74,20 @@ Once the plugins configuration is defined in `conf/config.yaml`, the new plugins
 
 ## Apply plugin changes
 
-Choose the operation according to the files that changed. After updating an enabled plugin's main Lua file, install the same reviewed file on every APISIX node and call `PUT /apisix/admin/plugins/reload` on each node. The endpoint is node-local, and an HTTP `200` response with `done` means only that the node accepted the reload notification. Check the error log and send successful and rejected requests through the changed plugin before continuing the rollout.
+Choose how to apply your changes based on what you modified.
 
-Changes to `config.yaml`, including the plugin list or `extra_lua_path`, require `apisix test` followed by `apisix reload`. Use `apisix reload` for helper Lua modules because the plugin reload endpoint does not clear every cached dependency in `package.loaded`. Changes to OpenResty modules, native libraries, environment variables, or initialization that cannot safely run again require the deployment's rolling-restart procedure.
+| Change | Operation |
+| --- | --- |
+| Main Lua file of an enabled plugin | Call `PUT /apisix/admin/plugins/reload` on each node. |
+| `config.yaml`, including the plugin list or `extra_lua_path` | Run `apisix test`, then `apisix reload` on each node. |
+| A helper Lua module required by the plugin | Use `apisix reload`. Helper modules can remain cached after an Admin API reload. |
+| OpenResty modules, native libraries, environment variables, or initialization that cannot safely run again | Use the deployment's rolling-restart procedure. |
 
-See [Hot reload](./terminology/plugin.md#hot-reload) for the complete reload matrix, lifecycle behavior, and rollback guidance.
+When APISIX loads a plugin, it can call the old module's `destroy` function and the new module's `init` function. Make both functions safe to run again.
+
+Apply the change to one node first. Check the error log and verify that the plugin accepts and rejects requests as expected before updating the other nodes. To roll back, restore the previous plugin and dependency files, apply the operation for those files, and verify that the previous behavior has returned.
+
+For the Admin API request and how to verify that workers applied it, see [Hot reload](./terminology/plugin.md#hot-reload).
 
 ## Writing plugins
 

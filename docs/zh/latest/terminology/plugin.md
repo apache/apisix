@@ -330,16 +330,7 @@ curl http://127.0.0.1:9180/apisix/admin/plugins/reload -H "X-API-KEY: $admin_key
 
 接口返回 HTTP `200` 和 `done`，仅表示该节点已接受重载通知。Worker 会异步处理通知。确认重载成功前，需要检查错误日志，并发送实际请求验证修改后的插件。
 
-根据变更内容选择操作：
-
-| 变更 | 操作 |
-| --- | --- |
-| 已启用插件的主 Lua 文件 | 在每个节点调用 `PUT /apisix/admin/plugins/reload`。 |
-| `config.yaml`，包括插件列表或 `extra_lua_path` | 在每个节点先运行 `apisix test`，再运行 `apisix reload`。 |
-| 插件依赖的辅助 Lua 模块 | 使用 `apisix reload`。插件重载接口只会清理插件主模块，不会清理 `package.loaded` 中的所有依赖模块。 |
-| OpenResty 模块、原生库、环境变量，或不能安全重复执行的初始化逻辑 | 按部署方式执行滚动重启。 |
-
-加载插件时，APISIX 可能调用旧模块的 `destroy` 函数和新模块的 `init` 函数，因此这些生命周期函数需要能够安全重复执行。先在一个节点灰度，验证成功和拒绝请求并检查加载错误，再继续发布。回滚时，恢复旧版插件及依赖文件，执行这些文件所需的重载操作，并通过请求确认旧行为已经恢复。
+有关其他类型变更的操作以及发布和回滚步骤，请参阅[应用插件变更](../plugin-develop.md#应用插件变更)。
 
 :::note 注意
 

@@ -79,11 +79,20 @@ plugins: # 请参阅 `conf/config.yaml.example` 示例
 
 ## 应用插件变更
 
-根据变更的文件选择操作。更新已启用插件的主 Lua 文件后，在每个 APISIX 节点安装相同且已审核的文件，并分别调用 `PUT /apisix/admin/plugins/reload`。该接口只重载收到请求的节点；返回 HTTP `200` 和 `done` 仅表示节点已接受重载通知。继续发布前，需要检查错误日志，并通过修改后的插件发送成功请求和拒绝请求进行验证。
+根据变更内容选择相应的操作。
 
-修改 `config.yaml`（包括插件列表或 `extra_lua_path`）后，先运行 `apisix test`，再运行 `apisix reload`。修改辅助 Lua 模块时也应使用 `apisix reload`，因为插件重载接口不会清理 `package.loaded` 中的所有缓存依赖。修改 OpenResty 模块、原生库、环境变量，或不能安全重复执行的初始化逻辑时，应按部署方式执行滚动重启。
+| 变更 | 操作 |
+| --- | --- |
+| 已启用插件的主 Lua 文件 | 在每个节点调用 `PUT /apisix/admin/plugins/reload`。 |
+| `config.yaml`，包括插件列表或 `extra_lua_path` | 在每个节点先运行 `apisix test`，再运行 `apisix reload`。 |
+| 插件依赖的辅助 Lua 模块 | 使用 `apisix reload`。通过 Admin API 重载后，辅助模块可能仍留在缓存中。 |
+| OpenResty 模块、原生库、环境变量，或不能安全重复执行的初始化逻辑 | 按部署方式执行滚动重启。 |
 
-完整的重载方式、生命周期行为和回滚说明，请参阅[热加载](./terminology/plugin.md#热加载)。
+加载插件时，APISIX 可能调用旧模块的 `destroy` 函数和新模块的 `init` 函数。确保这两个函数都可以安全地重复执行。
+
+先在一个节点应用变更。检查错误日志，并确认插件按预期接受或拒绝请求，再更新其他节点。回滚时，恢复旧版插件及依赖文件，执行这些文件对应的操作，并确认插件已恢复原有行为。
+
+有关如何发送 Admin API 请求以及如何确认 worker 已应用变更，请参阅[热加载](./terminology/plugin.md#热加载)。
 
 ## 编写插件
 
