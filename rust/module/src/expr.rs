@@ -15,22 +15,27 @@
 // limitations under the License.
 //
 
-//! The LuaJIT FFI functions of apisix-expr, called by `apisix/utils/expr.lua`.
+//! The LuaJIT FFI functions of apisix-expr, called by `apisix/native/expr.lua`.
 //!
 //! Lua compiles a rule once, from its JSON text, and keeps the handle until
-//! the garbage collector frees it. To evaluate the rule, Lua passes one slot
-//! per variable of the rule, in the order of [`Expr::variables`], all of
-//! them unfetched at first. When the evaluation reads a variable whose slot
-//! is unfetched, [`apisix_rs_expr_eval`] returns [`EVAL_NEED`] plus the index
-//! of that variable. Lua reads the variable from `ctx.var`, which may yield,
-//! fills in its slot and calls again. [`apisix_rs_expr_eval1`] takes the
-//! first variable as arguments instead, so that a rule that it decides takes
-//! one call and no slots: LuaJIT's interpreter, which runs most of the
-//! router, makes every write to a slot costly.
+//! the garbage collector frees it. To evaluate the rule, Lua passes the
+//! variables that it has read, in the order of [`Expr::variables`]. When the
+//! evaluation reads a variable that Lua has not passed, the call returns
+//! [`EVAL_NEED`] plus the index of that variable. Lua reads the variable from
+//! `ctx.var`, which may yield, and calls again with it.
+//!
+//! The evaluation starts with the first condition of the rule, so it reads
+//! the variable 0 first. [`apisix_rs_expr_eval1`], [`apisix_rs_expr_eval2`]
+//! and [`apisix_rs_expr_eval3`] take the values of up to three variables as
+//! arguments, because LuaJIT compiles such a call to a few instructions, but
+//! makes every write to a C struct costly where it interprets the code, as
+//! in most of the router. [`apisix_rs_expr_eval`] takes one slot per variable
+//! instead, for a rule that reads more variables, or a variable that is a
+//! table.
 //!
 //! The evaluation has no side effects, so each call starts from the
-//! beginning of the rule. A rule that reads k variables takes k + 1 calls,
-//! and reads the same variables, in the same order, as one evaluation by
+//! beginning of the rule. A rule that reads k variables takes k calls, and
+//! reads the same variables, in the same order, as one evaluation by
 //! lua-resty-expr.
 //!
 //! Every function catches panics, so that a panic fails only the call.
@@ -304,33 +309,80 @@ pub unsafe extern "C" fn apisix_rs_expr_eval(
     })
 }
 
-/// The variables of an evaluation that has only the first one.
-struct First<'a> {
+/// The variables of an evaluation that Lua passes as arguments: `values[i]`
+/// is the value of the variable `index[i]`, and the others are unfetched.
+struct Given<'a, const N: usize> {
     names: &'a [Box<str>],
-    first: RawValue,
+    index: [usize; N],
+    values: [RawValue; N],
     need: Cell<Option<usize>>,
 }
 
-impl Context for First<'_> {
+impl<const N: usize> Context for Given<'_, N> {
     fn get(&self, name: &str) -> Option<Value<'_>> {
         let index = self.names.iter().position(|n| &**n == name)?;
-        if index != 0 {
-            if self.need.get().is_none() {
-                self.need.set(Some(index));
+        match self.index.iter().position(|&i| i == index) {
+            // SAFETY: Lua passes valid scalar values, and keeps their strings
+            // alive for the duration of the call.
+            Some(i) => unsafe { value(&self.values[i], false) },
+            None => {
+                if self.need.get().is_none() {
+                    self.need.set(Some(index));
+                }
+                None
             }
-            return None;
         }
-        // SAFETY: Lua passes a valid scalar value, and keeps its string
-        // alive for the duration of apisix_rs_expr_eval1().
-        unsafe { value(&self.first, false) }
     }
 }
 
-/// Evaluates the rule `handle` with the value of its first variable given
-/// as arguments, and the others unfetched. `kind` is that of a [`RawValue`]
+/// A value that Lua passes as arguments: `kind` is that of a [`RawValue`]
 /// other than `ARRAY` and `OBJECT`; `num` is the value of a `NUMBER`, and
-/// `ptr` and `len` that of a `STRING`. Returns what [`apisix_rs_expr_eval`]
-/// returns.
+/// `ptr` and `len` that of a `STRING`.
+fn scalar(kind: c_int, num: f64, ptr: *const c_char, len: usize) -> RawValue {
+    RawValue {
+        kind,
+        len,
+        num,
+        ptr: ptr.cast(),
+    }
+}
+
+/// Evaluates the rule `handle` with the variables `index` set to `values`.
+///
+/// # Safety
+///
+/// `handle` must be a live rule from [`apisix_rs_expr_compile`], and each
+/// `STRING` of `values` must point to `len` readable bytes.
+unsafe fn eval_given<const N: usize>(
+    handle: *const Handle,
+    index: [usize; N],
+    values: [RawValue; N],
+) -> c_int {
+    guard(EVAL_ERROR, || {
+        let handle = &*handle;
+        let n = handle.vars.len();
+        if index.iter().any(|&i| i >= n)
+            || values
+                .iter()
+                .any(|v| !matches!(v.kind, NIL | NULL | FALSE | TRUE | NUMBER | STRING))
+        {
+            set_error("apisix-expr needs variables of the rule, with scalar values");
+            return EVAL_ERROR;
+        }
+        let ctx = Given {
+            names: &handle.vars,
+            index,
+            values,
+            need: Cell::new(None),
+        };
+        let result = handle.expr.eval(&ctx);
+        result_code(result, ctx.need.get())
+    })
+}
+
+/// Evaluates the rule `handle` with the value of the variable 0 given as
+/// arguments, as described at [`scalar`], and the others unfetched. Returns
+/// what [`apisix_rs_expr_eval`] returns.
 ///
 /// # Safety
 ///
@@ -344,25 +396,71 @@ pub unsafe extern "C" fn apisix_rs_expr_eval1(
     ptr: *const c_char,
     len: usize,
 ) -> c_int {
-    guard(EVAL_ERROR, || {
-        let handle = &*handle;
-        if handle.vars.is_empty() || !matches!(kind, NIL | NULL | FALSE | TRUE | NUMBER | STRING) {
-            set_error("apisix_rs_expr_eval1 needs a rule with variables and a scalar value");
-            return EVAL_ERROR;
-        }
-        let ctx = First {
-            names: &handle.vars,
-            first: RawValue {
-                kind,
-                len,
-                num,
-                ptr: ptr.cast(),
-            },
-            need: Cell::new(None),
-        };
-        let result = handle.expr.eval(&ctx);
-        result_code(result, ctx.need.get())
-    })
+    eval_given(handle, [0], [scalar(kind, num, ptr, len)])
+}
+
+/// [`apisix_rs_expr_eval1`] with the value of the variable `index1` too.
+///
+/// # Safety
+///
+/// As for [`apisix_rs_expr_eval1`], for both values.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn apisix_rs_expr_eval2(
+    handle: *const Handle,
+    kind0: c_int,
+    num0: f64,
+    ptr0: *const c_char,
+    len0: usize,
+    index1: usize,
+    kind1: c_int,
+    num1: f64,
+    ptr1: *const c_char,
+    len1: usize,
+) -> c_int {
+    eval_given(
+        handle,
+        [0, index1],
+        [
+            scalar(kind0, num0, ptr0, len0),
+            scalar(kind1, num1, ptr1, len1),
+        ],
+    )
+}
+
+/// [`apisix_rs_expr_eval2`] with the value of the variable `index2` too.
+///
+/// # Safety
+///
+/// As for [`apisix_rs_expr_eval1`], for the three values.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn apisix_rs_expr_eval3(
+    handle: *const Handle,
+    kind0: c_int,
+    num0: f64,
+    ptr0: *const c_char,
+    len0: usize,
+    index1: usize,
+    kind1: c_int,
+    num1: f64,
+    ptr1: *const c_char,
+    len1: usize,
+    index2: usize,
+    kind2: c_int,
+    num2: f64,
+    ptr2: *const c_char,
+    len2: usize,
+) -> c_int {
+    eval_given(
+        handle,
+        [0, index1, index2],
+        [
+            scalar(kind0, num0, ptr0, len0),
+            scalar(kind1, num1, ptr1, len1),
+            scalar(kind2, num2, ptr2, len2),
+        ],
+    )
 }
 
 /// The message of the last error of this thread. It stays valid until the
@@ -454,6 +552,57 @@ mod tests {
         let h = compile(r#"[["arg_n", "==", 1]]"#);
         let rc = unsafe { apisix_rs_expr_eval1(h, NUMBER, 1.0, ptr::null(), 0) };
         assert_eq!(rc, EVAL_TRUE);
+        unsafe { apisix_rs_expr_free(h) };
+
+        // a rule without variables has no variable 0
+        let h = compile("[]");
+        assert!(!h.is_null());
+        let rc = unsafe { apisix_rs_expr_eval1(h, NIL, 0.0, ptr::null(), 0) };
+        assert_eq!(rc, EVAL_ERROR);
+        assert_eq!(eval(h, &[]), EVAL_TRUE);
+        unsafe { apisix_rs_expr_free(h) };
+    }
+
+    #[test]
+    fn eval2_and_eval3_take_the_variables_that_were_asked_for() {
+        // OR stops at a, so c is the next variable that the rule reads
+        let h = compile(
+            r#"[["OR", ["a", "==", "x"], ["b", "==", "y"]], ["c", "~~", "^v"], ["d", "==", 1]]"#,
+        );
+        assert_eq!(unsafe { apisix_rs_expr_nvars(h) }, 4);
+        type Arg = (c_int, f64, *const c_char, usize);
+        let s = |s: &'static str| -> Arg { (STRING, 0.0, s.as_ptr().cast(), s.len()) };
+        let eval2 = |v0: Arg, i1, v1: Arg| unsafe {
+            apisix_rs_expr_eval2(h, v0.0, v0.1, v0.2, v0.3, i1, v1.0, v1.1, v1.2, v1.3)
+        };
+        let eval3 = |v0: Arg, i1, v1: Arg, i2, v2: Arg| unsafe {
+            apisix_rs_expr_eval3(
+                h, v0.0, v0.1, v0.2, v0.3, i1, v1.0, v1.1, v1.2, v1.3, i2, v2.0, v2.1, v2.2, v2.3,
+            )
+        };
+        let nil: Arg = (NIL, 0.0, ptr::null(), 0);
+        let one: Arg = (NUMBER, 1.0, ptr::null(), 0);
+
+        let x = s("x");
+        assert_eq!(
+            unsafe { apisix_rs_expr_eval1(h, x.0, x.1, x.2, x.3) },
+            EVAL_NEED + 2
+        );
+        assert_eq!(eval2(x, 2, s("v2")), EVAL_NEED + 3);
+        assert_eq!(eval2(x, 2, s("w2")), EVAL_FALSE);
+        assert_eq!(eval3(x, 2, s("v2"), 3, one), EVAL_TRUE);
+        assert_eq!(eval3(x, 2, s("v2"), 3, nil), EVAL_FALSE);
+        // the order of the given variables does not matter
+        assert_eq!(eval3(x, 3, one, 2, s("v2")), EVAL_TRUE);
+
+        // a does not match: b is next, then c; d is a fourth variable
+        assert_eq!(eval2(s("z"), 1, s("y")), EVAL_NEED + 2);
+        assert_eq!(eval3(s("z"), 1, s("y"), 2, s("v2")), EVAL_NEED + 3);
+        assert_eq!(eval3(s("z"), 1, s("n"), 2, s("v2")), EVAL_FALSE);
+
+        // a variable that the rule does not have, or a table
+        assert_eq!(eval2(x, 4, s("v2")), EVAL_ERROR);
+        assert_eq!(eval2(x, 2, (ARRAY, 0.0, ptr::null(), 0)), EVAL_ERROR);
         unsafe { apisix_rs_expr_free(h) };
     }
 

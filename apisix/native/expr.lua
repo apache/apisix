@@ -29,6 +29,13 @@
 -- returns the index of the next variable that it needs, and Lua reads it
 -- from `ctx` and calls again. Reading a variable can yield, for example to
 -- read the request body for `post_arg.*`, so it has to happen in Lua.
+--
+-- The FFI calls are made by functions that read nothing from `ctx`. Reading
+-- `ctx.var` often stops LuaJIT from compiling the function that reads it, as
+-- it does with much of the router, and an FFI call or a write to a C struct
+-- that LuaJIT interprets costs many times more than a compiled one. A
+-- function without such reads is compiled on its own even when its caller
+-- is interpreted.
 local require   = require
 local ffi       = require("ffi")
 local lua_expr  = require("resty.expr.v1")
@@ -72,8 +79,15 @@ size_t apisix_rs_expr_nvars(const void *handle);
 const char *apisix_rs_expr_var(const void *handle, size_t index, size_t *len);
 int apisix_rs_expr_eval(const void *handle, const apisix_rs_expr_value_t *values,
                         size_t n);
-int apisix_rs_expr_eval1(const void *handle, int kind, double num, const char *ptr,
-                         size_t len);
+int apisix_rs_expr_eval1(const void *handle, int kind0, double num0, const char *ptr0,
+                         size_t len0);
+int apisix_rs_expr_eval2(const void *handle, int kind0, double num0, const char *ptr0,
+                         size_t len0, size_t index1, int kind1, double num1,
+                         const char *ptr1, size_t len1);
+int apisix_rs_expr_eval3(const void *handle, int kind0, double num0, const char *ptr0,
+                         size_t len0, size_t index1, int kind1, double num1,
+                         const char *ptr1, size_t len1, size_t index2, int kind2,
+                         double num2, const char *ptr2, size_t len2);
 const char *apisix_rs_expr_errmsg(size_t *len);
 ]]
 
@@ -102,10 +116,10 @@ do
 end
 
 -- Looked up once: in LuaJIT's interpreter, each lookup in ffi.C costs.
-local rs_eval, rs_eval1
-if use_rust then
-    rs_eval, rs_eval1 = C.apisix_rs_expr_eval, C.apisix_rs_expr_eval1
-end
+local rs_eval = use_rust and C.apisix_rs_expr_eval
+local rs_eval1 = use_rust and C.apisix_rs_expr_eval1
+local rs_eval2 = use_rust and C.apisix_rs_expr_eval2
+local rs_eval3 = use_rust and C.apisix_rs_expr_eval3
 
 
 local function rust_errmsg()
@@ -276,34 +290,87 @@ local function rust_new(rule)
 end
 
 
--- Reads the variable `index` of the rule from ctx into its slot, and calls
--- apisix-expr again. `anchors` keeps what the slots point to alive until the
--- evaluation is over.
-local function feed(self, ctx, values, anchors, index)
-    local value = ctx[self.names[index + 1]]
+-- The arguments of apisix-expr for the value of a variable: its kind,
+-- number, string and length, or nil for a table, which needs a slot.
+local function scalar(value)
+    local t = type(value)
+    if t == "string" then
+        return STRING, 0, value, #value
+    end
+    if t == "number" then
+        return NUMBER, value, nil, 0
+    end
+    if value == nil then
+        return NIL, 0, nil, 0
+    end
+    if t == "boolean" then
+        return value and TRUE or FALSE, 0, nil, 0
+    end
+    if value == null then
+        return NULL, 0, nil, 0
+    end
+    return nil
+end
+
+
+-- Evaluate with the variable 0, then the variables i1 and i2 too, given as
+-- arguments. Each returns nil if a value is a table.
+--
+-- The results are not returned through tail calls: LuaJIT cannot end a
+-- trace that starts in a function when it returns through a tail call to a
+-- C function.
+local function call1(handle, v0)
+    local k0, n0, p0, l0 = scalar(v0)
+    if not k0 then
+        return nil
+    end
+    local rc = rs_eval1(handle, k0, n0, p0, l0)
+    return rc
+end
+
+
+local function call2(handle, v0, i1, v1)
+    local k0, n0, p0, l0 = scalar(v0)
+    local k1, n1, p1, l1 = scalar(v1)
+    if not (k0 and k1) then
+        return nil
+    end
+    local rc = rs_eval2(handle, k0, n0, p0, l0, i1, k1, n1, p1, l1)
+    return rc
+end
+
+
+local function call3(handle, v0, i1, v1, i2, v2)
+    local k0, n0, p0, l0 = scalar(v0)
+    local k1, n1, p1, l1 = scalar(v1)
+    local k2, n2, p2, l2 = scalar(v2)
+    if not (k0 and k1 and k2) then
+        return nil
+    end
+    local rc = rs_eval3(handle, k0, n0, p0, l0, i1, k1, n1, p1, l1, i2, k2, n2, p2, l2)
+    return rc
+end
+
+
+-- Fills in the slot of the variable `index`, and keeps what it points to
+-- alive in `anchors` until the evaluation is over.
+local function fill(values, anchors, index, value)
     local anchor, err = set_value(values[index], value)
     if not anchor then
         return nil, err
     end
     anchors[2 * index + 1] = value
     anchors[2 * index + 2] = anchor
-    -- Not a tail call: LuaJIT cannot end a trace that starts in this
-    -- function when it returns through a tail call to a C function.
-    local rc = rs_eval(self.handle, values, self.nvars)
-    return rc
+    return true
 end
 
 
--- The rest of an evaluation, with slots: the first variable is `first`, and
--- `rc` is what apisix-expr returned for it, or nil if it has not been asked
--- yet. Reading a variable can yield, and another evaluation of the rule can
--- run meanwhile, so it takes the array of the rule, or a new one when that
--- is in use.
---
--- The calls for the next three variables are written out, not looped: a loop
--- stops LuaJIT from compiling the evaluation ("inner loop in root trace"), so
--- only a rule that needs more variables gets to the loop.
-local function eval_more(self, ctx, first, rc)
+-- An evaluation with slots, for a variable that is a table, or a rule that
+-- reads more than three variables: v0 is the variable 0, and v1 and v2 are
+-- the variables i1 and i2, if they have been read. Reading a variable can
+-- yield, and another evaluation of the rule can run meanwhile, so it takes
+-- the array of the rule, or a new one when that is in use.
+local function eval_slots(self, ctx, v0, i1, v1, i2, v2)
     local n = self.nvars
     local values, anchors = self.values, self.anchors
     if values then
@@ -312,27 +379,25 @@ local function eval_more(self, ctx, first, rc)
         values, anchors = ffi_new(values_t, n), {}
     end
 
-    local anchor, err = set_value(values[0], first)
-    if anchor then
-        anchors[1] = first
-        anchors[2] = anchor
-        if not rc then
+    local rc
+    local ok, err = fill(values, anchors, 0, v0)
+    if ok and i1 then
+        ok, err = fill(values, anchors, i1, v1)
+    end
+    if ok and i2 then
+        ok, err = fill(values, anchors, i2, v2)
+    end
+    if ok then
+        rc = rs_eval(self.handle, values, n)
+        while rc >= EVAL_NEED do
+            local index = rc - EVAL_NEED
+            ok, err = fill(values, anchors, index, ctx[self.names[index + 1]])
+            if not ok then
+                rc = nil
+                break
+            end
             rc = rs_eval(self.handle, values, n)
         end
-        if rc >= EVAL_NEED then
-            rc, err = feed(self, ctx, values, anchors, rc - EVAL_NEED)
-        end
-        if rc and rc >= EVAL_NEED then
-            rc, err = feed(self, ctx, values, anchors, rc - EVAL_NEED)
-        end
-        if rc and rc >= EVAL_NEED then
-            rc, err = feed(self, ctx, values, anchors, rc - EVAL_NEED)
-        end
-        while rc and rc >= EVAL_NEED do
-            rc, err = feed(self, ctx, values, anchors, rc - EVAL_NEED)
-        end
-    else
-        rc = nil
     end
 
     -- every slot is unfetched again, and the array is free
@@ -347,41 +412,46 @@ local function eval_more(self, ctx, first, rc)
 end
 
 
--- Evaluation starts with the first condition of the rule, so it always
--- reads the first variable first. A scalar goes to apisix-expr as
--- arguments: a rule that it decides takes one call, and writes no slot,
--- which LuaJIT's interpreter makes costly. A table goes in a slot.
+-- The evaluation starts with the first condition of the rule, so it reads
+-- the variable 0 first, then each variable that apisix-expr asks for. Up
+-- to three of them go to apisix-expr as arguments.
 function rust_mt.eval(self, ctx)
     ctx = ctx or ngx.var
     if type(ctx) ~= "table" then
         return nil, "bad ctx type"
     end
 
+    local handle, names = self.handle, self.names
     if self.nvars == 0 then
-        return finish(rs_eval(self.handle, nil, 0))
+        return finish(rs_eval(handle, nil, 0))
     end
 
-    local first = ctx[self.names[1]]
-    local t = type(first)
-    local rc
-    if t == "string" then
-        rc = rs_eval1(self.handle, STRING, 0, first, #first)
-    elseif t == "number" then
-        rc = rs_eval1(self.handle, NUMBER, first, nil, 0)
-    elseif first == nil then
-        rc = rs_eval1(self.handle, NIL, 0, nil, 0)
-    elseif t == "boolean" then
-        rc = rs_eval1(self.handle, first and TRUE or FALSE, 0, nil, 0)
-    elseif first == null then
-        rc = rs_eval1(self.handle, NULL, 0, nil, 0)
-    else
-        return eval_more(self, ctx, first, nil)
+    local v0 = ctx[names[1]]
+    local rc = call1(handle, v0)
+    if not rc then
+        return eval_slots(self, ctx, v0)
+    end
+    if rc < EVAL_NEED then
+        return finish(rc)
     end
 
-    if rc >= EVAL_NEED then
-        return eval_more(self, ctx, first, rc)
+    local i1 = rc - EVAL_NEED
+    local v1 = ctx[names[i1 + 1]]
+    rc = call2(handle, v0, i1, v1)
+    if not rc then
+        return eval_slots(self, ctx, v0, i1, v1)
     end
-    return finish(rc)
+    if rc < EVAL_NEED then
+        return finish(rc)
+    end
+
+    local i2 = rc - EVAL_NEED
+    local v2 = ctx[names[i2 + 1]]
+    rc = call3(handle, v0, i1, v1, i2, v2)
+    if rc and rc < EVAL_NEED then
+        return finish(rc)
+    end
+    return eval_slots(self, ctx, v0, i1, v1, i2, v2)
 end
 
 
