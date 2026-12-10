@@ -64,7 +64,7 @@ nginx_config:
 
 ## 接受 NGINX 判定为无效的请求头名称
 
-NGINX 默认会[拒绝它判定为无效的请求头名称](https://nginx.org/en/docs/http/ngx_http_core_module.html#ignore_invalid_headers)。点号不符合该规则，因此 `X.Client.Version` 等请求头可能在 APISIX 插件或上游收到请求前被丢弃。`underscores_in_headers` 只控制下划线，不能允许点号。
+NGINX 默认会[忽略名称被判定为无效的请求头](https://nginx.org/en/docs/http/ngx_http_core_module.html#ignore_invalid_headers)。点号不符合该规则，因此 `X.Client.Version` 等请求头可能在 APISIX 插件或上游收到请求前被丢弃。`underscores_in_headers` 只控制下划线，不能允许点号。
 
 优先修改客户端集成，使用仅包含字母、数字和连字符的常规请求头名称。这样可以避免代理、安全设备、APISIX 和上游应用对请求头名称的解析不一致。
 
@@ -76,11 +76,10 @@ nginx_config:
         ignore_invalid_headers off;
 ```
 
-验证并重新加载 APISIX：
+先验证配置，验证成功后再重新加载 APISIX：
 
 ```shell
-./bin/apisix test
-./bin/apisix reload
+./bin/apisix test && ./bin/apisix reload
 ```
 
 确认 `conf/nginx.conf` 包含 `ignore_invalid_headers off;`。让集成所使用的真实客户端请求经过完整入口链路，到达已配置的请求回显上游。通过上游响应或访问日志确认已收到准确的带点号请求头名称和值。读取 NGINX `$http_*` 变量不能替代该验证。带点号的名称不能直接表示为常规 `$http_<name>` 变量，而且变量可用也不能证明请求头已经转发。

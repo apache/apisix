@@ -64,7 +64,7 @@ Pay attention to the indent of `nginx_config` and sub indent of the sub entries,
 
 ## Accept request-header names that NGINX considers invalid
 
-NGINX [rejects request-header names that it considers invalid](https://nginx.org/en/docs/http/ngx_http_core_module.html#ignore_invalid_headers) by default. A dot is invalid under this rule, so a header such as `X.Client.Version` can be discarded before APISIX Plugins or the Upstream receive it. `underscores_in_headers` affects underscores only and does not allow dots.
+NGINX [ignores request headers with names it considers invalid](https://nginx.org/en/docs/http/ngx_http_core_module.html#ignore_invalid_headers) by default. A dot is invalid under this rule, so a header such as `X.Client.Version` can be discarded before APISIX Plugins or the Upstream receive it. `underscores_in_headers` affects underscores only and does not allow dots.
 
 Prefer changing the client integration to use a conventional header name with letters, digits, and hyphens. This avoids parsing differences among proxies, security devices, APISIX, and Upstream applications.
 
@@ -76,11 +76,10 @@ nginx_config:
         ignore_invalid_headers off;
 ```
 
-Validate and reload APISIX:
+Validate the configuration and reload APISIX only if validation succeeds:
 
 ```shell
-./bin/apisix test
-./bin/apisix reload
+./bin/apisix test && ./bin/apisix reload
 ```
 
 Confirm that `conf/nginx.conf` contains `ignore_invalid_headers off;`. Send the integration's real client request through the complete ingress path to a configured request-echo Upstream. Verify in the Upstream response or access log that the exact dotted header name and value were received. Reading an NGINX `$http_*` variable is not an equivalent test. A dotted name cannot be represented directly as a normal `$http_<name>` variable, and variable availability does not prove that the header was forwarded.
