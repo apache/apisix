@@ -126,3 +126,86 @@ GET /nope?a=b&b=c&c=d
 hello world
 --- error_log
 uri: /hello?a=b&b=c&c=d
+
+
+
+=== TEST 4: mirror the route uri as is
+--- config
+       location /t {
+           content_by_lua_block {
+               local t = require("lib.test_admin").test
+               local code, body = t('/apisix/admin/routes/1',
+                    ngx.HTTP_PUT,
+                    [[{
+                        "plugins": {
+                            "proxy-mirror": {
+                               "host": "http://127.0.0.1:1986"
+                            }
+                        },
+                        "upstream": {
+                            "nodes": {
+                                "127.0.0.1:1980": 1
+                            },
+                            "type": "roundrobin"
+                        },
+                        "uri": "/mirror/*"
+                   }]]
+                   )
+
+               if code >= 300 then
+                   ngx.status = code
+               end
+               ngx.say(body)
+           }
+       }
+--- response_body
+passed
+
+
+
+=== TEST 5: CRLF in the uri is encoded in the mirror request line
+--- http_config
+    server {
+        listen 1986;
+        server_tokens off;
+
+        location / {
+            content_by_lua_block {
+                ngx.log(ngx.WARN, "mirror request: ", ngx.var.request_uri)
+                ngx.log(ngx.WARN, "mirror x-injected: ", ngx.var.http_x_injected)
+                ngx.say("hello world")
+            }
+        }
+    }
+--- request
+GET /mirror/a%20HTTP/1.1%0D%0AX-Injected:%20yes%0D%0A%0D%0AGET%20/smuggled%20HTTP/1.1%0D%0AX-Pad:
+--- error_code: 404
+--- error_log
+mirror request: /mirror/a%20HTTP/1.1%0D%0AX-Injected:%20yes%0D%0A%0D%0AGET%20/smuggled%20HTTP/1.1%0D%0AX-Pad:
+mirror x-injected: nil
+--- no_error_log
+mirror x-injected: yes
+mirror request: /smuggled
+
+
+
+=== TEST 6: encoded dot segments stay encoded in the mirror request line
+--- http_config
+    server {
+        listen 1986;
+        server_tokens off;
+
+        location / {
+            content_by_lua_block {
+                ngx.log(ngx.WARN, "mirror request: ", ngx.var.request_uri)
+                ngx.say("hello world")
+            }
+        }
+    }
+--- request
+GET /mirror/%252e%252e/admin?a=b&c=d
+--- error_code: 404
+--- error_log
+mirror request: /mirror/%252e%252e/admin?a=b&c=d
+--- no_error_log
+mirror request: /mirror/%2e%2e/admin
