@@ -258,3 +258,43 @@ still bound: true
 --- response_body
 prefixed: true
 bare key: nil
+
+
+
+=== TEST 12: session ids do not follow the worker's math.random sequence
+--- config
+    location /t {
+        content_by_lua_block {
+            local session = require("apisix.plugins.openapi-to-mcp.session")
+
+            -- apisix.patch wraps math.randomseed to seed only once per worker,
+            -- so reach the original to replay the same sequence twice
+            local reseed = math.randomseed
+            for i = 1, 16 do
+                local name, value = debug.getupvalue(math.randomseed, i)
+                if not name then
+                    break
+                end
+                if name == "math_randomseed" then
+                    reseed = value
+                    break
+                end
+            end
+
+            reseed(12345)
+            local first = assert(session.create())
+            reseed(12345)
+            local second = assert(session.create())
+
+            ngx.say("distinct: ", tostring(first ~= second))
+            local pattern = [[^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$]]
+            ngx.say("uuid v4: ", tostring(ngx.re.find(first, pattern, "jo") ~= nil
+                                          and ngx.re.find(second, pattern, "jo") ~= nil))
+
+            session.destroy(first)
+            session.destroy(second)
+        }
+    }
+--- response_body
+distinct: true
+uuid v4: true

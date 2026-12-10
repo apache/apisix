@@ -174,6 +174,8 @@ $ curl http://127.0.0.1:9080/hello
 
 If the `host` rule matches, the request hits the corresponding upstream, and if the `host` does not match, the request returns a 404 message.
 
+For an absolute-form request line such as `GET http://test.com/hello HTTP/1.1`, routes are matched on the host in the request line. If the `Host` header names a different host, APISIX rejects the request with 400. A port or letter case difference is allowed.
+
 #### 5. Parameter match
 
 When `radixtree_uri_with_parameter` is used, we can match routes with parameters.

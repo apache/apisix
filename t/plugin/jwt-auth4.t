@@ -461,7 +461,90 @@ property \"secret\" is required when using HS based algorithms
 
 
 
-=== TEST 12: accept nbf at the current second plus the consumer's clock leeway
+=== TEST 12: secret uses an env ref that resolves to an empty string
+--- main_config
+env JWT_EMPTY_SECRET=;
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+            local code, body = t('/apisix/admin/consumers',
+                ngx.HTTP_PUT,
+                [[{
+                    "username": "jack",
+                    "plugins": {
+                        "jwt-auth": {
+                            "key": "empty-secret-key",
+                            "secret": "$env://JWT_EMPTY_SECRET"
+                        }
+                    }
+                }]]
+                )
+            if code >= 300 then
+                ngx.status = code
+                return ngx.say(body)
+            end
+
+            code, body = t('/apisix/admin/routes/1',
+                ngx.HTTP_PUT,
+                [[{
+                    "plugins": {
+                        "jwt-auth": {}
+                    },
+                    "upstream": {
+                        "nodes": {
+                            "127.0.0.1:1980": 1
+                        },
+                        "type": "roundrobin"
+                    },
+                    "uri": "/hello"
+                }]]
+                )
+            if code >= 300 then
+                ngx.status = code
+            end
+            ngx.say(body)
+        }
+    }
+--- request
+GET /t
+--- response_body
+passed
+
+
+
+=== TEST 13: verify, a token signed with the empty secret is rejected
+--- main_config
+env JWT_EMPTY_SECRET=;
+--- config
+    location /t {
+        content_by_lua_block {
+            local parser = require("apisix.plugins.jwt-auth.parser")
+            local token = assert(parser.encode("HS256", "", nil, {
+                key = "empty-secret-key",
+                exp = ngx.time() + 3600,
+            }))
+
+            local http = require("resty.http")
+            local uri = "http://127.0.0.1:" .. ngx.var.server_port .. "/hello"
+            local res = assert(http.new():request_uri(uri, {
+                headers = {["Authorization"] = token},
+            }))
+            ngx.status = res.status
+            ngx.print(res.body)
+        }
+    }
+--- request
+GET /t
+--- error_code: 401
+--- response_body
+{"message":"failed to verify jwt"}
+--- error_log
+empty secret configured for consumer: jack
+
+
+
+=== TEST 14: accept nbf at the current second plus the consumer's clock leeway
 --- apisix_yaml
 consumers:
   - username: strict

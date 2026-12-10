@@ -190,6 +190,8 @@ $ curl http://127.0.0.1:9080/hello
 
 `host` 规则匹配，请求命中对应的上游，`host` 不匹配，请求返回 404 消息。
 
+对于 absolute-form 请求行，例如 `GET http://test.com/hello HTTP/1.1`，路由基于请求行中的 host 匹配。如果 `Host` 请求头指向另一个 host，APISIX 会以 400 拒绝该请求。端口或大小写不同是允许的。
+
 #### 5. 参数匹配
 
 当使用 `radixtree_uri_with_parameter` 时，我们可以用参数匹配路由。
