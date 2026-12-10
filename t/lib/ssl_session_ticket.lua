@@ -126,20 +126,6 @@ function _M.record()
 end
 
 
--- the stored record parsed (keys decrypted) and its revision
-function _M.parsed()
-    local value, rev = _M.record()
-    if not value then
-        return nil, rev
-    end
-    local rec, err = require("apisix.plugins.ssl-session-ticket.record").parse(value)
-    if not rec then
-        return nil, err
-    end
-    return rec, rev
-end
-
-
 function _M.delete_record()
     return core.etcd.delete(_M.etcd_key)
 end
@@ -242,22 +228,6 @@ function _M.wait_applied(timeout)
     return _M.wait_status(function(st)
         return snap and st.version == snap.version and st.reason ~= "worker_lag"
     end, timeout)
-end
-
-
--- wait until the stored record satisfies f, returns it and its revision
-function _M.wait_record(f, timeout)
-    local deadline = ngx.now() + (timeout or 10)
-    local value, rev
-    repeat
-        value, rev = _M.record()
-        if f(value, rev) then
-            return value, rev
-        end
-        ngx.sleep(0.2)
-        ngx.update_time()
-    until ngx.now() > deadline
-    return value, rev
 end
 
 

@@ -127,9 +127,8 @@ local _M = resource.new({
 })
 
 
--- The ssl-session-ticket metadata only carries the complete set of keys. The
--- local policy decides whether the Admin API may write it at all, and APISIX
--- adds the `origin` envelope itself. No response ever contains key material.
+-- The ssl-session-ticket metadata only carries the complete set of keys. No
+-- response ever contains key material.
 
 
 local function redact_node(node)
