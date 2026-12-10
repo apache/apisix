@@ -15,11 +15,10 @@
 # limitations under the License.
 #
 BEGIN {
-    $ENV{CORAZA_WAF_TAG} = "attack-sqli";
-    $ENV{CORAZA_WAF_RULE_ID} = "10901";
-    $ENV{CORAZA_WAF_BAD_RANGE} = "10903-10902";
+    $ENV{CORAZA_WAF_REMOVE} = "SecRuleRemoveById 10901";
     $ENV{CORAZA_WAF_RULE} = 'SecRule REQUEST_HEADERS:X-Test "@streq v1" "id:10931,phase:1,pass,log"';
     $ENV{CORAZA_WAF_BAD_RULE} = "SecRuleEngine On";
+    $ENV{CORAZA_WAF_BAD_REGEX} = 'SecRule ARGS "@rx (" "id:10932,phase:1,pass"';
 }
 
 use t::APISIX 'no_plan';
@@ -46,76 +45,92 @@ __DATA__
     location /t {
         content_by_lua_block {
             local plugin = require("apisix.plugins.coraza-waf")
+            local waf = require("lib.coraza_waf")
+            local rule = [[SecRule ARGS:a "@streq x" "id:1001,phase:1,pass,log"]]
             local cases = {
                 {},
+                {mode = "block", rejected_code = 418, rejected_msg = "blocked"},
                 {mode = "On"},
-                {crs = {paranoia_level = 2, detection_paranoia_level = 1}},
-                {crs = {paranoia_level = 2, detection_paranoia_level = 3}},
-                {crs = {disabled_rule_ids = {"942100", "920000-920999"}}},
-                {crs = {disabled_rule_ids = {"942999-942100"}}},
-                {crs = {disabled_rule_ids = {"abc"}}},
-                {crs = {target_exclusions = {{rule_ids = {"942100"}, target = "ARGS:password"}}}},
-                {crs = {target_exclusions = {{rule_ids = {"942100"}, target = "ARGS:/^pass/"}}}},
-                {crs = {target_exclusions = {{rule_ids = {"942100"}, target = 'ARGS:a" "id:1'}}}},
-                {crs = {target_exclusions = {{rule_ids = {"942100"}, target = "RESPONSE_BODY"}}}},
-                {custom_rules = {[[SecRule ARGS:a "@streq x" "id:1001,phase:1,pass,log"]]}},
-                {custom_rules = {[[secaction "id:1002,phase:1,pass,nolog"]]}},
-                {custom_rules = {[[Include @owasp_crs/*.conf]]}},
-                {custom_rules = {[[SecRuleEngine On]]}},
-                {custom_rules = {[[SecRule ARGS "@rx x" "id:1003,phase:1,pass,ctl:ruleEngine=On"]]}},
-                {custom_rules = {[[SecRule ARGS "@rx x" "id:1004,phase:1,pass,CTL: requestBodyAccess=Off"]]}},
-                {custom_rules = {[[SecRule ARGS "@rx x" "id: 949110,phase:1,pass"]]}},
-                {custom_rules = {"SecRule ARGS \"@rx x\" \"id:1005,phase:1,pass\"\nSecRuleEngine On"}},
-                {custom_rules = {[[SecRule REQUEST_URI "@beginsWith /a" "id:1006,phase:1,pass,nolog,ctl:ruleRemoveById=942100"]]}},
-                {request_body = {content_types = {"application/*+json"}}},
-                {request_body = {content_types = {"Application/JSON"}}},
-                {on_inspection_error = "block"},
+                {directives = {}},
+                {directives = {"SecRuleEngine On"}},
+                {directives = {"secrequestbodyaccess Off"}},
+                {directives = {"SecRequestBodyJsonDepthLimit 3", "SecArgumentsLimit 10", rule}},
+                {directives = {"SecAuditLog /tmp/audit.log", rule}},
+                {directives = {"Include /etc/passwd"}},
+                {directives = {"Include @owasp_crs/REQUEST-942-APPLICATION-ATTACK-SQLI.conf"}},
+                {directives = {"SecRuleRemoveById 920350"}},
+                {directives = {rule, "SecRuleRemoveById 1001"}},
+                {directives = waf.crs("SecRuleRemoveById 920350")},
+                {directives = waf.crs("SecRuleRemoveByTag attack-sqli")},
+                {directives = {
+                    "Include @coraza.conf-recommended",
+                    "Include @crs-setup.conf.example",
+                    [[SecAction "id:900000,phase:1,pass,nolog,setvar:tx.blocking_paranoia_level=2"]],
+                    "Include @owasp_crs/*.conf",
+                    "SecRuleRemoveById 920350 942000-942099",
+                    "SecRuleRemoveByTag attack-lfi",
+                    [[SecRuleUpdateTargetById 942100 "!ARGS:q"]],
+                }},
+                {directives = {[[SecRule ARGS "@rx x" "id:1003,phase:1,pass,ctl:ruleEngine=On"]]}},
+                {directives = {[[SecRule ARGS "@rx x" "id:1004,phase:1,pass,ctl:ruleEngine=Off"]]}},
+                {directives = {[[SecRule ARGS "@rx x" "id:1005,phase:1,pass,CTL: requestBodyAccess=Off"]]}},
+                {directives = {"SecRule ARGS \"@rx x\" \"id:1006,phase:1,pass\"\nSecRuleEngine On"}},
+                {directives = {[[SecRuleUpdateTargetById 942100 "!ARGS:q"]]}},
+                {directives = {"# rules", [[SecRule ARGS "@rx (" "id:1007,phase:1,pass"]]}},
+                {rejected_code = 100},
+                {max_body_size = 0, timeout = 50, allow_degradation = false},
+                {timeout = 0},
                 {unknown = true},
-                {on_build_pending = "deny", build_wait_timeout = 0.5},
-                {on_build_pending = "queue"},
-                {build_wait_timeout = 0},
-                {build_wait_timeout = 601},
-                {crs = {disabled_rule_ids = {"$env://CORAZA_WAF_RULE_ID"}}},
-                {crs = {target_exclusions = {{rule_ids = {"$env://CORAZA_WAF_RULE_ID"}, target = "ARGS"}}}},
-                {custom_rules = {"$env://CORAZA_WAF_BAD_RULE"}},
+                {custom_rules = {rule}},
+                {directives = {"$env://CORAZA_WAF_BAD_RULE"}},
+                {directives = {
+                    "Include @owasp_crs/REQUEST-901-INITIALIZATION.conf",
+                    "SecRuleRemoveById 942100",
+                    "Include @owasp_crs/REQUEST-942-APPLICATION-ATTACK-SQLI.conf",
+                }},
+                {directives = {[[SecRule ARGS "@rx x" "id:1008,phase:1,deny,ctl:'ruleEngine=On'"]]}},
+                {directives = {rule, [[SecRuleUpdateActionById 1001 "ctl: 'requestBodyAccess=Off'"]]}},
+                {directives = {[[SecRule ARGS:a "@streq x" "id:950001,phase:1,pass,log"]],
+                               "SecRuleRemoveById 950001"}},
             }
             for i, conf in ipairs(cases) do
                 local ok, err = plugin.check_schema(conf)
-                ngx.say(i, ": ", ok and "ok" or err)
+                -- the compile error comes from Coraza
+                ngx.say(i, ": ", ok and "ok" or err:match("^(failed to build the rule set): ") or err)
             end
         }
     }
 --- response_body
 1: ok
-2: property "mode" validation failed: matches none of the enum values
-3: crs.detection_paranoia_level must not be lower than crs.paranoia_level
-4: ok
-5: ok
-6: invalid range 942999-942100 in crs.disabled_rule_ids
-7: property "crs" validation failed: property "disabled_rule_ids" validation failed: failed to validate item 1: failed to match pattern "^[0-9]{1,7}(-[0-9]{1,7})?$" with "abc"
-8: ok
-9: ok
-10: property "crs" validation failed: property "target_exclusions" validation failed: failed to validate item 1: property "target" validation failed: failed to match pattern "^(ARGS|ARGS_GET|ARGS_POST|ARGS_NAMES|ARGS_GET_NAMES|ARGS_POST_NAMES|REQUEST_COOKIES|REQUEST_COOKIES_NAMES|REQUEST_HEADERS|REQUEST_HEADERS_NAMES|FILES|FILES_NAMES|XML)(:[A-Za-z0-9_.\\[\\]-]{1,256}|:/[^/\"\\\\\\s]{1,256}/)?$" with "ARGS:a\" \"id:1"
-11: property "crs" validation failed: property "target_exclusions" validation failed: failed to validate item 1: property "target" validation failed: failed to match pattern "^(ARGS|ARGS_GET|ARGS_POST|ARGS_NAMES|ARGS_GET_NAMES|ARGS_POST_NAMES|REQUEST_COOKIES|REQUEST_COOKIES_NAMES|REQUEST_HEADERS|REQUEST_HEADERS_NAMES|FILES|FILES_NAMES|XML)(:[A-Za-z0-9_.\\[\\]-]{1,256}|:/[^/\"\\\\\\s]{1,256}/)?$" with "RESPONSE_BODY"
+2: ok
+3: property "mode" validation failed: matches none of the enum values
+4: property "directives" validation failed: expect array to have at least 1 items
+5: directives[1] must not set the rule engine, see mode
+6: directives[1] must not set the request body handling, see max_body_size
+7: ok
+8: directives[1] SecAuditLog is not allowed
+9: directives[1] must include @coraza.conf-recommended, @crs-setup.conf.example or @owasp_crs/<file>.conf
+10: ok
+11: directives load no rules: add SecRule, SecAction or Include
 12: ok
-13: ok
-14: custom_rules[1] must start with SecRule, SecAction or SecMarker
-15: custom_rules[1] must start with SecRule, SecAction or SecMarker
-16: custom_rules[1] must not change the rule engine or the request body handling
-17: custom_rules[1] must not change the rule engine or the request body handling
-18: custom_rules[1] rule id 949110 is reserved for the OWASP CRS
-19: custom_rules[1] must not contain line breaks
-20: ok
-21: ok
-22: property "request_body" validation failed: property "content_types" validation failed: failed to validate item 1: failed to match pattern "^[a-z0-9!#$&^_.+*-]+/[a-z0-9!#$&^_.+*-]+$" with "Application/JSON"
-23: property "on_inspection_error" validation failed: matches none of the enum values
-24: additional properties forbidden, found unknown
-25: ok
-26: property "on_build_pending" validation failed: matches none of the enum values
-27: property "build_wait_timeout" validation failed: expected 0 to be greater than 0
-28: property "build_wait_timeout" validation failed: expected 601 to be at most 600
-29: ok
-30: ok
+13: directives[3] must follow the last Include @owasp_crs/..., the CRS rules it removes are not loaded before it
+14: directives[3] must follow the last Include @owasp_crs/..., the CRS rules it removes are not loaded before it
+15: ok
+16: directives[1] must not turn on the rule engine nor change the request body handling
+17: ok
+18: directives[1] must not turn on the rule engine nor change the request body handling
+19: directives[1] must not contain line breaks
+20: directives load no rules: add SecRule, SecAction or Include
+21: failed to build the rule set
+22: property "rejected_code" validation failed: expected 100 to be at least 200
+23: ok
+24: property "timeout" validation failed: expected 0 to be at least 1
+25: additional properties forbidden, found unknown
+26: additional properties forbidden, found custom_rules
+27: ok
+28: directives[2] must follow the last Include @owasp_crs/..., the CRS rules it removes are not loaded before it
+29: directives[1] must not turn on the rule engine nor change the request body handling
+30: directives[2] must not turn on the rule engine nor change the request body handling
 31: ok
 
 
@@ -126,62 +141,50 @@ __DATA__
         content_by_lua_block {
             local plugin = require("apisix.plugins.coraza-waf")
             local directives = require("apisix.plugins.coraza-waf.directives")
+            local waf = require("lib.coraza_waf")
             local conf = {
-                crs = {
-                    paranoia_level = 2,
-                    inbound_anomaly_score_threshold = 10,
-                    disabled_rule_ids = {"920350", "942100-942199"},
-                    disabled_rule_tags = {"attack-lfi"},
-                    target_exclusions = {
-                        {rule_ids = {"942200", "941100-941199", "932100-932100"},
-                         target = "ARGS:password"},
-                    },
-                },
-                custom_rules = {[[SecRule ARGS:a "@streq x" "id:1001,phase:1,pass,log"]]},
-                request_body = {max_size = 1024},
-                max_args = 50,
+                mode = "block",
+                directives = waf.crs([[SecRule ARGS:a "@streq x" "id:1001,phase:1,pass,log"]]),
+                max_body_size = 1024,
             }
             assert(plugin.check_schema(conf))
             ngx.say(directives.build(conf))
             ngx.say("---")
-            conf = {crs = {enable = false}, request_body = {inspect = false}}
+            conf = {max_body_size = 0}
             assert(plugin.check_schema(conf))
             ngx.say(directives.build(conf))
+            ngx.say("---")
+            -- the budget checkpoints need the exact include line
+            conf = {directives = {"include   @owasp_crs/*.conf  "}}
+            assert(plugin.check_schema(conf))
+            ngx.say((directives.build(conf):match("^[^\n]*")))
         }
     }
 --- response_body
 Include @coraza.conf-recommended
+Include @crs-setup.conf.example
+SecRule ARGS:a "@streq x" "id:1001,phase:1,pass,log"
+Include @owasp_crs/*.conf
 SecRequestBodyAccess On
 SecRequestBodyLimit 1025
 SecRequestBodyInMemoryLimit 1025
 SecRequestBodyLimitAction ProcessPartial
 SecResponseBodyAccess Off
 SecAuditEngine Off
-SecArgumentsLimit 50
-SecRequestBodyJsonDepthLimit 1024
-Include @crs-setup.conf.example
-SecAction "id:900000,phase:1,pass,nolog,t:none,setvar:tx.blocking_paranoia_level=2"
-SecAction "id:900001,phase:1,pass,nolog,t:none,setvar:tx.detection_paranoia_level=2"
-SecAction "id:900110,phase:1,pass,nolog,t:none,setvar:tx.inbound_anomaly_score_threshold=10"
-SecRule ARGS:a "@streq x" "id:1001,phase:1,pass,log"
-Include @owasp_crs/*.conf
-SecRuleRemoveById 920350 942100-942199
-SecRuleRemoveByTag attack-lfi
-SecRuleUpdateTargetById 942200 "!ARGS:password"
-SecRuleUpdateTargetById 941100-941199 "!ARGS:password"
-SecRuleUpdateTargetById 932100 "!ARGS:password"
-SecRuleEngine DetectionOnly
+SecRuleEngine On
 ---
 Include @coraza.conf-recommended
+Include @crs-setup.conf.example
+Include @owasp_crs/*.conf
 SecRequestBodyAccess Off
-SecRequestBodyLimit 131073
-SecRequestBodyInMemoryLimit 131073
+SecRequestBodyLimit 1
+SecRequestBodyInMemoryLimit 1
 SecRequestBodyLimitAction ProcessPartial
 SecResponseBodyAccess Off
 SecAuditEngine Off
-SecArgumentsLimit 1000
-SecRequestBodyJsonDepthLimit 1024
 SecRuleEngine DetectionOnly
+---
+Include @owasp_crs/*.conf
 
 
 
@@ -197,11 +200,12 @@ SecRuleEngine DetectionOnly
                 ngx.say(body)
                 return
             end
-            code, body = require("lib.coraza_waf").route(1, {
-                custom_rules = {
+            local waf = require("lib.coraza_waf")
+            code, body = waf.route(1, {
+                directives = waf.crs(
                     [[SecRule REMOTE_ADDR "@ipMatch 10.1.2.3" "id:10001,phase:1,pass,log,msg:'trusted client ip'"]],
-                    [[SecRule UNIQUE_ID "@streq req-0001" "id:10002,phase:1,pass,log,msg:'request id'"]],
-                },
+                    [[SecRule UNIQUE_ID "@streq req-0001" "id:10002,phase:1,pass,log,msg:'request id'"]]
+                ),
             }, {key_auth = true, request_id = true})
             if code >= 300 then
                 ngx.status = code
@@ -265,9 +269,7 @@ X-WAF-tx_id: [0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}
 --- config
     location /t {
         content_by_lua_block {
-            local code, body = require("lib.coraza_waf").route(1, {
-                request_body = {max_size = 256},
-            })
+            local code, body = require("lib.coraza_waf").route(1, {max_body_size = 256})
             if code >= 300 then
                 ngx.status = code
             end
@@ -340,7 +342,7 @@ X-WAF-rule_ids: .*942\d{3}.*
 
 
 
-=== TEST 12: JSON over max_size is skipped
+=== TEST 12: JSON over max_body_size is skipped
 --- request eval
 "POST /hello
 {\"q\":\"" . ("a" x 300) . "<script>alert(1)</script>\"}"
@@ -352,7 +354,7 @@ X-WAF-body: skipped_oversize
 
 
 
-=== TEST 13: form over max_size is cut to max_size
+=== TEST 13: form over max_body_size is cut to max_body_size
 --- request eval
 "POST /hello
 name=<script>alert(1)</script>&pad=" . ("a" x 300) . "&late=<script>alert(2)</script>"
@@ -364,7 +366,7 @@ X-WAF-body: truncated
 
 
 
-=== TEST 14: content type outside content_types is skipped
+=== TEST 14: a media type Coraza does not parse is skipped
 --- request
 POST /hello
 <script>alert(1)</script>
@@ -391,7 +393,7 @@ X-WAF-rule_ids: [^\r\n]*941
 
 
 
-=== TEST 16: body spooled to a file (over client_body_buffer_size 8k) is read up to max_size
+=== TEST 16: body spooled to a file (over client_body_buffer_size 8k) is read up to max_body_size
 --- request eval
 "POST /hello
 name=<script>alert(1)</script>&pad=" . ("a" x 9000)
@@ -403,16 +405,16 @@ X-WAF-body: truncated
 
 
 
-=== TEST 17: argument limit, matched data and a custom deny rule
+=== TEST 17: argument limit and a custom deny rule
 --- config
     location /t {
         content_by_lua_block {
-            local code, body = require("lib.coraza_waf").route(1, {
-                max_args = 3,
-                log_matched_data = true,
-                custom_rules = {
-                    [[SecRule REQUEST_HEADERS:X-Test "@streq deny" "id:10003,phase:1,deny,status:403,log,msg:'custom deny'"]],
-                },
+            local waf = require("lib.coraza_waf")
+            local code, body = waf.route(1, {
+                directives = waf.crs(
+                    "SecArgumentsLimit 3",
+                    [[SecRule REQUEST_HEADERS:X-Test "@streq deny" "id:10003,phase:1,deny,status:403,log,msg:'custom deny'"]]
+                ),
             })
             if code >= 300 then
                 ngx.status = code
@@ -425,7 +427,7 @@ passed
 
 
 
-=== TEST 18: arguments past max_args are reported
+=== TEST 18: arguments past SecArgumentsLimit are reported
 --- request
 GET /hello?a=1&b=2&c=3&d=4
 --- response_headers
@@ -433,7 +435,7 @@ X-WAF-limits: args
 
 
 
-=== TEST 19: deny in DetectionOnly is recorded, not enforced
+=== TEST 19: deny in monitor mode is recorded, not enforced
 --- request
 GET /hello
 --- more_headers
@@ -442,19 +444,11 @@ X-Test: deny
 --- response_headers_like
 X-WAF-status: detected
 X-WAF-rule_ids: 10003
-X-WAF-matches: .*"id":10003,.*"data":"".*
+X-WAF-matches: .*"id":10003,"severity":"[a-z]+","msg":"custom deny".*
 
 
 
-=== TEST 20: matched data is recorded when log_matched_data is on
---- request
-GET /hello?id=1%27%20OR%20%271%27=%271
---- response_headers_like
-X-WAF-matches: .*"id":942100,.*"data":"Matched Data: .* found within ARGS_GET:id: 1' OR '1'='1".*
-
-
-
-=== TEST 21: too many request headers
+=== TEST 20: too many request headers
 --- yaml_config
 apisix:
   node_listen: 1984
@@ -474,28 +468,29 @@ X-WAF-limits: headers
 
 
 
-=== TEST 22: a route whose rules do not compile is not loaded
+=== TEST 21: the Admin API rejects rules that do not compile, and a sync worker does not load them
+--- extra_yaml_config
+plugin_attr:
+  coraza-waf:
+    build: sync
 --- config
     location /t {
         content_by_lua_block {
             local t = require("lib.test_admin").test
+            local waf = require("lib.coraza_waf")
             t("/apisix/admin/routes/1", ngx.HTTP_DELETE)
-            local code, body = require("lib.coraza_waf").route(1, {
-                custom_rules = {[[SecRule ARGS "@rx (" "id:10004,phase:1,pass,log"]]},
-            })
-            if code >= 300 then
-                ngx.status = code
-                ngx.say(body)
-                return
-            end
-            -- the Admin API does not build the rule set, the worker does
+            local conf = {directives = waf.crs([[SecRule ARGS "@rx (" "id:10004,phase:1,pass,log"]])}
+            local code, body = waf.route(1, conf)
+            ngx.say(code, " ", body:match("failed to build the rule set") or body)
+            -- rules written by another node
+            waf.etcd_route(1, conf)
             ngx.sleep(0.5)
-            local http = require("resty.http")
-            local res = assert(http.new():request_uri("http://127.0.0.1:" .. ngx.var.server_port .. "/hello"))
+            local res = waf.request("/hello")
             ngx.say(res.status, " ", res.headers["X-WAF-status"])
         }
     }
 --- response_body
+400 failed to build the rule set
 404 nil
 --- error_log
 failed to check item data of [/apisix/routes]
@@ -503,7 +498,11 @@ failed to build the rule set:
 
 
 
-=== TEST 23: nor is it loaded when the worker starts
+=== TEST 22: nor is it loaded when the worker starts
+--- extra_yaml_config
+plugin_attr:
+  coraza-waf:
+    build: sync
 --- request
 GET /hello
 --- error_code: 404
@@ -514,7 +513,7 @@ failed to build the rule set
 
 
 
-=== TEST 24: the library missing fails closed with on_inspection_error reject
+=== TEST 23: the library missing fails closed without allow_degradation
 --- extra_init_by_lua
     local coraza = require("resty.coraza")
     local load = coraza.load
@@ -522,7 +521,7 @@ failed to build the rule set
 --- config
     location /t {
         content_by_lua_block {
-            local code, body = require("lib.coraza_waf").route(1, {on_inspection_error = "reject"})
+            local code, body = require("lib.coraza_waf").route(1, {allow_degradation = false})
             if code >= 300 then
                 ngx.status = code
                 ngx.say(body)
@@ -541,7 +540,7 @@ coraza-waf: module_unavailable: failed to load /no/such/coraza_waf.so
 
 
 
-=== TEST 25: binding the plugin is enough, no plugin_attr is needed
+=== TEST 24: binding the plugin is enough, no plugin_attr is needed
 --- config
     location /t {
         content_by_lua_block {
@@ -564,7 +563,7 @@ coraza-waf: module_unavailable: failed to load /no/such/coraza_waf.so
 
 
 
-=== TEST 26: library missing
+=== TEST 25: library missing
 --- extra_init_by_lua
     local coraza = require("resty.coraza")
     local load = coraza.load
@@ -591,7 +590,7 @@ failed to load /no/such/coraza_waf.so
 
 
 
-=== TEST 27: the rule sets alive per worker are not limited
+=== TEST 26: the rule sets alive per worker are not limited
 --- config
     location /t {
         content_by_lua_block {
@@ -599,7 +598,7 @@ failed to load /no/such/coraza_waf.so
             local t = require("lib.test_admin").test
             -- each route has its own rule set; the per-worker limit is gone
             for i, uri in ipairs({"/hello", "/hello1", "/hello2"}) do
-                local code, body = waf.route(i, {max_args = i * 10}, {uri = uri})
+                local code, body = waf.route(i, waf.distinct(i * 10), {uri = uri})
                 if code >= 300 then
                     ngx.status = code
                     ngx.say(body)
@@ -625,14 +624,14 @@ config_limit
 
 
 
-=== TEST 28: routes with the same configuration share one rule set
+=== TEST 27: routes with the same configuration share one rule set
 --- config
     location /t {
         content_by_lua_block {
             local waf = require("lib.coraza_waf")
             local t = require("lib.test_admin").test
             for i = 1, 3 do
-                local code, body = waf.route(i, {max_args = 77}, {uri = "/hello" .. (i == 1 and "" or i - 1)})
+                local code, body = waf.route(i, waf.distinct(77), {uri = "/hello" .. (i == 1 and "" or i - 1)})
                 if code >= 300 then
                     ngx.status = code
                     ngx.say(body)
@@ -660,19 +659,19 @@ rule sets: 1
 
 
 
-=== TEST 29: the rule set of a deleted route is freed once collected
+=== TEST 28: the rule set of a deleted route is freed once collected
 --- config
     location /t {
         content_by_lua_block {
             local waf = require("lib.coraza_waf")
             local t = require("lib.test_admin").test
-            local code, body = waf.route(1, {max_args = 4100})
+            local code, body = waf.route(1, waf.distinct(4100))
             if code >= 300 then
                 ngx.status = code
                 ngx.say(body)
                 return
             end
-            code, body = waf.route(2, {max_args = 4200}, {uri = "/hello1"})
+            code, body = waf.route(2, waf.distinct(4200), {uri = "/hello1"})
             if code >= 300 then
                 ngx.status = code
                 ngx.say(body)
@@ -693,7 +692,7 @@ after the delete: 1
 
 
 
-=== TEST 30: a route merged with its service shares the rule set of the same configuration
+=== TEST 29: a route merged with its service shares the rule set of the same configuration
 --- config
     location /t {
         content_by_lua_block {
@@ -701,7 +700,7 @@ after the delete: 1
             local t = require("lib.test_admin").test
             local json = require("toolkit.json")
             local code, body = t("/apisix/admin/services/1", ngx.HTTP_PUT, json.encode({
-                plugins = waf.plugins({max_args = 88}),
+                plugins = waf.plugins(waf.distinct(88)),
                 upstream = {type = "roundrobin", nodes = {["127.0.0.1:1980"] = 1}},
             }))
             if code >= 300 then
@@ -716,7 +715,7 @@ after the delete: 1
                 ngx.say(body)
                 return
             end
-            code, body = waf.route(1, {max_args = 88})
+            code, body = waf.route(1, waf.distinct(88))
             if code >= 300 then
                 ngx.status = code
                 ngx.say(body)
@@ -746,7 +745,7 @@ rule sets: 1
 
 
 
-=== TEST 31: global rule inspects requests that match no route
+=== TEST 30: global rule inspects requests that match no route
 --- config
     location /t {
         content_by_lua_block {
@@ -775,7 +774,7 @@ rule sets: 1
 
 
 
-=== TEST 32: the library is loaded in HTTP workers once a configuration needs it
+=== TEST 31: the library is loaded in HTTP workers once a configuration needs it
 --- config
     location /t {
         content_by_lua_block {
@@ -799,7 +798,7 @@ worker true
 
 
 
-=== TEST 33: plain route for HTTP/2
+=== TEST 32: plain route for HTTP/2
 --- config
     location /t {
         content_by_lua_block {
@@ -815,7 +814,7 @@ passed
 
 
 
-=== TEST 34: HTTP/2 request headers reach Coraza
+=== TEST 33: HTTP/2 request headers reach Coraza
 --- http2
 --- request
 GET /hello?id=1%27%20OR%20%271%27=%271
@@ -831,7 +830,7 @@ X-WAF-rule_ids: ^942100,949110,980170$
 
 
 
-=== TEST 35: HTTP/2 request body reaches Coraza
+=== TEST 34: HTTP/2 request body reaches Coraza
 --- http2
 --- request
 POST /hello
@@ -849,18 +848,14 @@ X-WAF-rule_ids: .*942\d{3}.*
 
 
 
-=== TEST 36: route with max_args and an excluded rule range
+=== TEST 35: route with an argument limit and an excluded rule range
 --- config
     location /t {
         content_by_lua_block {
-            local code, body = require("lib.coraza_waf").route(1, {
-                max_args = 3,
-                crs = {
-                    target_exclusions = {
-                        { rule_ids = { "942000-942999" }, target = "ARGS:q" },
-                    },
-                },
-            })
+            local waf = require("lib.coraza_waf")
+            local directives = waf.crs("SecArgumentsLimit 3")
+            directives[#directives + 1] = [[SecRuleUpdateTargetById 942000-942999 "!ARGS:q"]]
+            local code, body = waf.route(1, {directives = directives})
             if code >= 300 then
                 ngx.status = code
             end
@@ -872,7 +867,7 @@ passed
 
 
 
-=== TEST 37: body arguments past max_args are reported
+=== TEST 36: body arguments past the argument limit are reported
 --- request
 POST /hello
 a=1&b=2&c=3&d=4
@@ -886,7 +881,7 @@ X-WAF-limits: args
 
 
 
-=== TEST 38: a target exclusion on a rule range applies to every rule in it
+=== TEST 37: a target exclusion on a rule range applies to every rule in it
 --- request
 GET /hello?q=1%27%20OR%20%271%27=%271
 --- more_headers
@@ -899,7 +894,7 @@ qr/x-waf-rule.ids: [^\r\n]*942/i
 
 
 
-=== TEST 39: deeply nested JSON at max_size does not stall the worker
+=== TEST 38: deeply nested JSON at max_body_size does not stall the worker
 --- request eval
 "POST /hello\n" . ("[" x 65536) . ("]" x 65536)
 --- more_headers
@@ -912,7 +907,7 @@ X-WAF-body: inspected
 
 
 
-=== TEST 40: a dotted JSON property does not hide a nested one (GHSA-5gj4-9gm7-2fx2)
+=== TEST 39: a dotted JSON property does not hide a nested one (GHSA-5gj4-9gm7-2fx2)
 --- request
 POST /hello
 {"account":{"role":"1' OR '1'='1"},"account.role":"safe"}
@@ -927,14 +922,15 @@ X-WAF-rule_ids: .*942.*
 
 
 
-=== TEST 41: route with a custom deny rule
+=== TEST 40: route with a custom deny rule
 --- config
     location /t {
         content_by_lua_block {
-            local code, body = require("lib.coraza_waf").route(1, {
-                custom_rules = {
-                    [[SecRule REQUEST_HEADERS:X-Test "@streq deny" "id:10041,phase:1,deny,status:403,log,msg:'custom deny'"]],
-                },
+            local waf = require("lib.coraza_waf")
+            local code, body = waf.route(1, {
+                directives = waf.crs(
+                    [[SecRule REQUEST_HEADERS:X-Test "@streq deny" "id:10041,phase:1,deny,status:403,log,msg:'custom deny'"]]
+                ),
             })
             if code >= 300 then
                 ngx.status = code
@@ -947,7 +943,7 @@ passed
 
 
 
-=== TEST 42: a custom deny that would interrupt is recorded as suppressed
+=== TEST 41: a custom deny that would interrupt is recorded as suppressed
 --- request
 GET /hello
 --- more_headers
@@ -962,7 +958,7 @@ X-WAF-error: interruption_suppressed
 
 
 
-=== TEST 43: an anomaly score over the threshold is recorded as suppressed
+=== TEST 42: an anomaly score over the threshold is recorded as suppressed
 --- request
 GET /hello?id=1%27%20OR%20%271%27=%271
 --- more_headers
@@ -975,7 +971,7 @@ X-WAF-error: interruption_suppressed
 
 
 
-=== TEST 44: a clean request records no suppressed interruption
+=== TEST 43: a clean request records no suppressed interruption
 --- request
 GET /hello?name=alice
 --- more_headers
@@ -987,7 +983,7 @@ X-WAF-error:
 
 
 
-=== TEST 45: a body without Content-Type is inspected
+=== TEST 44: a body without Content-Type is inspected
 --- request
 POST /hello
 id=1' OR '1'='1
@@ -1001,7 +997,7 @@ X-WAF-rule_ids: .*942100.*
 
 
 
-=== TEST 46: a body with an unknown Content-Encoding is inspected
+=== TEST 45: a body with an unknown Content-Encoding is inspected
 --- request
 POST /hello
 id=1' OR '1'='1
@@ -1016,7 +1012,7 @@ X-WAF-rule_ids: .*942100.*
 
 
 
-=== TEST 47: repeated Content-Type headers do not take the body out of inspection
+=== TEST 46: repeated Content-Type headers do not take the body out of inspection
 --- request
 POST /hello
 {"q": "<script>alert(1)</script>"}
@@ -1032,7 +1028,7 @@ X-WAF-rule_ids: .*920620.*941100.*
 
 
 
-=== TEST 48: a request body that cannot be read is an inspection error
+=== TEST 47: a request body that cannot be read is an inspection error
 --- config
     location /t {
         content_by_lua_block {
@@ -1057,7 +1053,7 @@ coraza-waf: runtime_error: failed to read the request body file: gone
 
 
 
-=== TEST 49: a rule set is built when the configuration reaches the worker
+=== TEST 48: a rule set is built when the configuration reaches the worker
 --- extra_init_by_lua
     local coraza = require("resty.coraza")
     local new = coraza.new
@@ -1069,12 +1065,8 @@ coraza-waf: runtime_error: failed to read the request body file: gone
     location /t {
         content_by_lua_block {
             local waf = require("lib.coraza_waf")
-            local code, body = waf.route(1, {max_args = 4949})
-            if code >= 300 then
-                ngx.status = code
-                ngx.say(body)
-                return
-            end
+            -- written by another node: no test build of the Admin API
+            waf.etcd_route(1, waf.distinct(4949))
             ngx.sleep(0.5)
             waf.full_gc()
             ngx.say("before a request: ", waf.stats().rule_sets)
@@ -1092,13 +1084,17 @@ coraza new in phase rewrite
 
 
 
-=== TEST 50: an update whose rules do not compile keeps the previous rules detecting
+=== TEST 49: sync: an update whose rules do not compile keeps the previous rules detecting
+--- extra_yaml_config
+plugin_attr:
+  coraza-waf:
+    build: sync
 --- config
     location /t {
         content_by_lua_block {
             local waf = require("lib.coraza_waf")
             local rule = [[SecRule REQUEST_HEADERS:X-Test "@streq v1" "id:10053,phase:1,pass,log"]]
-            local code, body = waf.route(1, {custom_rules = {rule}})
+            local code, body = waf.route(1, {directives = waf.crs(rule)})
             if code >= 300 then
                 ngx.status = code
                 ngx.say(body)
@@ -1115,12 +1111,8 @@ coraza new in phase rewrite
                         res.headers["X-WAF-rule-ids"], " ", res.headers["X-WAF-error"])
             end
             hit()
-            code, body = waf.route(1, {custom_rules = {rule, [[SecRule ARGS "@rx (" "id:10054,phase:1,pass"]]}})
-            if code >= 300 then
-                ngx.status = code
-                ngx.say(body)
-                return
-            end
+            -- rules written by another node
+            waf.etcd_route(1, {directives = waf.crs(rule, [[SecRule ARGS "@rx (" "id:10054,phase:1,pass"]])})
             ngx.sleep(0.5)
             hit()
         }
@@ -1134,19 +1126,19 @@ failed to build the rule set:
 
 
 
-=== TEST 51: route with an inspection budget
+=== TEST 50: route with a timeout
 --- config
     location /t {
         content_by_lua_block {
             local waf = require("lib.coraza_waf")
-            local code, body = waf.route(1, {inspection_budget_ms = 1, request_body = {max_size = 262144}})
+            local code, body = waf.route(1, {timeout = 1, max_body_size = 262144})
             if code >= 300 then
                 ngx.status = code
                 ngx.say(body)
                 return
             end
-            code, body = waf.route(2, {inspection_budget_ms = 1, request_body = {max_size = 262144},
-                                       on_inspection_error = "reject"}, {uri = "/hello1"})
+            code, body = waf.route(2, {timeout = 1, max_body_size = 262144,
+                                       allow_degradation = false}, {uri = "/hello1"})
             if code >= 300 then
                 ngx.status = code
             end
@@ -1160,7 +1152,7 @@ passed
 
 
 
-=== TEST 52: an inspection over the budget skips the remaining rules
+=== TEST 51: an inspection over the timeout skips the remaining rules
 --- config
     location /t {
         content_by_lua_block {
@@ -1192,11 +1184,11 @@ passed
 /hello 200 inspected budget budget_exhausted
 /hello1 503 error budget budget_exhausted
 --- error_log
-coraza-waf: budget_exhausted: inspection_budget_ms ran out in phase
+coraza-waf: budget_exhausted: timeout ran out in phase
 
 
 
-=== TEST 53: custom rules must not read files or the network, nor use the reserved names
+=== TEST 52: directives must not read files or the network, nor use the reserved names
 --- config
     location /t {
         content_by_lua_block {
@@ -1209,28 +1201,41 @@ coraza-waf: budget_exhausted: inspection_budget_ms ran out in phase
                 [[SecRule ARGS "@rx x" "id:2147483001,phase:1,pass"]],
                 [[SecMarker CORAZA_WAF_BUDGET_END]],
                 [[SecRule ARGS "@pm rbl" "id:1005,phase:1,pass"]],
+                [[SecRuleRemoveById 1 2147483000-2147483647]],
+                [[SecRuleUpdateActionById 2147483001 "pass"]],
+                [[SecRule ARGS "@rx x" "id:1006,phase:1,pass,ctl:ruleRemoveById=2147483001"]],
+                [[SecRule ARGS "@rx x" "id:+2147483001,phase:1,pass"]],
+                [[SecAction "id:1007,phase:1,pass,nolog,setvar:tx.coraza_waf_budget=0"]],
+                [[SecRule ARGS "@rx x" "id:1008,phase:1,pass,ctl:'auditEngine=On'"]],
             }) do
-                local ok, err = plugin.check_schema({custom_rules = {rule}})
+                local ok, err = plugin.check_schema({directives = {rule}})
                 ngx.say(i, ": ", ok and "ok" or err)
             end
         }
     }
 --- response_body
-1: custom_rules[1] must not use operators that read files or the network
-2: custom_rules[1] must not use operators that read files or the network
-3: custom_rules[1] must not use operators that read files or the network
-4: custom_rules[1] must not change the audit or debug log
-5: custom_rules[1] rule id 2147483001 is reserved
-6: custom_rules[1] must not use the reserved name CORAZA_WAF_BUDGET
+1: directives[1] must not use operators that read files or the network
+2: directives[1] must not use operators that read files or the network
+3: directives[1] must not use operators that read files or the network
+4: directives[1] must not change the audit or debug log
+5: directives[1] must not use the rule IDs from 2147483000, reserved
+6: directives[1] must not use the reserved name CORAZA_WAF_BUDGET
 7: ok
+8: directives[1] must not use the rule IDs from 2147483000, reserved
+9: directives[1] must not use the rule IDs from 2147483000, reserved
+10: directives[1] must not use the rule IDs from 2147483000, reserved
+11: directives[1] must not use the rule IDs from 2147483000, reserved
+12: directives[1] must not use the reserved name CORAZA_WAF_BUDGET
+13: directives[1] must not change the audit or debug log
 
 
 
-=== TEST 54: route with a JSON depth limit
+=== TEST 53: route with a JSON depth limit
 --- config
     location /t {
         content_by_lua_block {
-            local code, body = require("lib.coraza_waf").route(1, {max_json_depth = 3})
+            local waf = require("lib.coraza_waf")
+            local code, body = waf.route(1, {directives = waf.crs("SecRequestBodyJsonDepthLimit 3")})
             if code >= 300 then
                 ngx.status = code
             end
@@ -1242,7 +1247,7 @@ passed
 
 
 
-=== TEST 55: JSON nested deeper than max_json_depth fails to parse
+=== TEST 54: JSON nested deeper than SecRequestBodyJsonDepthLimit fails to parse
 --- request
 POST /hello
 {"a":{"b":{"c":{"d":{"e":1}}}}}
@@ -1255,7 +1260,7 @@ X-WAF-rule_ids: ^200002
 
 
 
-=== TEST 56: the stats of the Control API
+=== TEST 55: the stats of the Control API
 --- config
     location /t {
         content_by_lua_block {
@@ -1275,7 +1280,7 @@ threads true max_procs true affinity_mismatch 0 heap true
 
 
 
-=== TEST 57: an invalid plugin_attr keeps the sync build
+=== TEST 56: an invalid plugin_attr keeps the default async build
 --- extra_yaml_config
 plugin_attr:
   coraza-waf:
@@ -1287,29 +1292,20 @@ plugin_attr:
         }
     }
 --- response_body
-sync
+async
 --- error_log
 failed to check the plugin_attr[coraza-waf]
 
 
 
-=== TEST 58: async: the first request waits for the first build
---- extra_yaml_config
-plugin_attr:
-  coraza-waf:
-    build: async
+=== TEST 57: async by default: the first request waits for the first build
 --- extra_init_by_lua
     require("lib.coraza_waf").slow_builds(1)
 --- config
     location /t {
         content_by_lua_block {
             local waf = require("lib.coraza_waf")
-            local code, body = waf.route(1, {max_args = 5801, custom_rules = {waf.SLOW_RULE}})
-            if code >= 300 then
-                ngx.status = code
-                ngx.say(body)
-                return
-            end
+            waf.etcd_route(1, {directives = waf.crs("SecArgumentsLimit 5801", waf.SLOW_RULE)})
             ngx.sleep(0.3)
             ngx.update_time()
             local start = ngx.now()
@@ -1326,24 +1322,18 @@ build: async
 
 
 
-=== TEST 59: async: on_build_pending pass goes on uninspected
+=== TEST 58: async: with build_timeout 0 a request goes on uninspected while the rule set builds
 --- extra_yaml_config
 plugin_attr:
   coraza-waf:
-    build: async
+    build_timeout: 0
 --- extra_init_by_lua
     require("lib.coraza_waf").slow_builds(1)
 --- config
     location /t {
         content_by_lua_block {
             local waf = require("lib.coraza_waf")
-            local code, body = waf.route(1, {max_args = 5901, custom_rules = {waf.SLOW_RULE},
-                                             on_build_pending = "pass"})
-            if code >= 300 then
-                ngx.status = code
-                ngx.say(body)
-                return
-            end
+            waf.etcd_route(1, {directives = waf.crs("SecArgumentsLimit 5901", waf.SLOW_RULE)})
             ngx.sleep(0.3)
             local function hit()
                 local res = waf.request("/hello?id=1%27%20OR%20%271%27=%271")
@@ -1362,24 +1352,19 @@ coraza-waf: not_ready: the rule set of route#1 is being built
 
 
 
-=== TEST 60: async: on_build_pending deny returns 503
+=== TEST 59: async: with build_timeout 0, without allow_degradation a request gets 503 while the rule set builds
 --- extra_yaml_config
 plugin_attr:
   coraza-waf:
-    build: async
+    build_timeout: 0
 --- extra_init_by_lua
     require("lib.coraza_waf").slow_builds(1)
 --- config
     location /t {
         content_by_lua_block {
             local waf = require("lib.coraza_waf")
-            local code, body = waf.route(1, {max_args = 6001, custom_rules = {waf.SLOW_RULE},
-                                             on_build_pending = "deny"})
-            if code >= 300 then
-                ngx.status = code
-                ngx.say(body)
-                return
-            end
+            waf.etcd_route(1, {directives = waf.crs("SecArgumentsLimit 6001", waf.SLOW_RULE),
+                                             allow_degradation = false})
             ngx.sleep(0.3)
             local function hit()
                 local res = waf.request("/hello?id=1%27%20OR%20%271%27=%271")
@@ -1398,31 +1383,21 @@ coraza-waf: not_ready: the rule set of route#1 is being built
 
 
 
-=== TEST 61: async: a wait that times out follows on_inspection_error
+=== TEST 60: async: a wait over build_timeout follows allow_degradation
 --- extra_yaml_config
 plugin_attr:
   coraza-waf:
-    build: async
+    build_timeout: 200
 --- extra_init_by_lua
     require("lib.coraza_waf").slow_builds(2)
 --- config
     location /t {
         content_by_lua_block {
             local waf = require("lib.coraza_waf")
-            local conf = {max_args = 6101, custom_rules = {waf.SLOW_RULE}, build_wait_timeout = 0.2}
-            local code, body = waf.route(1, conf)
-            if code >= 300 then
-                ngx.status = code
-                ngx.say(body)
-                return
-            end
-            conf.on_inspection_error = "reject"
-            code, body = waf.route(2, conf, {uri = "/hello1"})
-            if code >= 300 then
-                ngx.status = code
-                ngx.say(body)
-                return
-            end
+            local conf = {directives = waf.crs("SecArgumentsLimit 6101", waf.SLOW_RULE)}
+            waf.etcd_route(1, conf)
+            conf.allow_degradation = false
+            waf.etcd_route(2, conf, {uri = "/hello1"})
             ngx.sleep(0.3)
             for _, uri in ipairs({"/hello", "/hello1"}) do
                 local res = waf.request(uri)
@@ -1440,11 +1415,7 @@ coraza-waf: not_ready: timed out waiting for the rule set to build
 
 
 
-=== TEST 62: async: an update follows on_build_pending while its rule set builds
---- extra_yaml_config
-plugin_attr:
-  coraza-waf:
-    build: async
+=== TEST 61: async: an update waits for its rule set
 --- extra_init_by_lua
     require("lib.coraza_waf").slow_builds(1)
 --- config
@@ -1452,69 +1423,57 @@ plugin_attr:
         content_by_lua_block {
             local waf = require("lib.coraza_waf")
             local function put(conf)
-                local code, body = waf.route(1, conf)
-                assert(code < 300, body)
+                waf.etcd_route(1, conf)
             end
-            put({custom_rules = {waf.rule(10061)}})
+            put({directives = waf.crs(waf.rule(10061))})
             ngx.sleep(0.5)
             waf.show("before", waf.hit("/hello"))
 
-            -- wait: the request waits for the rule set of the update
-            put({custom_rules = {waf.rule(10062), waf.SLOW_RULE}})
+            put({directives = waf.crs(waf.rule(10062), waf.SLOW_RULE)})
             ngx.sleep(0.3)
             ngx.update_time()
             local start = ngx.now()
             local res = waf.hit("/hello")
             ngx.update_time()
-            waf.show("update, wait", res)
+            waf.show("update", res)
             ngx.say("waited: ", ngx.now() - start > 0.3)
-
-            -- pass: the request goes on uninspected until it is built
-            put({custom_rules = {waf.rule(10065), waf.SLOW_RULE}, on_build_pending = "pass"})
-            ngx.sleep(0.3)
-            waf.show("update, pass", waf.hit("/hello"))
-            ngx.sleep(1)
-            waf.show("update, pass, built", waf.hit("/hello"))
         }
     }
 --- response_body
 before: 200 detected 10061 nil
-update, wait: 200 detected 10062 nil
+update: 200 detected 10062 nil
 waited: true
-update, pass: 200 error nil not_ready
-update, pass, built: 200 detected 10065 nil
---- error_log
-coraza-waf: not_ready: the rule set of route#1 is being built
 
 
 
-=== TEST 63: async: an update whose rules do not compile gets configure_failed
---- extra_yaml_config
-plugin_attr:
-  coraza-waf:
-    build: async
+=== TEST 62: async: an update whose rules do not compile gets configure_failed
 --- config
     location /t {
         content_by_lua_block {
             local waf = require("lib.coraza_waf")
-            local function put(conf)
-                local code, body = waf.route(1, conf)
-                assert(code < 300, body)
+            local function put(conf, etcd)
+                if etcd then
+                    -- rules written by another node
+                    waf.etcd_route(1, conf)
+                else
+                    local code, body = waf.route(1, conf)
+                    assert(code < 300, body)
+                end
                 ngx.sleep(0.5)
             end
             local invalid = [[SecRule ARGS "@rx (" "id:10064,phase:1,pass"]]
-            put({custom_rules = {waf.rule(10063)}})
+            put({directives = waf.crs(waf.rule(10063))})
             waf.show("before", waf.hit("/hello"))
-            put({custom_rules = {waf.rule(10063), invalid}})
+            put({directives = waf.crs(waf.rule(10063), invalid)}, true)
             waf.show("failed update", waf.hit("/hello"))
-            put({custom_rules = {waf.rule(10063), invalid}, on_inspection_error = "reject"})
-            waf.show("failed update, reject", waf.hit("/hello"))
+            put({directives = waf.crs(waf.rule(10063), invalid), allow_degradation = false}, true)
+            waf.show("failed update, no degradation", waf.hit("/hello"))
         }
     }
 --- response_body
 before: 200 detected 10063 nil
 failed update: 200 error nil configure_failed
-failed update, reject: 503 error nil configure_failed
+failed update, no degradation: 503 error nil configure_failed
 --- error_log
 coraza-waf: configure_failed:
 --- no_error_log
@@ -1522,7 +1481,7 @@ failed to check item data of [/apisix/routes]
 
 
 
-=== TEST 64: async: the rule set of a deleted route is freed once collected
+=== TEST 63: async: the rule set of a deleted route is freed once collected
 --- extra_yaml_config
 plugin_attr:
   coraza-waf:
@@ -1533,7 +1492,7 @@ plugin_attr:
             local waf = require("lib.coraza_waf")
             local t = require("lib.test_admin").test
             for i, uri in ipairs({"/hello", "/hello1"}) do
-                local code, body = waf.route(i, {max_args = 6400 + i}, {uri = uri})
+                local code, body = waf.route(i, waf.distinct(6400 + i), {uri = uri})
                 if code >= 300 then
                     ngx.status = code
                     ngx.say(body)
@@ -1568,11 +1527,7 @@ route 2 deleted: rule set freed unless its configuration is alive: true, rule se
 
 
 
-=== TEST 65: async: the worker serves other requests while a rule set builds
---- extra_yaml_config
-plugin_attr:
-  coraza-waf:
-    build: async
+=== TEST 64: async: the worker serves other requests while a rule set builds
 --- config
     location /t {
         content_by_lua_block {
@@ -1614,14 +1569,8 @@ plugin_attr:
 
             -- the build runs, its result is only collected after the release
             waf.hold_builds("hold-65")
-            -- custom_rules takes 200 rules at most
-            rules[#rules] = waf.marker_rule("hold-65", 10065)
-            code, body = waf.route(2, {custom_rules = rules}, {uri = "/hello1"})
-            if code >= 300 then
-                ngx.status = code
-                ngx.say(body)
-                return
-            end
+            rules[#rules + 1] = waf.marker_rule("hold-65", 10065)
+            waf.etcd_route(2, {directives = waf.crs(unpack(rules))}, {uri = "/hello1"})
             for _ = 1, 200 do
                 if waf.build_started("hold-65") then
                     break
@@ -1653,7 +1602,11 @@ longest stall under 0.2 s: true
 
 
 
-=== TEST 66: sync: the same build stalls the worker
+=== TEST 65: sync: the same build stalls the worker
+--- extra_yaml_config
+plugin_attr:
+  coraza-waf:
+    build: sync
 --- config
     location /t {
         content_by_lua_block {
@@ -1685,14 +1638,8 @@ longest stall under 0.2 s: true
                     last = now
                 end
             end)
-            -- custom_rules takes 200 rules at most
-            rules[#rules] = waf.marker_rule("delay-66", 10066)
-            local code, body = waf.route(2, {custom_rules = rules}, {uri = "/hello1"})
-            if code >= 300 then
-                ngx.status = code
-                ngx.say(body)
-                return
-            end
+            rules[#rules + 1] = waf.marker_rule("delay-66", 10066)
+            waf.etcd_route(2, {directives = waf.crs(unpack(rules))}, {uri = "/hello1"})
             ngx.sleep(1.5)
             running = false
             ngx.thread.wait(ticker)
@@ -1710,14 +1657,14 @@ built: true
 
 
 
-=== TEST 67: the rule set of a deleted route is freed once collected, and a new route builds
+=== TEST 66: the rule set of a deleted route is freed once collected, and a new route builds
 --- config
     location /t {
         content_by_lua_block {
             local waf = require("lib.coraza_waf")
             local t = require("lib.test_admin").test
             for i, uri in ipairs({"/hello", "/hello1"}) do
-                local code, body = waf.route(i, {max_args = 6700 + i}, {uri = uri})
+                local code, body = waf.route(i, waf.distinct(6700 + i), {uri = uri})
                 if code >= 300 then
                     ngx.status = code
                     ngx.say(body)
@@ -1728,7 +1675,7 @@ built: true
             local route2 = waf.prepared("SecArgumentsLimit 6702")
             t("/apisix/admin/routes/2", ngx.HTTP_DELETE)
             ngx.sleep(0.5)
-            local code, body = waf.route(3, {max_args = 6703}, {uri = "/hello2"})
+            local code, body = waf.route(3, waf.distinct(6703), {uri = "/hello2"})
             if code >= 300 then
                 ngx.status = code
                 ngx.say(body)
@@ -1759,7 +1706,7 @@ config_limit
 
 
 
-=== TEST 68: without resty.coraza the plugin and its schema load, and requests get module_unavailable
+=== TEST 67: without resty.coraza the plugin and its schema load, and requests get module_unavailable
 --- extra_init_by_lua_start
     package.loaded["resty.coraza"] = nil
     package.preload["resty.coraza"] = function()
@@ -1771,7 +1718,7 @@ config_limit
             local waf = require("lib.coraza_waf")
             local plugin = require("apisix.plugins.coraza-waf")
             ngx.say("enabled: ", require("apisix.plugin").get("coraza-waf") == plugin)
-            local ok, err = plugin.check_schema({custom_rules = {
+            local ok, err = plugin.check_schema({directives = {
                 [[SecRule ARGS:a "@streq x" "id:10068,phase:1,pass,log"]],
             }})
             ngx.say("check_schema: ", ok and "ok" or err)
@@ -1799,7 +1746,7 @@ module 'resty.coraza' not found
 
 
 
-=== TEST 69: an inspection over the budget keeps its matches and follows on_inspection_error
+=== TEST 68: an inspection over the timeout keeps its matches and follows allow_degradation
 --- extra_init_by_lua
     -- every inspection reports the budget run out in phase 2, after what
     -- matched before it
@@ -1818,10 +1765,10 @@ module 'resty.coraza' not found
         content_by_lua_block {
             local waf = require("lib.coraza_waf")
             local conf = {
-                inspection_budget_ms = 60000,
-                custom_rules = {
-                    [[SecRule REQUEST_HEADERS:X-Test "@streq v1" "id:10069,phase:1,pass,log"]],
-                },
+                timeout = 60000,
+                directives = waf.crs(
+                    [[SecRule REQUEST_HEADERS:X-Test "@streq v1" "id:10069,phase:1,pass,log"]]
+                ),
             }
             local code, body = waf.route(1, conf)
             if code >= 300 then
@@ -1829,7 +1776,7 @@ module 'resty.coraza' not found
                 ngx.say(body)
                 return
             end
-            conf.on_inspection_error = "reject"
+            conf.allow_degradation = false
             code, body = waf.route(2, conf, {uri = "/hello1"})
             if code >= 300 then
                 ngx.status = code
@@ -1851,28 +1798,26 @@ module 'resty.coraza' not found
 /hello 200 detected 10069 budget budget_exhausted
 /hello1 503 error 10069 budget budget_exhausted
 --- error_log
-coraza-waf: budget_exhausted: inspection_budget_ms ran out in phase 2 after
+coraza-waf: budget_exhausted: timeout ran out in phase 2 after
 
 
 
-=== TEST 70: async: a request that waited for an old version inspects with it, the next ones follow their version
+=== TEST 69: async: a request that waited for an old version inspects with it, the next ones follow their version
 --- extra_yaml_config
 plugin_attr:
   coraza-waf:
-    build: async
+    build_timeout: 10000
 --- config
     location /t {
         content_by_lua_block {
             local waf = require("lib.coraza_waf")
             local function put(conf)
-                local code, body = waf.route(1, conf)
-                assert(code < 300, body)
+                waf.etcd_route(1, conf)
             end
 
             -- version A builds, held; a request waits for it
             waf.hold_builds("hold-70a")
-            put({custom_rules = {waf.rule(10091), waf.marker_rule("hold-70a", 10094)},
-                 build_wait_timeout = 10})
+            put({directives = waf.crs(waf.rule(10091), waf.marker_rule("hold-70a", 10094))})
             for _ = 1, 200 do
                 if waf.build_started("hold-70a") then
                     break
@@ -1883,7 +1828,7 @@ plugin_attr:
             ngx.sleep(0.2)
 
             -- version B replaces A
-            put({custom_rules = {waf.rule(10092)}})
+            put({directives = waf.crs(waf.rule(10092))})
             ngx.sleep(0.5)
             waf.show("newer version", waf.hit("/hello"))
 
@@ -1891,28 +1836,17 @@ plugin_attr:
             waf.release("hold-70a")
             local _, res = ngx.thread.wait(waiting)
             waf.show("request that waited for the old version", res)
-
-            -- version C follows its own on_build_pending while it builds
-            waf.hold_builds("hold-70c")
-            put({custom_rules = {waf.rule(10093), waf.marker_rule("hold-70c", 10095)},
-                 on_build_pending = "pass"})
-            ngx.sleep(0.5)
-            waf.show("next version building", waf.hit("/hello"))
-            waf.release("hold-70c")
-            waf.show("next version built", waf.hit("/hello"))
         }
     }
 --- response_body
 newer version: 200 detected 10092 nil
 request that waited for the old version: 200 detected 10091 nil
-next version building: 200 error nil not_ready
-next version built: 200 detected 10093 nil
---- error_log
-coraza-waf: not_ready: the rule set of route#1 is being built
+--- no_error_log
+[error]
 
 
 
-=== TEST 71: more configurations than rule_sets_warning all build and inspect, with a warning
+=== TEST 70: more configurations than rule_sets_warning all build and inspect, with a warning
 --- timeout: 30
 --- config
     location /t {
@@ -1921,7 +1855,7 @@ coraza-waf: not_ready: the rule set of route#1 is being built
             local t = require("lib.test_admin").test
             local n = require("apisix.plugins.coraza-waf").rule_sets_warning + 1
             for i = 1, n do
-                local code, body = waf.route(i, {max_args = 6900 + i}, {uri = "/r" .. i})
+                local code, body = waf.route(i, waf.distinct(6900 + i), {uri = "/r" .. i})
                 if code >= 300 then
                     ngx.status = code
                     ngx.say(body)
@@ -1951,7 +1885,7 @@ qr{coraza-waf: rule_sets: \d+ rule sets are alive in this worker; their memory i
 
 
 
-=== TEST 72: a plugin reload keeps the library and the rule sets
+=== TEST 71: a plugin reload keeps the library and the rule sets
 --- extra_init_by_lua
     local coraza = require("resty.coraza")
     local new, load = coraza.new, coraza.load
@@ -1970,7 +1904,7 @@ qr{coraza-waf: rule_sets: \d+ rule sets are alive in this worker; their memory i
             local waf = require("lib.coraza_waf")
             local t = require("lib.test_admin").test
             local counts = require("resty.coraza").counts
-            local code, body = waf.route(1, {max_args = 7001})
+            local code, body = waf.route(1, waf.distinct(7001))
             if code >= 300 then
                 ngx.status = code
                 ngx.say(body)
@@ -2006,30 +1940,29 @@ start to hot reload plugins
 
 
 
-=== TEST 73: async: a request held on an older configuration table inspects with its rule set
+=== TEST 72: async: a request held on an older configuration table inspects with its rule set
 --- extra_yaml_config
 plugin_attr:
   coraza-waf:
-    build: async
+    build_timeout: 0
 --- config
     location /t {
         content_by_lua_block {
             local waf = require("lib.coraza_waf")
             local t = require("lib.test_admin").test
             local function put(id, conf, uri)
-                local code, body = waf.route(id, conf, {uri = uri})
-                assert(code < 300, body)
+                waf.etcd_route(id, conf, {uri = uri})
             end
             waf.sleep_global_rule()
 
             -- the rule set of B is already live through route 2
-            local conf_b = {custom_rules = {waf.rule(10102)}}
+            local conf_b = {directives = waf.crs(waf.rule(10102))}
             put(2, conf_b, "/hello1")
             ngx.sleep(0.5)
 
             -- version A of route 1 builds, held; a request on it is held too
             waf.hold_builds("hold-73a")
-            put(1, {custom_rules = {waf.rule(10101), waf.marker_rule("hold-73a", 10104)}}, "/hello")
+            put(1, {directives = waf.crs(waf.rule(10101), waf.marker_rule("hold-73a", 10104))}, "/hello")
             for _ = 1, 200 do
                 if waf.build_started("hold-73a") then
                     break
@@ -2050,10 +1983,10 @@ plugin_attr:
             local _, res = ngx.thread.wait(old)
             waf.show("request on the older version", res)
 
-            -- version C denies while it builds
+            -- version C rejects while it builds
             waf.hold_builds("hold-73c")
-            put(1, {custom_rules = {waf.rule(10103), waf.marker_rule("hold-73c", 10105)},
-                    on_build_pending = "deny"}, "/hello")
+            put(1, {directives = waf.crs(waf.rule(10103), waf.marker_rule("hold-73c", 10105)),
+                    allow_degradation = false}, "/hello")
             ngx.sleep(0.5)
             waf.show("next version building", waf.hit("/hello"))
             waf.release("hold-73c")
@@ -2073,7 +2006,7 @@ coraza-waf: not_ready: the rule set of route#1 is being built
 
 
 
-=== TEST 74: a plugin reload retries a library that could not be loaded
+=== TEST 73: a plugin reload retries a library that could not be loaded
 --- extra_init_by_lua_start
     package.loaded["resty.coraza"] = nil
     package.preload["resty.coraza"] = function()
@@ -2084,7 +2017,7 @@ coraza-waf: not_ready: the rule set of route#1 is being built
         content_by_lua_block {
             local waf = require("lib.coraza_waf")
             local t = require("lib.test_admin").test
-            local code, body = waf.route(1, {max_args = 7401})
+            local code, body = waf.route(1, waf.distinct(7401))
             if code >= 300 then
                 ngx.status = code
                 ngx.say(body)
@@ -2117,23 +2050,21 @@ module 'resty.coraza' not found
 
 
 
-=== TEST 75: async: requests waiting for two versions each inspect with their version
+=== TEST 74: async: requests waiting for two versions each inspect with their version
 --- extra_yaml_config
 plugin_attr:
   coraza-waf:
-    build: async
+    build_timeout: 10000
 --- config
     location /t {
         content_by_lua_block {
             local waf = require("lib.coraza_waf")
             local function put(conf)
-                local code, body = waf.route(1, conf)
-                assert(code < 300, body)
+                waf.etcd_route(1, conf)
             end
             local function building(marker, id)
                 waf.hold_builds(marker)
-                put({custom_rules = {waf.rule(id), waf.marker_rule(marker, id + 10)},
-                     build_wait_timeout = 10})
+                put({directives = waf.crs(waf.rule(id), waf.marker_rule(marker, id + 10))})
                 for _ = 1, 200 do
                     if waf.build_started(marker) then
                         break
@@ -2172,7 +2103,7 @@ C: 200 detected 10753 nil
 
 
 
-=== TEST 76: dead rule sets are collected before the rule set warning
+=== TEST 75: dead rule sets are collected before the rule set warning
 --- config
     location /t {
         content_by_lua_block {
@@ -2185,11 +2116,11 @@ C: 200 detected 10753 nil
             -- stay alive until the plugin collects
             collectgarbage("stop")
             for i = 1, 3 do
-                local code, body = waf.route(1, {max_args = 7600 + i})
+                local code, body = waf.route(1, waf.distinct(7600 + i))
                 assert(code < 300, body)
                 ngx.sleep(0.3)
             end
-            local code, body = waf.route(2, {max_args = 7610}, {uri = "/hello1"})
+            local code, body = waf.route(2, waf.distinct(7610), {uri = "/hello1"})
             assert(code < 300, body)
             ngx.sleep(0.5)
             local held = waf.stats().held
@@ -2211,31 +2142,30 @@ coraza-waf: rule_sets:
 
 
 
-=== TEST 77: async: a version whose directives are live is ready at once
+=== TEST 76: async: a version whose directives are live is ready at once
 --- extra_yaml_config
 plugin_attr:
   coraza-waf:
-    build: async
+    build_timeout: 0
 --- config
     location /t {
         content_by_lua_block {
             local waf = require("lib.coraza_waf")
             local t = require("lib.test_admin").test
             local function put(conf)
-                local code, body = waf.route(1, conf)
-                assert(code < 300, body)
+                waf.etcd_route(1, conf)
             end
             waf.sleep_global_rule()
 
-            -- version A builds rule set X; deny never applies to it once built
-            local conf_x = {custom_rules = {waf.rule(10771)}, on_build_pending = "deny"}
+            -- version A builds rule set X; the 503 never applies to it once built
+            local conf_x = {directives = waf.crs(waf.rule(10771)), allow_degradation = false}
             put(conf_x)
             ngx.sleep(0.5)
             waf.show("A", waf.hit("/hello"))
 
             -- version B builds Y, held; a request on B is held too
             waf.hold_builds("hold-77b")
-            put({custom_rules = {waf.rule(10772), waf.marker_rule("hold-77b", 10782)}})
+            put({directives = waf.crs(waf.rule(10772), waf.marker_rule("hold-77b", 10782))})
             for _ = 1, 200 do
                 if waf.build_started("hold-77b") then
                     break
@@ -2243,10 +2173,10 @@ plugin_attr:
                 ngx.sleep(0.01)
             end
             ngx.sleep(0.3)
-            local old = ngx.thread.spawn(waf.hit, "/hello", {headers = {["X-Sleep"] = "1.5"}})
+            local old = ngx.thread.spawn(waf.hit, "/hello", {headers = {["X-Sleep"] = "3"}})
             ngx.sleep(0.2)
 
-            -- version C has the directives of A: X is live, so C does not deny
+            -- version C has the directives of A: X is live, so C does not reject
             put(conf_x)
             ngx.sleep(0.5)
             waf.show("C", waf.hit("/hello"))
@@ -2256,10 +2186,10 @@ plugin_attr:
             local _, res = ngx.thread.wait(old)
             waf.show("request on B", res)
 
-            -- version D denies while it builds
+            -- version D rejects while it builds
             waf.hold_builds("hold-77d")
-            put({custom_rules = {waf.rule(10773), waf.marker_rule("hold-77d", 10783)},
-                 on_build_pending = "deny"})
+            put({directives = waf.crs(waf.rule(10773), waf.marker_rule("hold-77d", 10783)),
+                 allow_degradation = false})
             ngx.sleep(0.5)
             waf.show("D building", waf.hit("/hello"))
             waf.release("hold-77d")
@@ -2279,14 +2209,14 @@ coraza-waf: not_ready: the rule set of route#1 is being built
 
 
 
-=== TEST 78: a repeated request ID inspects with its first value
+=== TEST 77: a repeated request ID inspects with its first value
 --- config
     location /t {
         content_by_lua_block {
             local waf = require("lib.coraza_waf")
-            local code, body = waf.route(1, {custom_rules = {
-                [[SecRule UNIQUE_ID "@streq id-a" "id:10781,phase:1,pass,log"]],
-            }}, {request_id = true})
+            local code, body = waf.route(1, {directives = waf.crs(
+                [[SecRule UNIQUE_ID "@streq id-a" "id:10781,phase:1,pass,log"]]
+            )}, {request_id = true})
             if code >= 300 then
                 ngx.status = code
                 ngx.say(body)
@@ -2307,23 +2237,24 @@ coraza-waf: not_ready: the rule set of route#1 is being built
 
 
 
-=== TEST 79: async: routes sharing a plugin_config both follow on_build_pending during an update
+=== TEST 78: async: routes sharing a plugin_config both follow allow_degradation during an update
 --- extra_yaml_config
 plugin_attr:
   coraza-waf:
-    build: async
+    build_timeout: 0
 --- config
     location /t {
         content_by_lua_block {
             local waf = require("lib.coraza_waf")
             local t = require("lib.test_admin").test
             local json = require("toolkit.json")
+            -- written by another node: no test build of the Admin API
             local function plugin_config(conf)
-                local code, body = t("/apisix/admin/plugin_configs/1", ngx.HTTP_PUT,
-                                     json.encode({plugins = waf.plugins(conf)}))
-                assert(code < 300, body)
+                local res, err = require("apisix.core").etcd.set("/plugin_configs/1",
+                                                                 {id = "1", plugins = waf.plugins(conf)})
+                assert(res and res.status < 300, err)
             end
-            plugin_config({custom_rules = {waf.rule(10791)}, on_build_pending = "deny"})
+            plugin_config({directives = waf.crs(waf.rule(10791)), allow_degradation = false})
             for i, uri in ipairs({"/hello", "/hello1"}) do
                 local code, body = t("/apisix/admin/routes/" .. i, ngx.HTTP_PUT, json.encode({
                     uri = uri, priority = 10, plugin_config_id = "1",
@@ -2336,8 +2267,8 @@ plugin_attr:
             waf.show("/hello1", waf.hit("/hello1"))
 
             waf.hold_builds("hold-79")
-            plugin_config({custom_rules = {waf.rule(10792), waf.marker_rule("hold-79", 10793)},
-                           on_build_pending = "deny"})
+            plugin_config({directives = waf.crs(waf.rule(10792), waf.marker_rule("hold-79", 10793)),
+                           allow_degradation = false})
             ngx.sleep(0.5)
             waf.show("/hello building", waf.hit("/hello"))
             waf.show("/hello1 building", waf.hit("/hello1"))
@@ -2362,17 +2293,17 @@ coraza-waf: not_ready: the rule set of route#
 
 
 
-=== TEST 80: async: a route recreated with failing rules follows on_build_pending, then gets configure_failed
+=== TEST 79: async: a route recreated with failing rules gets not_ready, then configure_failed
 --- extra_yaml_config
 plugin_attr:
   coraza-waf:
-    build: async
+    build_timeout: 0
 --- config
     location /t {
         content_by_lua_block {
             local waf = require("lib.coraza_waf")
             local t = require("lib.test_admin").test
-            local code, body = waf.route(1, {custom_rules = {waf.rule(10811)}})
+            local code, body = waf.route(1, {directives = waf.crs(waf.rule(10811))})
             assert(code < 300, body)
             ngx.sleep(0.5)
             waf.show("before", waf.hit("/hello"))
@@ -2380,10 +2311,10 @@ plugin_attr:
             ngx.sleep(0.5)
 
             waf.hold_builds("hold-81")
-            code, body = waf.route(1, {custom_rules = {waf.rule(10812), waf.marker_rule("hold-81", 10813),
-                                                       [[SecRule ARGS "@rx (" "id:10814,phase:1,pass"]]},
-                                       on_build_pending = "deny"})
-            assert(code < 300, body)
+            -- rules written by another node
+            waf.etcd_route(1, {directives = waf.crs(waf.rule(10812), waf.marker_rule("hold-81", 10813),
+                                                    [[SecRule ARGS "@rx (" "id:10814,phase:1,pass"]]),
+                               allow_degradation = false})
             ngx.sleep(0.5)
             waf.show("recreated, building", waf.hit("/hello"))
             waf.release("hold-81")
@@ -2393,27 +2324,26 @@ plugin_attr:
 --- response_body
 before: 200 detected 10811 nil
 recreated, building: 503 error nil not_ready
-recreated, failed: 200 error nil configure_failed
+recreated, failed: 503 error nil configure_failed
 --- error_log
 coraza-waf: not_ready: the rule set of route#1
 coraza-waf: configure_failed:
 
 
 
-=== TEST 81: a plugin reload from async to sync takes over a build in flight
+=== TEST 80: a plugin reload from async to sync takes over a build in flight
 --- extra_yaml_config
 plugin_attr:
   coraza-waf:
     build: async
+    build_timeout: 10000
 --- config
     location /t {
         content_by_lua_block {
             local waf = require("lib.coraza_waf")
             local t = require("lib.test_admin").test
             waf.hold_builds("hold-82")
-            local code, body = waf.route(1, {custom_rules = {waf.rule(10821), waf.marker_rule("hold-82", 10822)},
-                                             build_wait_timeout = 10})
-            assert(code < 300, body)
+            waf.etcd_route(1, {directives = waf.crs(waf.rule(10821), waf.marker_rule("hold-82", 10822))})
             for _ = 1, 200 do
                 if waf.build_started("hold-82") then
                     break
@@ -2429,7 +2359,7 @@ plugin_attr:
             f = assert(io.open(path, "w"))
             f:write(yaml)
             f:close()
-            code, body = t("/apisix/admin/plugins/reload", ngx.HTTP_PUT)
+            local code, body = t("/apisix/admin/plugins/reload", ngx.HTTP_PUT)
             assert(code < 300, body)
             ngx.sleep(1)
             local _, s = package.loaded["apisix.plugins.coraza-waf"].control_api()[1].handler()
@@ -2450,7 +2380,7 @@ waited for the inherited build: 200 detected 10821 nil
 
 
 
-=== TEST 82: after a reload from async to sync, an update does not take a build in flight for valid rules
+=== TEST 81: after a reload from async to sync, an update does not take a build in flight for valid rules
 --- extra_yaml_config
 plugin_attr:
   coraza-waf:
@@ -2460,17 +2390,17 @@ plugin_attr:
         content_by_lua_block {
             local waf = require("lib.coraza_waf")
             local t = require("lib.test_admin").test
-            local code, body = waf.route(2, {custom_rules = {waf.rule(10831)}}, {uri = "/hello1"})
+            local code, body = waf.route(2, {directives = waf.crs(waf.rule(10831))}, {uri = "/hello1"})
             assert(code < 300, body)
             ngx.sleep(1)
             waf.show("route 2 before", waf.hit("/hello1"))
 
             -- route 1 starts an async build of rules that do not compile
-            local bad = {custom_rules = {[[SecRule ARGS "@rx (" "id:10832,phase:1,pass,log"]],
-                                         waf.marker_rule("hold-83", 10833)}}
+            local bad = {directives = waf.crs([[SecRule ARGS "@rx (" "id:10832,phase:1,pass,log"]],
+                                              waf.marker_rule("hold-83", 10833))}
             waf.hold_builds("hold-83")
-            code, body = waf.route(1, bad)
-            assert(code < 300, body)
+            -- rules written by another node
+            waf.etcd_route(1, bad)
             for _ = 1, 200 do
                 if waf.build_started("hold-83") then
                     break
@@ -2491,8 +2421,7 @@ plugin_attr:
 
             -- route 2 takes the same rules while that build is still held:
             -- the sync check compiles them and rejects the update
-            code, body = waf.route(2, bad, {uri = "/hello1"})
-            assert(code < 300, body)
+            waf.etcd_route(2, bad, {uri = "/hello1"})
             ngx.sleep(1)
             waf.release("hold-83")
             ngx.sleep(0.5)
@@ -2509,7 +2438,7 @@ failed to build the rule set
 
 
 
-=== TEST 83: after a reload from async to sync, an update with the same valid rules does not wait for the build in flight
+=== TEST 82: after a reload from async to sync, an update with the same valid rules does not wait for the build in flight
 --- extra_yaml_config
 plugin_attr:
   coraza-waf:
@@ -2520,10 +2449,9 @@ plugin_attr:
             local waf = require("lib.coraza_waf")
             local t = require("lib.test_admin").test
             -- route 1 starts an async build of valid rules
-            local good = {custom_rules = {waf.rule(10842), waf.marker_rule("hold-84", 10843)}}
+            local good = {directives = waf.crs(waf.rule(10842), waf.marker_rule("hold-84", 10843))}
             waf.hold_builds("hold-84")
-            local code, body = waf.route(1, good)
-            assert(code < 300, body)
+            waf.etcd_route(1, good)
             for _ = 1, 200 do
                 if waf.build_started("hold-84") then
                     break
@@ -2538,15 +2466,14 @@ plugin_attr:
             f = assert(io.open(path, "w"))
             f:write(yaml)
             f:close()
-            code, body = t("/apisix/admin/plugins/reload", ngx.HTTP_PUT)
+            local code, body = t("/apisix/admin/plugins/reload", ngx.HTTP_PUT)
             assert(code < 300, body)
             ngx.sleep(1)
 
             -- a new route 2 takes the same rules while the build is held: the sync
             -- check compiles them instead of waiting in the config sync, so the
             -- update is applied at once, and route 1 moves to that rule set
-            code, body = waf.route(2, good, {uri = "/hello1"})
-            assert(code < 300, body)
+            waf.etcd_route(2, good, {uri = "/hello1"})
             ngx.sleep(0.3)
             waf.show("route 2 while held", waf.hit("/hello1"))
             waf.show("route 1 while held", waf.hit("/hello"))
@@ -2571,7 +2498,7 @@ rule sets: 1
 
 
 
-=== TEST 84: coraza-waf on a consumer is rejected
+=== TEST 83: coraza-waf on a consumer is rejected
 --- config
     location /t {
         content_by_lua_block {
@@ -2588,7 +2515,7 @@ rule sets: 1
 
 
 
-=== TEST 85: coraza-waf on a consumer group, the route has key-auth only
+=== TEST 84: coraza-waf on a consumer group, the route has key-auth only
 --- config
     location /t {
         content_by_lua_block {
@@ -2598,8 +2525,8 @@ rule sets: 1
             local code, body = t('/apisix/admin/consumer_groups/waf', ngx.HTTP_PUT, json.encode({
                 plugins = {
                     ["coraza-waf"] = {
-                        custom_rules = {waf.rule(10861)},
-                        on_inspection_error = "reject",
+                        directives = waf.crs(waf.rule(10861)),
+                        allow_degradation = false,
                     },
                 },
             }))
@@ -2624,7 +2551,7 @@ passed
 
 
 
-=== TEST 86: a request of the group gets consumer_scope and on_inspection_error
+=== TEST 85: a request of the group gets consumer_scope and follows allow_degradation
 --- request
 GET /hello
 --- more_headers
@@ -2640,12 +2567,12 @@ coraza-waf: consumer_scope: coraza-waf is not supported on consumers or consumer
 
 
 
-=== TEST 87: with coraza-waf on the route as well, the route's configuration inspects the request
+=== TEST 86: with coraza-waf on the route as well, the route's configuration inspects the request
 --- config
     location /t {
         content_by_lua_block {
             local waf = require("lib.coraza_waf")
-            local code, body = waf.route(1, {custom_rules = {waf.rule(10881)}},
+            local code, body = waf.route(1, {directives = waf.crs(waf.rule(10881))},
                                          {key_auth = true})
             assert(code < 300, body)
             ngx.sleep(0.5)
@@ -2664,7 +2591,7 @@ consumer_scope
 
 
 
-=== TEST 88: a consumer group configuration with a secret reference, which requests get resolved in a copy
+=== TEST 87: a consumer group configuration with a secret reference, which requests get resolved in a copy
 --- config
     location /t {
         content_by_lua_block {
@@ -2674,9 +2601,8 @@ consumer_scope
             local code, body = t('/apisix/admin/consumer_groups/waf', ngx.HTTP_PUT, json.encode({
                 plugins = {
                     ["coraza-waf"] = {
-                        crs = {disabled_rule_tags = {"$env://CORAZA_WAF_TAG"}},
-                        custom_rules = {waf.rule(10881)},
-                        on_inspection_error = "reject",
+                        directives = waf.crs(waf.rule(10881), "$env://CORAZA_WAF_RULE"),
+                        allow_degradation = false,
                     },
                 },
             }))
@@ -2704,7 +2630,7 @@ coraza-waf: consumer_scope
 
 
 
-=== TEST 89: a consumer loaded while the plugin was disabled is not inspected once it is enabled
+=== TEST 88: a consumer loaded while the plugin was disabled is not inspected once it is enabled
 --- extra_yaml_config
 plugins:
   - real-ip
@@ -2724,7 +2650,7 @@ plugins:
             -- where another node may have written it
             local res = assert(core.etcd.get("/consumers/jack"))
             local consumer = res.body.node.value
-            consumer.plugins["coraza-waf"] = {custom_rules = {waf.rule(10891)}}
+            consumer.plugins["coraza-waf"] = {directives = waf.crs(waf.rule(10891))}
             assert(core.etcd.set("/consumers/jack", consumer))
             code, body = t('/apisix/admin/routes/1', ngx.HTTP_PUT, json.encode({
                 uri = "/hello",
@@ -2761,7 +2687,7 @@ attempt to index
 
 
 
-=== TEST 90: a route loaded while the plugin was disabled is checked at its first request once it is enabled
+=== TEST 89: a route loaded while the plugin was disabled is checked at its first request once it is enabled
 --- extra_yaml_config
 plugins:
   - real-ip
@@ -2774,7 +2700,7 @@ plugins:
             local waf = require("lib.coraza_waf")
             local confs = {
                 {},
-                {crs = {disabled_rule_ids = {"10999-10901"}}},
+                {directives = {"SecRuleEngine On"}},
             }
             for i, conf in ipairs(confs) do
                 local code, body = waf.route(i, nil, {uri = "/hello" .. (i == 1 and "" or "1")})
@@ -2809,87 +2735,24 @@ plugins:
 empty: 200 pass nil nil
 invalid: 200 error nil configure_failed
 --- error_log
-coraza-waf: configure_failed: invalid configuration: invalid range 10999-10901 in crs.disabled_rule_ids
+coraza-waf: configure_failed: invalid configuration: directives[1] must not set the rule engine, see mode
 --- no_error_log
 attempt to index
 
 
 
-=== TEST 91: rule IDs from environment variables are checked once resolved
+=== TEST 90: directives from environment variables are checked once resolved
 --- config
     location /t {
         content_by_lua_block {
             local waf = require("lib.coraza_waf")
             local code, body = waf.route(1, {
-                crs = {disabled_rule_ids = {"$env://CORAZA_WAF_RULE_ID"}},
-                custom_rules = {waf.rule(10901), waf.rule(10902)},
+                directives = waf.crs(waf.rule(10901), waf.rule(10902), "$env://CORAZA_WAF_REMOVE"),
             })
             assert(code < 300, body)
             code, body = waf.route(2, {
-                crs = {target_exclusions = {{rule_ids = {"$env://CORAZA_WAF_BAD_RANGE"},
-                                             target = "ARGS"}}},
-                custom_rules = {waf.rule(10903)},
+                directives = waf.crs(waf.rule(10903), "$env://CORAZA_WAF_BAD_RULE"),
             }, {uri = "/hello1"})
-            assert(code < 300, body)
-            ngx.sleep(0.5)
-            waf.show("resolved", waf.hit("/hello"))
-            waf.show("invalid range", waf.hit("/hello1"))
-            local t = require("lib.test_admin").test
-            t("/apisix/admin/routes/1", ngx.HTTP_DELETE)
-            t("/apisix/admin/routes/2", ngx.HTTP_DELETE)
-        }
-    }
---- response_body
-resolved: 200 detected 10902 nil
-invalid range: 200 error nil configure_failed
---- error_log
-invalid range 10903-10902 in crs.target_exclusions[1].rule_ids
---- no_error_log
-attempt to compare
-
-
-
-=== TEST 92: a reference that does not resolve gets configure_failed and follows on_inspection_error
---- config
-    location /t {
-        content_by_lua_block {
-            local waf = require("lib.coraza_waf")
-            for i, on_error in ipairs({"pass", "reject"}) do
-                local code, body = waf.route(i, {
-                    crs = {target_exclusions = {{rule_ids = {"$env://CORAZA_WAF_MISSING"},
-                                                 target = "ARGS"}}},
-                    custom_rules = {waf.rule(10921)},
-                    on_inspection_error = on_error,
-                }, {uri = i == 1 and "/hello" or "/hello1"})
-                assert(code < 300, body)
-            end
-            ngx.sleep(0.5)
-            waf.show("pass", waf.hit("/hello"))
-            waf.show("reject", waf.hit("/hello1"))
-            local t = require("lib.test_admin").test
-            t("/apisix/admin/routes/1", ngx.HTTP_DELETE)
-            t("/apisix/admin/routes/2", ngx.HTTP_DELETE)
-        }
-    }
---- response_body
-pass: 200 error nil configure_failed
-reject: 503 error nil configure_failed
---- error_log
-coraza-waf: configure_failed: invalid configuration: unresolved $secret:// or $env:// reference
---- no_error_log
-attempt to concatenate
-
-
-
-=== TEST 93: custom rules from environment variables are checked once resolved
---- config
-    location /t {
-        content_by_lua_block {
-            local waf = require("lib.coraza_waf")
-            local code, body = waf.route(1, {custom_rules = {"$env://CORAZA_WAF_RULE"}})
-            assert(code < 300, body)
-            code, body = waf.route(2, {custom_rules = {"$env://CORAZA_WAF_BAD_RULE"}},
-                                   {uri = "/hello1"})
             assert(code < 300, body)
             ngx.sleep(0.5)
             waf.show("resolved", waf.hit("/hello"))
@@ -2900,7 +2763,160 @@ attempt to concatenate
         }
     }
 --- response_body
-resolved: 200 detected 10931 nil
+resolved: 200 detected 10902 nil
 not allowed: 200 error nil configure_failed
 --- error_log
-invalid configuration: custom_rules[1] must start with SecRule, SecAction or SecMarker
+invalid configuration: directives[4] must not set the rule engine, see mode
+
+
+
+=== TEST 91: a reference that does not resolve gets configure_failed and follows allow_degradation
+--- config
+    location /t {
+        content_by_lua_block {
+            local waf = require("lib.coraza_waf")
+            for i, degrade in ipairs({true, false}) do
+                local code, body = waf.route(i, {
+                    directives = waf.crs(waf.rule(10921), "$env://CORAZA_WAF_MISSING"),
+                    allow_degradation = degrade,
+                }, {uri = i == 1 and "/hello" or "/hello1"})
+                assert(code < 300, body)
+            end
+            ngx.sleep(0.5)
+            waf.show("degradation", waf.hit("/hello"))
+            waf.show("no degradation", waf.hit("/hello1"))
+            local t = require("lib.test_admin").test
+            t("/apisix/admin/routes/1", ngx.HTTP_DELETE)
+            t("/apisix/admin/routes/2", ngx.HTTP_DELETE)
+        }
+    }
+--- response_body
+degradation: 200 error nil configure_failed
+no degradation: 503 error nil configure_failed
+--- error_log
+coraza-waf: configure_failed: invalid configuration: unresolved $secret:// or $env:// reference
+--- no_error_log
+attempt to concatenate
+
+
+
+=== TEST 92: rules from environment variables that do not compile get configure_failed
+--- config
+    location /t {
+        content_by_lua_block {
+            local waf = require("lib.coraza_waf")
+            local code, body = waf.route(1, {directives = waf.crs("$env://CORAZA_WAF_RULE")})
+            assert(code < 300, body)
+            code, body = waf.route(2, {directives = waf.crs("$env://CORAZA_WAF_BAD_REGEX")},
+                                   {uri = "/hello1"})
+            assert(code < 300, body)
+            ngx.sleep(0.5)
+            waf.show("resolved", waf.hit("/hello"))
+            waf.show("does not compile", waf.hit("/hello1"))
+            local t = require("lib.test_admin").test
+            t("/apisix/admin/routes/1", ngx.HTTP_DELETE)
+            t("/apisix/admin/routes/2", ngx.HTTP_DELETE)
+        }
+    }
+--- response_body
+resolved: 200 detected 10931 nil
+does not compile: 200 error nil configure_failed
+--- error_log
+coraza-waf: configure_failed:
+
+
+
+=== TEST 93: block mode rejects the requests a rule interrupts
+--- config
+    location /t {
+        content_by_lua_block {
+            local waf = require("lib.coraza_waf")
+            local deny = [[SecRule REQUEST_HEADERS:User-Agent "@contains sqlmap" "id:10941,phase:1,deny,log,msg:'scanner'"]]
+            local code, body = waf.route(1, {
+                mode = "block",
+                directives = waf.crs(deny),
+                rejected_msg = "blocked by WAF",
+            })
+            assert(code < 300, body)
+            code, body = waf.route(2, {mode = "block", rejected_code = 418, directives = waf.crs(deny)},
+                                   {uri = "/hello1"})
+            assert(code < 300, body)
+            ngx.sleep(0.5)
+            local function show(label, res)
+                ngx.say(label, ": ", res.status, " ", res.headers["X-WAF-status"], " ",
+                        res.headers["X-WAF-rule-ids"], " ", res.headers["X-WAF-error"], " ",
+                        res.status ~= 200 and res.body:gsub("%s+$", ""):sub(1, 40) or "")
+            end
+            local plain = {["User-Agent"] = "curl/8.0", Accept = "*/*", Host = "localhost"}
+            show("clean", waf.request("/hello", {headers = plain}))
+            show("scanner", waf.request("/hello", {headers = {["User-Agent"] = "sqlmap/1.8",
+                                                              Accept = "*/*", Host = "localhost"}}))
+            local res = waf.request("/hello?id=1%27%20OR%20%271%27=%271", {headers = plain})
+            ngx.say("SQL injection: ", res.status, " ", res.headers["X-WAF-status"], " ",
+                    (res.headers["X-WAF-rule-ids"] or ""):find("942100", 1, true) ~= nil, " ",
+                    (res.headers["X-WAF-rule-ids"] or ""):find("949110", 1, true) ~= nil, " ",
+                    res.headers["X-WAF-anomaly-score"] ~= nil)
+            show("rejected_code", waf.request("/hello1", {headers = {["User-Agent"] = "sqlmap/1.8",
+                                                                     Accept = "*/*", Host = "localhost"}}))
+            require("lib.test_admin").test("/apisix/admin/routes/2", ngx.HTTP_DELETE)
+        }
+    }
+--- response_body
+clean: 200 pass nil nil 
+scanner: 403 blocked 10941 nil {"error_msg":"blocked by WAF"}
+SQL injection: 403 blocked true true true
+rejected_code: 418 blocked 10941 nil 
+--- no_error_log
+[error]
+
+
+
+=== TEST 94: the worker of the Admin API takes the rule set its check built
+--- extra_init_by_lua
+    local coraza = require("resty.coraza")
+    local new = coraza.new
+    coraza.new = function(directives, opts)
+        ngx.log(ngx.WARN, "coraza new in phase ", ngx.get_phase())
+        return new(directives, opts)
+    end
+--- config
+    location /t {
+        content_by_lua_block {
+            local waf = require("lib.coraza_waf")
+            local code, body = waf.route(1, waf.distinct(9595))
+            assert(code < 300, body)
+            ngx.sleep(0.5)
+            local res = waf.request("/hello")
+            ngx.say(res.headers["X-WAF-tx-id"] and "inspected")
+        }
+    }
+--- response_body
+inspected
+--- error_log
+coraza new in phase content
+--- no_error_log
+coraza new in phase timer
+coraza new in phase rewrite
+
+
+
+=== TEST 95: monitor mode does not reject a request a rule interrupts
+--- extra_init_worker_by_lua
+    -- let a rule turn the rule engine on, as if the checks missed it
+    require("apisix.plugins.coraza-waf.directives").check = function() end
+--- config
+    location /t {
+        content_by_lua_block {
+            local waf = require("lib.coraza_waf")
+            local code, body = waf.route(1, {directives = waf.no_crs(
+                [[SecRule ARGS:a "@streq attack" "id:10951,phase:1,deny,log,ctl:ruleEngine=On"]])})
+            assert(code < 300, body)
+            ngx.sleep(0.5)
+            local res = waf.request("/hello?a=attack")
+            ngx.say(res.status, " ", res.headers["X-WAF-status"], " ", res.headers["X-WAF-rule-ids"],
+                    " ", res.headers["X-WAF-error"])
+            require("lib.test_admin").test("/apisix/admin/routes/1", ngx.HTTP_DELETE)
+        }
+    }
+--- response_body
+200 detected 10951 interruption_suppressed

@@ -15,15 +15,15 @@
 -- limitations under the License.
 --
 
--- Coraza WAF with the OWASP CRS, in detection-only mode. The rules run in the
+-- Coraza WAF with the OWASP CRS. The rules, SecLang directives, run in the
 -- Coraza library (lua-resty-coraza-waf), called synchronously through LuaJIT FFI
--- in the rewrite phase. A match is only recorded in the $coraza_waf_*
--- variables; it never changes the response.
+-- in the rewrite phase. Matches are recorded in the $coraza_waf_* variables;
+-- in block mode a rule that interrupts the request rejects it.
 --
--- plugin_attr.coraza-waf.build selects how a worker builds rule sets: "sync"
--- on the worker thread, which blocks it for the build, or "async" on a
--- goroutine, while the requests of a configuration whose rule set is being
--- built follow on_build_pending.
+-- plugin_attr.coraza-waf.build selects how a worker builds rule sets: "async"
+-- on a goroutine, while the requests of a configuration whose rule set is
+-- being built wait up to build_timeout, or "sync" on the worker thread, which
+-- blocks it for the build.
 local core = require("apisix.core")
 local plugin = require("apisix.plugin")
 local process = require("ngx.process")
@@ -37,7 +37,6 @@ local ngx_now = ngx.now
 local get_phase = ngx.get_phase
 local require = require
 local pcall = pcall
-local ipairs = ipairs
 local pairs = pairs
 local tonumber = tonumber
 local setmetatable = setmetatable
@@ -51,6 +50,16 @@ local ASYNC_OPTS = { async = true }
 local plugin_name = "coraza-waf"
 
 local DEFAULT_MAX_HEADERS = 100
+-- the media types of the bodies Coraza parses
+local media_type_allowed = request.media_type_matcher({
+    "application/x-www-form-urlencoded",
+    "multipart/form-data",
+    "application/json",
+    "application/*+json",
+    "application/xml",
+    "text/xml",
+    "application/soap+xml",
+})
 local LOG_INTERVAL = 60
 -- seconds before a configuration whose build did not start builds again
 local RETRY_INTERVAL = 60
@@ -91,123 +100,31 @@ if type(package.loaded["resty.coraza"]) ~= "table" then
     package.loaded["resty.coraza"] = nil
 end
 
-local rule_id_pattern = [[^[0-9]{1,7}(-[0-9]{1,7})?$]]
-
 local schema = {
     type = "object",
     properties = {
         mode = {
             type = "string",
-            enum = { "DetectionOnly" },
-            default = "DetectionOnly",
+            enum = { "monitor", "block" },
+            default = "monitor",
         },
-        crs = {
-            type = "object",
-            properties = {
-                enable = { type = "boolean", default = true },
-                paranoia_level = {
-                    type = "integer", minimum = 1, maximum = 4, default = 1,
-                },
-                detection_paranoia_level = {
-                    type = "integer", minimum = 1, maximum = 4,
-                },
-                inbound_anomaly_score_threshold = {
-                    type = "integer", minimum = 1, maximum = 10000, default = 5,
-                },
-                disabled_rule_ids = {
-                    type = "array", maxItems = 500, uniqueItems = true,
-                    items = { type = "string", pattern = rule_id_pattern },
-                },
-                disabled_rule_tags = {
-                    type = "array", maxItems = 100, uniqueItems = true,
-                    items = {
-                        type = "string",
-                        pattern = [[^[A-Za-z0-9_./:-]{1,128}$]],
-                    },
-                },
-                target_exclusions = {
-                    type = "array", maxItems = 500,
-                    items = {
-                        type = "object",
-                        properties = {
-                            rule_ids = {
-                                type = "array", minItems = 1, maxItems = 100,
-                                items = { type = "string", pattern = rule_id_pattern },
-                            },
-                            target = {
-                                type = "string",
-                                pattern = [=[^(ARGS|ARGS_GET|ARGS_POST|ARGS_NAMES|]=]
-                                    .. [=[ARGS_GET_NAMES|ARGS_POST_NAMES|REQUEST_COOKIES|]=]
-                                    .. [=[REQUEST_COOKIES_NAMES|REQUEST_HEADERS|]=]
-                                    .. [=[REQUEST_HEADERS_NAMES|FILES|FILES_NAMES|XML)]=]
-                                    .. [=[(:[A-Za-z0-9_.\[\]-]{1,256}|:/[^/"\\\s]{1,256}/)?$]=],
-                            },
-                        },
-                        required = { "rule_ids", "target" },
-                        additionalProperties = false,
-                    },
-                },
-            },
-            additionalProperties = false,
-        },
-        custom_rules = {
-            type = "array", maxItems = 200,
+        -- SecLang, one directive per item; the CRS when not set
+        directives = {
+            type = "array", minItems = 1, maxItems = 1000,
             items = { type = "string", minLength = 1, maxLength = 8192 },
         },
-        request_body = {
-            type = "object",
-            properties = {
-                inspect = { type = "boolean", default = true },
-                max_size = {
-                    type = "integer", minimum = 1, maximum = 10485760,
-                    default = directives.DEFAULT_MAX_SIZE,
-                },
-                content_types = {
-                    type = "array", minItems = 1, maxItems = 32, uniqueItems = true,
-                    items = {
-                        type = "string",
-                        pattern = [[^[a-z0-9!#$&^_.+*-]+/[a-z0-9!#$&^_.+*-]+$]],
-                    },
-                    default = {
-                        "application/x-www-form-urlencoded",
-                        "multipart/form-data",
-                        "application/json",
-                        "application/*+json",
-                        "application/xml",
-                        "text/xml",
-                        "application/soap+xml",
-                    },
-                },
-            },
-            additionalProperties = false,
+        rejected_code = {
+            type = "integer", minimum = 200, maximum = 599, default = 403,
         },
-        max_args = {
-            type = "integer", minimum = 1, maximum = 10000,
-            default = directives.DEFAULT_MAX_ARGS,
-        },
-        max_json_depth = {
-            type = "integer", minimum = 1, maximum = 10000,
-            default = directives.DEFAULT_MAX_JSON_DEPTH,
+        rejected_msg = { type = "string", minLength = 1 },
+        max_body_size = {
+            type = "integer", minimum = 0, maximum = 10485760,
+            default = directives.DEFAULT_MAX_SIZE,
         },
         -- milliseconds for the request phases of one inspection; once spent,
         -- the remaining rules are skipped and the inspection is incomplete
-        inspection_budget_ms = { type = "integer", minimum = 1, maximum = 60000 },
-        log_matched_data = { type = "boolean", default = false },
-        -- with plugin_attr.coraza-waf.build "async": what a request does
-        -- while the rule set of its configuration is being built
-        on_build_pending = {
-            type = "string",
-            enum = { "wait", "pass", "deny" },
-            default = "wait",
-        },
-        build_wait_timeout = {
-            type = "number", exclusiveMinimum = 0, maximum = 600, default = 5,
-        },
-        on_inspection_error = {
-            type = "string",
-            enum = { "pass", "reject" },
-            default = "pass",
-        },
+        timeout = { type = "integer", minimum = 1, maximum = 60000 },
+        allow_degradation = { type = "boolean", default = true },
     },
     additionalProperties = false,
 }
@@ -215,7 +132,9 @@ local schema = {
 local attr_schema = {
     type = "object",
     properties = {
-        build = { type = "string", enum = { "sync", "async" }, default = "sync" },
+        build = { type = "string", enum = { "sync", "async" }, default = "async" },
+        -- milliseconds a request waits for an async build
+        build_timeout = { type = "integer", minimum = 0, maximum = 600000, default = 5000 },
     },
 }
 
@@ -232,8 +151,9 @@ local _M = {
 
 
 -- read once per worker: a change of plugin_attr needs a reload
-local async = false
+local async, build_timeout
 function _M.init()
+    async, build_timeout = true, 5
     local attr = plugin.plugin_attr(plugin_name)
     attr = attr and core.table.clone(attr) or {}
     local ok, err = core.schema.check(attr_schema, attr)
@@ -242,6 +162,7 @@ function _M.init()
         return
     end
     async = attr.build == "async"
+    build_timeout = attr.build_timeout / 1000
 end
 
 
@@ -396,10 +317,7 @@ local function prepare(conf, checked)
             p = { failure = { reason = "configure_failed",
                               err = "invalid configuration: " .. err } }
         else
-            p = {
-                directives = directives.build(conf),
-                media_type_allowed = request.media_type_matcher(conf.request_body.content_types),
-            }
+            p = { directives = directives.build(conf) }
         end
         prepared[conf] = p
     end
@@ -419,59 +337,52 @@ end
 local BUILD_PHASES = { init_worker = true, timer = true }
 
 
-local function check_ranges(ids, field)
-    for _, id in ipairs(ids or {}) do
-        -- the schema skips a reference, which is checked once resolved
-        if not secret.is_secret_ref(id) then
-            local lo, hi = directives.parse_range(id)
-            if lo > hi then
-                return "invalid range " .. id .. " in " .. field
-            end
-        end
-    end
-end
-
-
 -- Checks conf and fills its defaults. Returns nil, or the error.
 function check_conf(conf)
-    -- the validator fills nested defaults only into objects that exist
-    if conf.crs == nil then
-        conf.crs = {}
-    end
-    if conf.request_body == nil then
-        conf.request_body = {}
-    end
-
     local ok, err = core.schema.check(schema, conf)
     if not ok then
         return err
     end
 
-    local crs = conf.crs
-    if crs.detection_paranoia_level
-       and crs.detection_paranoia_level < crs.paranoia_level then
-        return "crs.detection_paranoia_level must not be lower than crs.paranoia_level"
+    -- the schema skips a reference, which is checked once resolved
+    if conf.directives then
+        return directives.check(conf.directives, secret.is_secret_ref)
     end
+end
 
-    err = check_ranges(crs.disabled_rule_ids, "crs.disabled_rule_ids")
-    if err then
+
+-- seconds the Admin API waits for the test build of a configuration
+local TEST_BUILD_TIMEOUT = 10
+
+-- In the Admin API, builds the rule set of conf on a goroutine, so that
+-- rules that do not compile are rejected when they are written. The rule set
+-- is kept for this worker, which takes it once the configuration reaches it.
+-- Returns nil, or the error.
+local function test_build(conf)
+    local coraza = load()
+    if not coraza then
+        -- the requests get module_unavailable
+        return nil
+    end
+    local dirs = directives.build(conf)
+    local live = rule_sets[dirs]
+    if live and live.state == "ready" then
+        return nil
+    end
+    local rs, reason, err = coraza.new(dirs, {
+        async = true, wait = true, build_wait_timeout = TEST_BUILD_TIMEOUT,
+    })
+    if rs then
+        if not rule_sets[dirs] then
+            rule_sets[dirs] = rs
+            check_rule_sets(coraza)
+        end
+        return nil
+    end
+    if reason == "invalid" then
         return err
     end
-    for i, excl in ipairs(crs.target_exclusions or {}) do
-        err = check_ranges(excl.rule_ids, "crs.target_exclusions[" .. i .. "].rule_ids")
-        if err then
-            return err
-        end
-    end
-
-    for i, rule in ipairs(conf.custom_rules or {}) do
-        if not secret.is_secret_ref(rule) then
-            err = directives.check_custom_rule(rule)
-            if err then
-                return "custom_rules[" .. i .. "] " .. err
-            end
-        end
-    end
+    core.log.warn("coraza-waf: the rules were not test built: ", err)
 end
 
 
@@ -485,6 +396,10 @@ function _M.check_schema(conf, schema_type)
         return false, err
     end
 
+    if process.type() ~= "worker" or secret.has_secret_ref(conf) then
+        return true
+    end
+
     -- A configuration that reaches an HTTP worker gets its rule set, or
     -- starts building it, before it serves requests. In sync mode rules that
     -- do not compile fail the check, so an update is not applied and the
@@ -493,14 +408,19 @@ function _M.check_schema(conf, schema_type)
     -- build that does not start does not fail the check either: the requests
     -- get the inspection error. A configuration with references builds its
     -- resolved copy, at its first request.
-    if BUILD_PHASES[get_phase()] and process.type() == "worker"
-       and not secret.has_secret_ref(conf) then
+    local phase = get_phase()
+    if BUILD_PHASES[phase] then
         local f = prepare(conf, true).failure
         if f then
             if f.reason == "configure_failed" and not async then
                 return false, "failed to build the rule set: " .. f.err
             end
             log_error(f.reason, f.err)
+        end
+    elseif phase == "content" then
+        err = test_build(conf)
+        if err then
+            return false, "failed to build the rule set: " .. err
         end
     end
 
@@ -523,7 +443,8 @@ local function inspection_error(conf, ctx, reason, err)
     ctx.var.coraza_waf_status = "error"
     ctx.var.coraza_waf_error = reason
     log_error(reason, err)
-    if conf.on_inspection_error == "reject" then
+    -- false only: an unchecked configuration has no defaults
+    if conf.allow_degradation == false then
         return 503
     end
 end
@@ -531,14 +452,13 @@ end
 
 -- Returns the body to inspect (or nil), the $coraza_waf_body value and, for
 -- "error", the error.
-local function get_body(conf, p)
-    local rb = conf.request_body
-    if not rb.inspect then
+local function get_body(conf)
+    if conf.max_body_size == 0 then
         return nil, "none"
     end
     return request.read_body({
-        max_size = rb.max_size,
-        media_type_allowed = p.media_type_allowed,
+        max_size = conf.max_body_size,
+        media_type_allowed = media_type_allowed,
         max_headers = get_max_headers(),
     })
 end
@@ -585,26 +505,20 @@ local function unready(conf, ctx, p)
 
     -- The rule set is being built: in async mode, or in sync mode for a
     -- build started in async mode before a plugin reload.
-    local pending = conf.on_build_pending
-    if pending == "wait" then
-        local ready, reason, err = state.coraza.wait(rs, conf.build_wait_timeout)
-        if ready then
-            return ready
-        end
-        if reason == "invalid" then
-            p.rule_set = nil
-            p.failure = { reason = "configure_failed", err = err }
-            return nil, inspection_error(conf, ctx, "configure_failed", err)
-        end
-        return nil, inspection_error(conf, ctx, "not_ready", err)
+    if build_timeout == 0 then
+        return nil, inspection_error(conf, ctx, "not_ready",
+                                     "the rule set of " .. conf_name(ctx) .. " is being built")
     end
-
-    ctx.var.coraza_waf_status = "error"
-    ctx.var.coraza_waf_error = "not_ready"
-    log_error("not_ready", "the rule set of " .. conf_name(ctx) .. " is being built")
-    if pending == "deny" then
-        return nil, 503
+    local ready, reason, err = state.coraza.wait(rs, build_timeout)
+    if ready then
+        return ready
     end
+    if reason == "invalid" then
+        p.rule_set = nil
+        p.failure = { reason = "configure_failed", err = err }
+        return nil, inspection_error(conf, ctx, "configure_failed", err)
+    end
+    return nil, inspection_error(conf, ctx, "not_ready", err)
 end
 
 
@@ -639,7 +553,7 @@ function _M.rewrite(conf, ctx)
     end
 
     local headers, headers_truncated = request.get_headers(get_max_headers())
-    local body, body_state, body_err = get_body(conf, p)
+    local body, body_state, body_err = get_body(conf)
     local var = ctx.var
     var.coraza_waf_body = body_state
     if body_state == "error" then
@@ -659,8 +573,7 @@ function _M.rewrite(conf, ctx)
         tx_id = id,
         headers = headers,
         body = body,
-        log_matched_data = conf.log_matched_data,
-        budget = conf.inspection_budget_ms and conf.inspection_budget_ms / 1000,
+        budget = conf.timeout and conf.timeout / 1000,
     })
     if not res then
         return inspection_error(conf, ctx, "runtime_error", err)
@@ -682,31 +595,37 @@ function _M.rewrite(conf, ctx)
         var.coraza_waf_limits = concat(limits, ",")
     end
 
-    if res.matched > 0 then
+    if res.matched > 0 or res.interrupted then
         var.coraza_waf_status = "detected"
-        var.coraza_waf_rule_ids = res.rule_ids
+        var.coraza_waf_rule_ids = res.rule_ids or tostring(res.interrupt_rule_id)
         var.coraza_waf_matches = res.matches
-        local crs = conf.crs
-        if crs.enable and res.anomaly_score >= crs.inbound_anomaly_score_threshold then
+        if res.anomaly_score > 0 then
             var.coraza_waf_anomaly_score = res.anomaly_score
         end
     else
         var.coraza_waf_status = "pass"
     end
 
-    -- detection only: a rule that would interrupt the request (a deny in
-    -- custom_rules, or the CRS anomaly score) is recorded, never enforced
+    -- block mode: a rule interrupted the request
+    if res.interrupted and conf.mode == "block" then
+        var.coraza_waf_status = "blocked"
+        return conf.rejected_code, conf.rejected_msg and { error_msg = conf.rejected_msg }
+    end
+
+    -- monitor mode: a rule that would interrupt the request (a deny, or the
+    -- CRS anomaly score) is recorded, never enforced, even if the directives
+    -- turned the rule engine on
     if res.interrupted or res.would_interrupt_rule_id > 0 then
         var.coraza_waf_error = "interruption_suppressed"
     end
 
-    -- the rules after the checkpoint where the budget ran out were skipped:
+    -- the rules after the checkpoint where the timeout ran out were skipped:
     -- the matches above are kept, the inspection is incomplete
     if res.status == "budget" then
         var.coraza_waf_error = "budget_exhausted"
-        log_error("budget_exhausted", "inspection_budget_ms ran out in phase "
+        log_error("budget_exhausted", "timeout ran out in phase "
                   .. res.budget_phase .. " after " .. res.elapsed .. "s")
-        if conf.on_inspection_error == "reject" then
+        if conf.allow_degradation == false then
             var.coraza_waf_status = "error"
             return 503
         end

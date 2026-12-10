@@ -20,6 +20,35 @@ local core = require("apisix.core")
 
 local _M = {}
 
+-- the directives of the plugin's default, with rules loaded before the CRS
+-- rules
+function _M.crs(...)
+    local d = { "Include @coraza.conf-recommended", "Include @crs-setup.conf.example" }
+    for _, rule in ipairs({...}) do
+        d[#d + 1] = rule
+    end
+    d[#d + 1] = "Include @owasp_crs/*.conf"
+    return d
+end
+
+
+-- the recommended Coraza settings and rules, without the CRS
+function _M.no_crs(...)
+    local d = { "Include @coraza.conf-recommended" }
+    for _, rule in ipairs({...}) do
+        d[#d + 1] = rule
+    end
+    return d
+end
+
+
+-- a configuration of the CRS with its own directives, through its argument
+-- limit
+function _M.distinct(n)
+    return { directives = _M.crs("SecArgumentsLimit " .. n) }
+end
+
+
 -- copies the non-empty $coraza_waf_* variables into X-WAF-* response headers
 local echo = [[
 return function(conf, ctx)
@@ -69,6 +98,24 @@ function _M.route(id, waf_conf, opts)
         },
     }
     return t("/apisix/admin/routes/" .. id, ngx.HTTP_PUT, json.encode(route))
+end
+
+
+-- Writes route id in etcd, past the checks of the Admin API, as another
+-- node may have written it.
+function _M.etcd_route(id, waf_conf, opts)
+    opts = opts or {}
+    local route = {
+        uri = opts.uri or "/hello",
+        priority = 10,
+        plugins = _M.plugins(waf_conf, opts),
+        upstream = {
+            type = "roundrobin",
+            nodes = { ["127.0.0.1:1980"] = 1 },
+        },
+    }
+    local res, err = core.etcd.set("/routes/" .. id, route)
+    assert(res and res.status < 300, err)
 end
 
 
@@ -170,7 +217,8 @@ function _M.slow_builds(delay)
     local ready_at = {}
     coraza.build_start = function(directives)
         local job, err = build_start(directives)
-        if job and directives:find("slow-build", 1, true) then
+        -- not the test build of the Admin API
+        if job and directives:find("slow-build", 1, true) and ngx.get_phase() ~= "content" then
             ready_at[tonumber(job)] = ngx.now() + delay
         end
         return job, err
@@ -217,7 +265,8 @@ function _M.hold_builds(marker)
     local build_start, build_poll = coraza.build_start, coraza.build_poll
     coraza.build_start = function(directives)
         local job, err = build_start(directives)
-        if job then
+        -- not the test build of the Admin API
+        if job and ngx.get_phase() ~= "content" then
             for m in pairs(held) do
                 if directives:find(m, 1, true) then
                     held_jobs[tonumber(job)] = m
