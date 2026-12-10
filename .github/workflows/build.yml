@@ -93,7 +93,10 @@ jobs:
           sudo ./ci/${{ matrix.os_name }}_runner.sh do_install
 
       - name: Build ngx_http_apisix_rs_module
-        run: make rust-module
+        run: |
+          # bindgen needs the headers of libclang, which ci/free_disk_space.sh removes with llvm
+          sudo apt-get install -y --no-install-recommends libclang-dev
+          make rust-module
 
       - name: Linux launch common services
         run: |
