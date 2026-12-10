@@ -39,7 +39,7 @@ APISIX derives the gRPC upstream authority from the Upstream's `pass_host` setti
 | `node` | The selected Upstream node's host or domain, including a non-default port. |
 | `rewrite` | The configured `upstream_host`; this field is required with `rewrite`. |
 
-For `grpcs`, the same value is also used as the upstream TLS server name. Set `pass_host: rewrite` and `upstream_host` when the authority and certificate name must differ from the client-facing host or selected node address:
+For `grpcs`, APISIX also uses the selected host in `grpc_ssl_name`. NGINX uses that name for certificate verification when verification is enabled. Sending it in the TLS handshake requires [`grpc_ssl_server_name`](https://nginx.org/en/docs/http/ngx_http_grpc_module.html#grpc_ssl_server_name), which is off by default. Set `pass_host: rewrite` and `upstream_host` when the authority and certificate name must differ from the client-facing host or selected node address:
 
 ```json
 {

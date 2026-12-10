@@ -38,7 +38,7 @@ APISIX 根据 Upstream 的 `pass_host` 配置生成 gRPC 上游 authority：
 | `node` | 选中的上游节点主机名或域名；非默认端口也会包含在内。 |
 | `rewrite` | 配置的 `upstream_host`；使用 `rewrite` 时必须设置该字段。 |
 
-对于 `grpcs`，同一值还会作为上游 TLS 服务名称。当 authority 和证书名称需要与客户端主机名或节点地址不同时，设置 `pass_host: rewrite` 和 `upstream_host`：
+对于 `grpcs`，APISIX 还会将选定的主机值用于 `grpc_ssl_name`。启用证书验证时，NGINX 使用该名称验证上游证书。若要在 TLS 握手中发送该名称，还需要启用 [`grpc_ssl_server_name`](https://nginx.org/en/docs/http/ngx_http_grpc_module.html#grpc_ssl_server_name)，该指令默认关闭。当 authority 和证书名称需要与客户端主机名或节点地址不同时，设置 `pass_host: rewrite` 和 `upstream_host`：
 
 ```json
 {
