@@ -221,6 +221,9 @@ local function set_common_header(data)
         -- Let the HTTP client frame each request using its own body.
         req.headers["content-length"] = nil
         req.headers["transfer-encoding"] = nil
+
+        -- Pipeline items send their bodies without a 100-continue handshake.
+        req.headers["expect"] = nil
     end
 end
 
