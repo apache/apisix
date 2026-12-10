@@ -968,3 +968,29 @@ qr/request log: \{"route_id":"1","route_name":"my_route","service_id":"1","servi
 GET /t
 --- response_body
 found
+
+
+
+=== TEST 37: http_ variables read the same header with "_" or "-" in the name
+--- config
+    location /t {
+        content_by_lua_block {
+            local core = require("apisix.core")
+            local ctx = {}
+            core.ctx.set_vars_meta(ctx)
+
+            ngx.say("http_x_version: ", ctx.var["http_x_version"])
+            ngx.say("http_x-version: ", ctx.var["http_x-version"])
+            ngx.say("http_X-Version: ", ctx.var["http_X-Version"])
+            ngx.say("http_x_missing: ", ctx.var["http_x_missing"])
+        }
+    }
+--- more_headers
+X-Version: v2
+--- request
+GET /t
+--- response_body
+http_x_version: v2
+http_x-version: v2
+http_X-Version: v2
+http_x_missing: nil
