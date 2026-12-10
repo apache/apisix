@@ -246,3 +246,20 @@ replaced: ready true
 --- error_log
 attributes
 --- timeout: 20
+
+
+
+=== TEST 7: a record with a field other than the keys is unavailable
+--- apisix_yaml
+plugin_metadata:
+  - id: ssl-session-ticket
+    keys:
+      - dGlja2V0LW5hbWUtMDAwMUJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI=
+    origin:
+      source: external
+      disabled: true
+#END
+--- response_body
+unavailable [] has revision unknown field origin
+--- error_log
+is unavailable: unknown field origin

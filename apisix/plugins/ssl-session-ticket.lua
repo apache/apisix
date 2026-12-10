@@ -96,8 +96,13 @@ local function to_candidate(value, revision)
         return {state = "empty", record = false, revision = revision}
     end
 
-    local standalone = core.config.type ~= "etcd"
-    local rec, err = record.parse(value, {standalone = standalone})
+    local rec, err
+    if core.config.type == "etcd" then
+        rec, err = record.parse(value)
+    else
+        -- the configuration is not validated anywhere else
+        rec, err = record.check_standalone(value)
+    end
     if not rec then
         return {state = "unavailable", record = true, revision = revision, error = err}
     end
