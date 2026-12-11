@@ -91,6 +91,14 @@ dependencies = {
     "api7-lua-rapidjson = 0.7.2-0",
 }
 
+-- lua-resty-coraza-waf ships Linux builds only. luarocks merges a platform
+-- table into the list by index, so the entry goes past the end of it.
+dependencies.platforms = {
+    linux = {
+        [#dependencies + 1] = "lua-resty-coraza-waf = 0.1.0-1",
+    },
+}
+
 build = {
     type = "make",
     build_variables = {
