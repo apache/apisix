@@ -55,6 +55,8 @@ description: 本文介绍了关于 Apache APISIX `batch-request` 插件的基本
 
 你需要通过 [public-api](../../../zh/latest/plugins/public-api.md) 插件来暴露它。
 
+如果将该接口暴露给不受信任的客户端，请在其路由上配置认证插件和限流插件（如 [limit-count](./limit-count.md)）。管道中的每个请求都会像普通请求一样进行路由匹配，因此指向批量请求接口自身的请求也会再次经过该路由及其插件。
+
 :::
 
 ## 启用插件

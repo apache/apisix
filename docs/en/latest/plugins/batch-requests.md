@@ -55,6 +55,8 @@ This plugin adds `/apisix/batch-requests` as an endpoint.
 
 You may need to use the [public-api](public-api.md) plugin to expose this endpoint.
 
+If you expose this endpoint to untrusted clients, protect its Route with an authentication Plugin and a rate limiting Plugin such as [limit-count](limit-count.md). Each pipeline item is routed like any other request, so an item addressed to the batch endpoint itself runs through that Route and its Plugins again.
+
 :::
 
 ## Enable Plugin
