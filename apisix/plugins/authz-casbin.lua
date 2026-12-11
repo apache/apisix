@@ -18,10 +18,6 @@
 local casbin          = require("casbin")
 local core            = require("apisix.core")
 local plugin          = require("apisix.plugin")
-local re_gsub         = ngx.re.gsub
-local str_char        = string.char
-local str_sub         = string.sub
-local tonumber        = tonumber
 
 local plugin_name = "authz-casbin"
 
@@ -111,40 +107,6 @@ local function new_enforcer_if_need(conf)
 end
 
 
-local function percent_decode(path, keep_slash)
-    return re_gsub(path, [[%([0-9a-fA-F][0-9a-fA-F])]], function(m)
-        local hex = m[1]
-        if keep_slash and (hex == "2f" or hex == "2F") then
-            return "%2F"
-        end
-        return str_char(tonumber(hex, 16))
-    end, "jo")
-end
-
-
--- the uri the router matched on when match_uri_encoded_slash keeps %2F
-local function encoded_slash_uri(ctx)
-    local local_conf = core.config.local_conf()
-    if not (local_conf.apisix and local_conf.apisix.match_uri_encoded_slash) then
-        return nil
-    end
-
-    local path = ctx.var.real_request_uri or ctx.var.request_uri
-    local args_pos = core.string.find(path, "?")
-    if args_pos then
-        path = str_sub(path, 1, args_pos - 1)
-    end
-    if not (core.string.find(path, "%2f") or core.string.find(path, "%2F")) then
-        return nil
-    end
-
-    if percent_decode(path, false) ~= ctx.var.uri then
-        return nil
-    end
-    return percent_decode(path, true)
-end
-
-
 function _M.rewrite(conf, ctx)
     -- creates an enforcer when request sent for the first time
     local ok, err = new_enforcer_if_need(conf)
@@ -164,8 +126,8 @@ function _M.rewrite(conf, ctx)
     end
 
     -- the route and the upstream see %2F kept, so check that form too
-    local match_uri = encoded_slash_uri(ctx)
-    if match_uri and not enforcer:enforce(username, match_uri, method) then
+    local encoded_uri = ctx.encoded_slash_uri
+    if encoded_uri and not enforcer:enforce(username, encoded_uri, method) then
         return 403, {message = "Access Denied"}
     end
 end

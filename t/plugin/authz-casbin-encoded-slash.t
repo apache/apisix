@@ -14,6 +14,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 #
+BEGIN {
+    # /v1/ is taken by the test control api
+    $ENV{TEST_ENABLE_CONTROL_API_V1} = "0";
+}
+
 use t::APISIX 'no_plan';
 
 repeat_each(1);
@@ -155,3 +160,17 @@ GET /v1/public%2F..%2Fsecret
 --- error_code: 403
 --- response_body
 {"message":"Access Denied"}
+
+
+
+=== TEST 8: encoded slash is decoded as before when match_uri_encoded_slash is off
+--- yaml_config
+apisix:
+    node_listen: 1984
+    match_uri_encoded_slash: false
+    router:
+        http: 'radixtree_uri_with_parameter'
+--- request
+GET /v1/public%2Fitem
+--- response_body
+hello world
