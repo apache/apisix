@@ -42,6 +42,9 @@ if ! echo "$out" | grep 'trying to initialize the data of etcd'; then
 fi
 echo "passed: non data_plane can init the data of etcd"
 
+# Seed an old plugin list so startup has to reconcile it.
+etcdctl put /apisix/plugins '[{"name":"serverless-pre-function"}]'
+
 # start apisix to test non data_plane can work with etcd
 make run
 sleep 3
@@ -77,13 +80,26 @@ if [ ! "$code" -eq 200 ]; then
 fi
 echo "passed: non data_plane can work with etcd"
 
+etcdctl get /apisix/plugins --print-value-only | jq -es 'any(.[][]; .name == "key-auth")'
+echo "passed: traditional startup reconciled /plugins"
+
 # prepare for data_plane with etcd
 # stop apisix
 make stop
 sleep 3
 
+# The data plane can reach writable etcd in this part of the test. A write
+# would change the revision even if it put back the same plugin list.
+etcdctl put /apisix/plugins '[{"name":"serverless-pre-function"}]'
+cluster_revision() {
+    etcdctl get /apisix/plugins -w json | jq -er '.header.revision'
+}
+before_dp=$(cluster_revision)
+
 # data_plane can skip initializing the data of etcd
 echo '
+nginx_config:
+    worker_processes: 1
 deployment:
     role: data_plane
     role_data_plane:
@@ -117,10 +133,35 @@ if [ ! "$code" -eq 200 ]; then
 fi
 echo "passed: data_plane can work with etcd"
 
+# The watcher applies the stored list on startup. Control API reload reads
+# the local list (which includes key-auth). Wait for each to take effect.
+wait_for_dp_key_auth() {
+    local enabled=$1
+    for _ in $(seq 1 50); do
+        if curl -fsS http://127.0.0.1:9090/v1/schema | jq -es --argjson enabled "$enabled" \
+            'any(.[]; (.plugins | has("serverless-pre-function")) and
+                      ((.plugins | has("key-auth")) == $enabled))' >/dev/null; then
+            return 0
+        fi
+        sleep 0.2
+    done
+    echo "failed: expected data plane key-auth enabled=$enabled" >&2
+    return 1
+}
+wait_for_dp_key_auth false
+curl -fsS -X PUT http://127.0.0.1:9090/v1/plugins/reload
+wait_for_dp_key_auth true
+
 # prepare for fine-grained etcd RBAC isolation (control_plane readwrite vs data_plane read-only)
 # stop apisix
 make stop
 sleep 3
+
+if [ "$(cluster_revision)" != "$before_dp" ]; then
+    echo "failed: data plane startup or plugin reload wrote to etcd"
+    exit 1
+fi
+echo "passed: data plane startup and plugin reload kept the etcd revision unchanged"
 
 cleanup_etcd_auth() {
     local rc=$?
@@ -220,6 +261,11 @@ if [ ! "$code" -eq 201 ] && [ ! "$code" -eq 200 ]; then
     exit 1
 fi
 echo "passed: control_plane Admin API can write to etcd with readwrite RBAC"
+
+etcdctl --user=apisix-control-plane:test get /apisix/plugins --print-value-only | jq -es '
+    any(.[]; ([.[] | select(.stream != true) | .name] | sort) ==
+             ["prometheus", "server-info", "serverless-pre-function"])'
+echo "passed: control plane startup reconciled /plugins"
 
 make stop
 sleep 3

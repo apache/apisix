@@ -192,27 +192,27 @@ function _M:get(id, conf, sub_path)
 end
 
 
-function _M:post(id, conf, sub_path, args)
+function _M:post(id, conf, sub_path, args, writer)
     local code, err = bind_service(conf, sub_path, id)
     if code then
         return code, err
     end
 
-    return base_post(self, id, conf, sub_path, args)
+    return base_post(self, id, conf, sub_path, args, writer)
 end
 
 
-function _M:put(id, conf, sub_path, args)
+function _M:put(id, conf, sub_path, args, writer)
     local code, err = bind_service(conf, sub_path, id)
     if code then
         return code, err
     end
 
-    return base_put(self, id, conf, sub_path, args)
+    return base_put(self, id, conf, sub_path, args, writer)
 end
 
 
-function _M:patch(id, conf, sub_path, args)
+function _M:patch(id, conf, sub_path, args, writer)
     if type(conf) ~= "table" then
         return 400, {error_msg = "invalid configuration"}
     end
@@ -234,17 +234,17 @@ function _M:patch(id, conf, sub_path, args)
         end
     end
 
-    return base_patch(self, id, conf, sub_path, args)
+    return base_patch(self, id, conf, sub_path, args, writer)
 end
 
 
-function _M:delete(id, conf, sub_path, uri_args)
+function _M:delete(id, conf, sub_path, uri_args, writer)
     local service_id = service_id_of(sub_path)
     if not service_id or service_id == "" then
         return 400, {error_msg = "missing service id"}
     end
 
-    return base_delete(self, id, conf, sub_path, uri_args)
+    return base_delete(self, id, conf, sub_path, uri_args, writer)
 end
 
 

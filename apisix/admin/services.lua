@@ -150,8 +150,8 @@ local function service_absent(id)
 end
 
 
-local function reclaim_stale_decorations(id)
-    local res, err = core.etcd.rmdir("/services/" .. id .. "/graphql_cost_decorations/")
+local function reclaim_stale_decorations(id, writer)
+    local res, err = writer.rmdir("/services/" .. id .. "/graphql_cost_decorations/")
     if not res then
         core.log.error("failed to reclaim the stale graphql cost decorations of ",
                        "service [", id, "]: ", err)
@@ -168,7 +168,7 @@ local _M = resource.new({
 })
 
 
-function _M:put(id, conf, sub_path, args)
+function _M:put(id, conf, sub_path, args, writer)
     local was_absent
     if id then
         local err
@@ -178,19 +178,19 @@ function _M:put(id, conf, sub_path, args)
         end
     end
 
-    local code, body = base_put(self, id, conf, sub_path, args)
+    local code, body = base_put(self, id, conf, sub_path, args, writer)
 
     -- etcd answers 201 when the key was created, 200 when it was replaced
     if was_absent and code and code < 300 then
-        reclaim_stale_decorations(id)
+        reclaim_stale_decorations(id, writer)
     end
 
     return code, body
 end
 
 
-function _M:delete(id, conf, sub_path, uri_args)
-    local code, body = base_delete(self, id, conf, sub_path, uri_args)
+function _M:delete(id, conf, sub_path, uri_args, writer)
+    local code, body = base_delete(self, id, conf, sub_path, uri_args, writer)
 
     -- Reclaim the graphql cost decorations owned by the service: they live under
     -- their own etcd prefix, so etcd will not cascade for us.
@@ -208,7 +208,7 @@ function _M:delete(id, conf, sub_path, uri_args)
     -- Losing configuration under a service that keeps serving traffic is the worse
     -- of the two, so the orphan is the accepted one.
     if code and code < 300 and id then
-        local res, err = core.etcd.rmdir("/services/" .. id .. "/graphql_cost_decorations/")
+        local res, err = writer.rmdir("/services/" .. id .. "/graphql_cost_decorations/")
         if not res then
             core.log.error("failed to delete the graphql cost decorations of service [",
                            id, "]: ", err)

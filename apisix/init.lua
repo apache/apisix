@@ -34,7 +34,6 @@ local consumer_group  = require("apisix.consumer_group")
 local script          = require("apisix.script")
 local service_fetch   = require("apisix.http.service").get
 local admin_init      = require("apisix.admin.init")
-local run_with_http_admin = require("apisix.admin.etcd_ctx").claim_http_admin()
 local get_var         = require("resty.ngxvar").fetch
 local router          = require("apisix.router")
 local apisix_upstream = require("apisix.upstream")
@@ -1774,27 +1773,23 @@ end
 do
     local router
 
-    local function do_http_admin()
-        if not router then
-            router = admin_init.get()
-        end
-
-        core.response.set_header("Server", ver_header)
-        -- add cors rsp header
-        cors_admin()
-
-        -- add content type to rsp header
-        add_content_type()
-
-        -- core.log.info("uri: ", get_var("uri"), " method: ", get_method())
-        local ok = router:dispatch(get_var("uri"), {method = get_method()})
-        if not ok then
-            ngx_exit(404)
-        end
+function _M.http_admin()
+    if not router then
+        router = admin_init.get()
     end
 
-function _M.http_admin()
-    return run_with_http_admin(do_http_admin)
+    core.response.set_header("Server", ver_header)
+    -- add cors rsp header
+    cors_admin()
+
+    -- add content type to rsp header
+    add_content_type()
+
+    -- core.log.info("uri: ", get_var("uri"), " method: ", get_method())
+    local ok = router:dispatch(get_var("uri"), {method = get_method()})
+    if not ok then
+        ngx_exit(404)
+    end
 end
 
 end -- do

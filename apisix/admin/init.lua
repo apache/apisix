@@ -16,6 +16,7 @@
 --
 local require = require
 local core = require("apisix.core")
+local new_admin_writer, write_plugin_list = require("apisix.admin.etcd_ctx").take()
 local get_uri_args = ngx.req.get_uri_args
 local route = require("apisix.utils.router")
 local plugin = require("apisix.plugin")
@@ -23,9 +24,6 @@ local standalone = require("apisix.admin.standalone")
 local config_validate = require("apisix.admin.config_validate")
 local v3_adapter = require("apisix.admin.v3_adapter")
 local utils = require("apisix.admin.utils")
-local etcd_ctx = require("apisix.admin.etcd_ctx")
-local grant_http_admin = etcd_ctx.claim_http_admin_grant()
-local run_with_admin_sync = etcd_ctx.claim_admin_sync()
 local ngx = ngx
 local get_method = ngx.req.get_method
 local ngx_time = ngx.time
@@ -272,10 +270,17 @@ local function run()
     if seg_res == "schema" or seg_res == "plugins" then
         code, data = resource[method](seg_id, req_body, seg_sub_path, uri_args)
     else
-        if role == "admin" and admin_write_methods[method] then
-            grant_http_admin()
+        local writer
+        if admin_write_methods[method] then
+            if role ~= "admin" or not new_admin_writer then
+                return core.response.exit(403, {error_msg = "admin write access is required"})
+            end
+            writer, err = new_admin_writer()
+            if not writer then
+                return core.response.exit(503, {error_msg = err})
+            end
         end
-        code, data = resource[method](resource, seg_id, req_body, seg_sub_path, uri_args)
+        code, data = resource[method](resource, seg_id, req_body, seg_sub_path, uri_args, writer)
     end
 
     if code then
@@ -355,22 +360,16 @@ local function post_reload_plugins()
 end
 
 
-local function plugins_eq(old, new)
-    local old_set = {}
-    for _, p in ipairs(old) do
-        old_set[p.name] = p
+local function plugin_set(plugins)
+    local set = {}
+    for _, p in ipairs(plugins) do
+        set[(p.stream and "stream/" or "http/") .. p.name] = true
     end
-
-    local new_set = {}
-    for _, p in ipairs(new) do
-        new_set[p.name] = p
-    end
-
-    return core.table.set_eq(old_set, new_set)
+    return set
 end
 
 
-local function do_sync_local_conf_to_etcd(reset)
+local function sync_local_conf_to_etcd(reset)
     local local_conf = core.config.local_conf()
     if not local_conf or not local_conf.apisix or not local_conf.apisix.enable_admin then
         return
@@ -380,6 +379,12 @@ local function do_sync_local_conf_to_etcd(reset)
         -- standalone keeps its configuration in the shared dict, there is no
         -- etcd to sync to. Guarded here rather than at the call sites so a new
         -- caller cannot reintroduce the write.
+        return
+    end
+
+    -- In a mixed deployment the HTTP worker owns the shared plugin list.
+    -- A stream-only deployment has its own startup/reload synchronizer.
+    if not is_http and local_conf.apisix.proxy_mode ~= "stream" then
         return
     end
 
@@ -416,14 +421,14 @@ local function do_sync_local_conf_to_etcd(reset)
 
         local stored_plugins = res.body.node.value
         local revision = res.body.node.modifiedIndex
-        if plugins_eq(stored_plugins, plugins) then
+        if core.table.set_eq(plugin_set(stored_plugins), plugin_set(plugins)) then
             core.log.info("plugins not changed, don't need to reset")
             return
         end
 
         core.log.warn("sync local conf to etcd")
 
-        local res, err = core.etcd.atomic_set("/plugins", plugins, nil, revision)
+        local res, err = write_plugin_list(plugins, revision)
         if not res then
             core.log.error("failed to set plugins: ", err)
         end
@@ -434,15 +439,10 @@ local function do_sync_local_conf_to_etcd(reset)
     core.log.warn("sync local conf to etcd")
 
     -- need to store all plugins name into one key so that it can be updated atomically
-    local res, err = core.etcd.set("/plugins", plugins)
+    local res, err = write_plugin_list(plugins)
     if not res then
         core.log.error("failed to set plugins: ", err)
     end
-end
-
-
-local function sync_local_conf_to_etcd(reset)
-    return run_with_admin_sync(do_sync_local_conf_to_etcd, reset)
 end
 
 
@@ -456,7 +456,7 @@ local function ack_plugins_reload()
 end
 
 
-local function reload_plugins(data, event, source, pid)
+local function reload_plugins()
     core.log.info("start to hot reload plugins")
 
     -- sample the version before loading: if another reload is accepted while

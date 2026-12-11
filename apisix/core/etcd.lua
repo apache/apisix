@@ -25,9 +25,9 @@ local array_mt          = require("apisix.core.json").array_mt
 local log               = require("apisix.core.log")
 local try_read_attr     = require("apisix.core.table").try_read_attr
 local v3_adapter        = require("apisix.admin.v3_adapter")
-local is_admin_context  = require("apisix.admin.etcd_ctx").is_admin_context
 local etcd              = require("resty.etcd")
 local clone_tab         = require("table.clone")
+local nkeys             = require("table.nkeys")
 local health_check      = require("resty.etcd.health_check")
 local pl_path           = require("pl.path")
 local error             = error
@@ -47,180 +47,145 @@ local _M = {}
 
 local NOT_ALLOW_WRITE_ETCD_ERR = "etcd write is only allowed in control plane admin context"
 
-local function is_control_plane_node(local_conf)
-    local role = try_read_attr(local_conf, "deployment", "role")
-    if role ~= "control_plane" and role ~= "traditional" then
-        return false
-    end
-
-    return try_read_attr(local_conf, "apisix", "enable_admin") == true
+local function deny_write()
+    log.error(NOT_ALLOW_WRITE_ETCD_ERR)
+    return nil, NOT_ALLOW_WRITE_ETCD_ERR
 end
 
 
-local function check_write_permission()
-    local local_conf, err = config_local.local_conf()
-    if not local_conf then
-        log.error("failed to fetch local conf when checking etcd write permission: ", err)
-        return false, err
-    end
+-- Bound recursion for nested transactions supplied by callers of the public client.
+local MAX_TXN_DEPTH = 16
 
-    if not is_control_plane_node(local_conf) or not is_admin_context() then
-        log.error(NOT_ALLOW_WRITE_ETCD_ERR)
-        return false, NOT_ALLOW_WRITE_ETCD_ERR
-    end
 
-    return true
+local function plain_table(value)
+    return type(value) == "table" and getmetatable(value) == nil
 end
 
 
-local function is_readonly_txn_ops(ops, depth)
+-- Return a private copy of the selected operations so that their type and
+-- branches cannot change while the client is sending the request. nil means
+-- the optional branch is absent, false means it cannot be served read-only.
+local function readonly_txn_ops(ops, depth)
     if ops == nil then
-        return true
+        return nil
     end
-
-    if type(ops) ~= "table" or depth > 16 then
+    if type(ops) ~= "table" or depth > MAX_TXN_DEPTH then
         return false
     end
-
     local mt = getmetatable(ops)
     if mt ~= nil and mt ~= array_mt then
         return false
     end
 
-    for k, op in pairs(ops) do
-        if type(k) ~= "number" or k < 1 or k % 1 ~= 0
-           or type(op) ~= "table" or getmetatable(op) ~= nil
-        then
+    local checked = setmetatable({}, mt)
+    -- Reading every position up to the key count also rejects sparse or mixed tables.
+    for i = 1, nkeys(ops) do
+        local op = ops[i]
+        if not plain_table(op) or nkeys(op) ~= 1 then
             return false
         end
-
-        local has_op = false
-        for op_kind, op_val in pairs(op) do
-            has_op = true
-            if op_kind == "requestRange" or op_kind == "request_range" then
-                if type(op_val) ~= "table" or getmetatable(op_val) ~= nil then
+        local kind, request = next(op)
+        if not plain_table(request) then
+            return false
+        end
+        if kind == "requestTxn" or kind == "request_txn" then
+            for field in pairs(request) do
+                if field ~= "compare" and field ~= "success" and field ~= "failure" then
                     return false
                 end
-
-            elseif op_kind == "requestTxn" or op_kind == "request_txn" then
-                if type(op_val) ~= "table" or getmetatable(op_val) ~= nil then
-                    return false
-                end
-                for sub_k in pairs(op_val) do
-                    if sub_k ~= "compare" and sub_k ~= "success" and sub_k ~= "failure" then
-                        return false
-                    end
-                end
-                if not is_readonly_txn_ops(op_val.success, depth + 1)
-                   or not is_readonly_txn_ops(op_val.failure, depth + 1)
-                then
-                    return false
-                end
-
-            else
+            end
+            local success = readonly_txn_ops(request.success, depth + 1)
+            local failure = readonly_txn_ops(request.failure, depth + 1)
+            if success == false or failure == false then
                 return false
             end
-        end
-
-        if not has_op then
+            request = { compare = request.compare, success = success, failure = failure }
+        elseif kind ~= "requestRange" and kind ~= "request_range" then
             return false
         end
+        checked[i] = {[kind] = request}
     end
-
-    return true
+    return checked
 end
 
 
-local function wrap_etcd_client(raw_cli)
-    local methods_to_wrap = {
-        "set",
-        "setnx",
-        "setx",
-        "delete",
-        "rmdir",
-        "grant",
-        "revoke",
-        "keepalive",
-        "txn",
-    }
+local read_methods = {
+    "get", "readdir", "watch", "watchdir", "watchcancel",
+    "timetolive", "leases", "version", "close",
+}
+local denied_methods = {
+    set = deny_write, setnx = deny_write, setx = deny_write, delete = deny_write,
+    rmdir = deny_write, grant = deny_write, revoke = deny_write, keepalive = deny_write,
+}
 
-    local original_methods = {}
-    for _, method in ipairs(methods_to_wrap) do
-        if not raw_cli[method] then
-            log.error("method ", method, " not found in etcd client")
-            return nil, "method " .. method .. " not found in etcd client"
+
+local function bind(client, method)
+    return function(_, ...)
+        return method(client, ...)
+    end
+end
+
+
+local function bind_watch(client, method)
+    return function(_, ...)
+        local read, err, connection = method(client, ...)
+        if not read then
+            return nil, err
         end
+        if connection then
+            -- watchcancel only needs close(). Keep the HTTP transport private.
+            return read, nil, {close = bind(connection, connection.close)}
+        end
+        return read
+    end
+end
 
-        original_methods[method] = raw_cli[method]
+
+local function readonly_client(client, prefix, err)
+    if not client then
+        return nil, nil, err
     end
 
-    local guarded = {}
-    for _, method in ipairs(methods_to_wrap) do
-        if method == "txn" then
-            guarded.txn = function(_, compare, success, failure, ...)
-                if not (is_readonly_txn_ops(success, 1) and is_readonly_txn_ops(failure, 1)) then
-                    local ok, err = check_write_permission()
-                    if not ok then
-                        return nil, err
-                    end
-                end
+    if type(client.get) ~= "function" then
+        local msg = "method get not found in etcd client"
+        log.error(msg)
+        return nil, nil, msg
+    end
 
-                return original_methods.txn(raw_cli, compare, success, failure, ...)
-            end
-
-        else
-            guarded[method] = function(_, ...)
-                local ok, err = check_write_permission()
-                if not ok then
-                    return nil, err
-                end
-
-                return original_methods[method](raw_cli, ...)
+    local reader = {unix_socket_proxy = client.unix_socket_proxy}
+    -- HTTP and gRPC transports provide different watch and close methods.
+    for _, name in ipairs(read_methods) do
+        local method = client[name]
+        if type(method) == "function" then
+            if name == "watch" or name == "watchdir" then
+                reader[name] = bind_watch(client, method)
+            else
+                reader[name] = bind(client, method)
             end
         end
     end
 
-    local blocked_fields = {
-        grpc_call = true,
-        conn = true,
-        grpc = true,
-        call_opts = true,
-        password = true,
-        jwt_token = true,
-        grpc_token = true,
-        extra_headers = true,
-        ssl_key = true,
-    }
-    local overrides = {}
+    local function txn(_, compare, success, failure, ...)
+        success = readonly_txn_ops(success, 1)
+        failure = readonly_txn_ops(failure, 1)
+        if success == false or failure == false then
+            return deny_write()
+        end
+        return client:txn(compare, success, failure, ...)
+    end
 
-    return setmetatable({}, {
+    return setmetatable(reader, {
         __metatable = false,
-        __index = function(_, k)
-            if guarded[k] then
-                return guarded[k]
+        __index = function(_, name)
+            if name == "txn" and client.txn then
+                return txn
             end
-            if blocked_fields[k] then
-                return nil
-            end
-            if overrides[k] ~= nil then
-                return overrides[k]
-            end
-
-            local v = raw_cli[k]
-            if type(v) == "function" then
-                return function(_, ...)
-                    return v(raw_cli, ...)
-                end
-            end
-            return v
+            return denied_methods[name]
         end,
-        __newindex = function(_, k, v)
-            if guarded[k] or blocked_fields[k] then
-                error("cannot modify protected etcd client field: " .. tostring(k), 2)
-            end
-            overrides[k] = v
+        __newindex = function(_, name)
+            error("cannot modify protected etcd client field: " .. tostring(name), 2)
         end,
-    })
+    }), prefix
 end
 
 
@@ -254,54 +219,22 @@ local function _new(etcd_conf)
         return nil, nil, err
     end
 
-    local wrap_err
-    etcd_cli, wrap_err = wrap_etcd_client(etcd_cli)
-    if not etcd_cli then
-        return nil, nil, wrap_err
-    end
-
     return etcd_cli, prefix
 end
 
 
----
--- Create an etcd client which will connect to etcd without being proxyed by conf server.
--- This method is used in init_worker phase when the conf server is not ready.
---
--- @function core.etcd.new_without_proxy
--- @treturn table|nil the etcd client, or nil if failed.
--- @treturn string|nil the configured prefix of etcd keys, or nil if failed.
--- @treturn nil|string the error message.
-local function new_without_proxy()
+local function new_client(enable_health_check)
     local local_conf, err = config_local.local_conf()
     if not local_conf then
         return nil, nil, err
     end
 
     local etcd_conf = clone_tab(local_conf.etcd)
-
     if local_conf.apisix.ssl and local_conf.apisix.ssl.ssl_trusted_certificate then
         etcd_conf.trusted_ca = local_conf.apisix.ssl.ssl_trusted_certificate
     end
 
-    return _new(etcd_conf)
-end
-_M.new_without_proxy = new_without_proxy
-
-
-local function new()
-    local local_conf, err = config_local.local_conf()
-    if not local_conf then
-        return nil, nil, err
-    end
-
-    local etcd_conf = clone_tab(local_conf.etcd)
-
-    if local_conf.apisix.ssl and local_conf.apisix.ssl.ssl_trusted_certificate then
-        etcd_conf.trusted_ca = local_conf.apisix.ssl.ssl_trusted_certificate
-    end
-
-    if not health_check.conf then
+    if enable_health_check and not health_check.conf then
         health_check.init({
             max_fails = 1,
             retry = true,
@@ -310,7 +243,33 @@ local function new()
 
     return _new(etcd_conf)
 end
-_M.new = new
+
+
+local function new_without_proxy()
+    return new_client(false)
+end
+
+
+---
+-- Create a read-only etcd client before the configuration server is ready.
+--
+-- @function core.etcd.new_without_proxy
+-- @treturn table|nil the etcd client, or nil if failed.
+-- @treturn string|nil the configured prefix of etcd keys, or nil if failed.
+-- @treturn nil|string the error message.
+function _M.new_without_proxy()
+    return readonly_client(new_without_proxy())
+end
+
+
+local function new()
+    return new_client(true)
+end
+
+
+function _M.new()
+    return readonly_client(new())
+end
 
 
 local function switch_proxy()
@@ -334,7 +293,11 @@ local function switch_proxy()
 
     return etcd_cli, prefix, err
 end
-_M.get_etcd_syncer = switch_proxy
+
+
+function _M.get_etcd_syncer()
+    return readonly_client(switch_proxy())
+end
 
 -- convert ETCD v3 entry to v2 one
 local function kvs_to_node(kvs)
@@ -522,8 +485,11 @@ do
         return etcd_cli, prefix
     end
 end
--- export it so we can mock the etcd cli in test
-_M.get_etcd_cli = get_etcd_cli
+
+
+function _M.get_etcd_cli()
+    return readonly_client(get_etcd_cli())
+end
 
 
 function _M.get(key, is_dir)
@@ -545,12 +511,6 @@ end
 
 
 local function set(key, value, ttl)
-    local ok, err = check_write_permission()
-    if not ok then
-        return nil, err
-    end
-
-
     local etcd_cli, prefix, err = get_etcd_cli()
     if not etcd_cli then
         return nil, err
@@ -600,15 +560,9 @@ local function set(key, value, ttl)
 
     return res, nil
 end
-_M.set = set
 
 
-function _M.atomic_set(key, value, ttl, mod_revision)
-    local ok, err = check_write_permission()
-    if not ok then
-        return nil, err
-    end
-
+local function atomic_set(key, value, ttl, mod_revision)
     local etcd_cli, prefix, err = get_etcd_cli()
     if not etcd_cli then
         return nil, err
@@ -671,12 +625,7 @@ end
 
 
 
-function _M.push(key, value, ttl)
-    local ok, err = check_write_permission()
-    if not ok then
-        return nil, err
-    end
-
+local function push(key, value, ttl)
     local etcd_cli, _, err = get_etcd_cli()
     if not etcd_cli then
         return nil, err
@@ -711,12 +660,7 @@ function _M.push(key, value, ttl)
 end
 
 
-function _M.delete(key)
-    local ok, err = check_write_permission()
-    if not ok then
-        return nil, err
-    end
-
+local function delete(key)
     local etcd_cli, prefix, err = get_etcd_cli()
     if not etcd_cli then
         return nil, err
@@ -746,12 +690,7 @@ function _M.delete(key)
     return res, nil
 end
 
-function _M.rmdir(key, opts)
-    local ok, err = check_write_permission()
-    if not ok then
-        return nil, err
-    end
-
+local function rmdir(key, opts)
     local etcd_cli, prefix, err = get_etcd_cli()
     if not etcd_cli then
         return nil, err
@@ -801,24 +740,75 @@ function _M.server_version()
 end
 
 
-function _M.keepalive(id)
-    local ok, err = check_write_permission()
-    if not ok then
+local function admin_local_conf()
+    local conf, err = config_local.local_conf()
+    if not conf then
+        log.error("failed to fetch local conf when checking etcd write permission: ", err)
         return nil, err
     end
 
-    local etcd_cli, _, err = get_etcd_cli()
-    if not etcd_cli then
-        return nil, err
+    local role = try_read_attr(conf, "deployment", "role")
+    if (role ~= "control_plane" and role ~= "traditional")
+       or try_read_attr(conf, "apisix", "enable_admin") ~= true
+       or try_read_attr(conf, "deployment", "config_provider") ~= "etcd"
+    then
+        return deny_write()
     end
 
-    local res, err = etcd_cli:keepalive(id)
-    if not res then
-        return nil, err
-    end
-
-    return res, nil
+    return conf
 end
+
+
+local admin_writes = {
+    set = set, atomic_set = atomic_set, push = push, delete = delete, rmdir = rmdir,
+}
+
+
+-- The Admin dispatcher calls this after authentication. Bind the writes to
+-- this request even if a handler retains its writer after returning.
+local function new_admin_writer()
+    if ngx.config.subsystem ~= "http" or ngx_get_phase() ~= "content" then
+        return deny_write()
+    end
+    local conf, err = admin_local_conf()
+    if not conf then
+        return nil, err
+    end
+
+    local owner = ngx.ctx
+    local writer = {}
+    for name, operation in pairs(admin_writes) do
+        writer[name] = function(...)
+            if ngx_get_phase() ~= "content" or ngx.ctx ~= owner then
+                return deny_write()
+            end
+            return operation(...)
+        end
+    end
+    return writer
+end
+
+
+-- Worker startup and reload may publish the local plugin list. They never
+-- receive the Admin writer or choose which etcd key is updated.
+local function write_plugin_list(plugins, revision)
+    local conf, err = admin_local_conf()
+    if not conf then
+        return nil, err
+    end
+    if revision then
+        return atomic_set("/plugins", plugins, nil, revision)
+    end
+    return set("/plugins", plugins)
+end
+
+
+require("apisix.admin.etcd_ctx").install(new_admin_writer, write_plugin_list)
+
+for name in pairs(admin_writes) do
+    _M[name] = deny_write
+end
+_M.keepalive = deny_write
 
 
 return _M

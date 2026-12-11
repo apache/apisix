@@ -1296,7 +1296,7 @@ failed to fetch local conf when checking etcd write permission: mocked local con
 
 
 
-=== TEST 35: a client missing a wrapped method reports the reason
+=== TEST 35: a client missing a required read method reports the reason
 --- yaml_config
 deployment:
   role: control_plane
@@ -1314,7 +1314,7 @@ deployment:
             local origin_etcd = package.loaded["resty.etcd"]
             package.loaded["resty.etcd"] = {
                 new = function()
-                    -- every other wrapped method is missing
+                    -- a writable client without the required read method
                     return {set = function() end}
                 end,
             }
@@ -1332,9 +1332,9 @@ deployment:
 --- request
 GET /t
 --- response_body
-res: nil, err: method setnx not found in etcd client
+res: nil, err: method get not found in etcd client
 --- error_log
-method setnx not found in etcd client
+method get not found in etcd client
 
 
 

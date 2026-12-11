@@ -102,6 +102,47 @@ fi
 
 echo "passed: could connect to etcd"
 
+# Both subsystems have an ip-restriction plugin. Seed only the Stream entry
+# so the Admin-enabled node must restore the HTTP entry, even in Stream mode.
+plugins_key=/apisix-stream-sync/plugins
+plugin_version() {
+    etcdctl get "$plugins_key" -w json | jq -er '.kvs[0].version'
+}
+for mode in stream 'http&stream'; do
+    cat > conf/config.yaml <<EOF
+apisix:
+    proxy_mode: "$mode"
+    enable_admin: true
+    stream_proxy:
+        tcp:
+            - addr: 9100
+plugins: [ip-restriction]
+stream_plugins: [ip-restriction]
+deployment:
+    role: traditional
+    role_traditional:
+        config_provider: etcd
+    etcd:
+        prefix: /apisix-stream-sync
+        host: ["http://127.0.0.1:2379"]
+EOF
+    etcdctl put "$plugins_key" '[{"name":"ip-restriction","stream":true}]'
+    before=$(plugin_version)
+    make run
+    for _ in $(seq 1 50); do
+        if [ "$(plugin_version)" -gt "$before" ]; then
+            break
+        fi
+        sleep 0.2
+    done
+    make stop
+    test "$(plugin_version)" -eq "$((before + 1))"
+    etcdctl get "$plugins_key" --print-value-only | jq -es '
+        any(.[]; sort_by(.stream // false) ==
+                 [{"name":"ip-restriction"}, {"name":"ip-restriction","stream":true}])'
+    echo "passed: $mode startup reconciled both plugin entries in a single write"
+done
+
 echo '
 deployment:
     role: traditional
