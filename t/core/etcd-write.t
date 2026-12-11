@@ -1374,8 +1374,16 @@ method get not found in etcd client
                 return
             end
 
-            code = t('/hello')
             local deadline = ngx.now() + 5
+            -- A successful Admin PUT can precede the worker's route update.
+            while ngx.now() < deadline do
+                code = t('/hello')
+                if dict:get("trad-rewrite-result") then
+                    break
+                end
+                ngx.sleep(0.05)
+            end
+            assert(dict:get("trad-rewrite-result"), "worker did not apply the route")
             local timer_result = dict:get("trad-timer-result")
             while not timer_result and ngx.now() < deadline do
                 ngx.sleep(0.01)

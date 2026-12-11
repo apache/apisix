@@ -66,23 +66,9 @@ plugins:                          # plugin list
   - server-info
 ```
 
-## 自定义服务信息上报配置
+## 配置兼容性
 
-我们可以在 `./conf/config.yaml` 文件的 `plugin_attr` 部分修改上报配置。
-
-下表是可以自定义配置的参数：
-
-| 名称            | 类型    | 默认值  | 描述                                                                                   |
-| --------------- | ------- | ------ | -------------------------------------------------------------------------------------- |
-| report_ttl      | integer | 60     | 为保持配置向后兼容而保留（最小值：3，最大值：86400）；插件不再向 etcd 写入或续期上报键。 |
-
-以下是示例是通过修改配置文件（`conf/config.yaml`）中的 `plugin_attr` 部分将 `report_ttl` 设置为 1 分钟：
-
-```yaml title="conf/config.yaml"
-plugin_attr:
-  server-info:
-    report_ttl: 60
-```
+已有配置可以保留 `plugin_attr.server-info.report_ttl`。APISIX 接受 3 到 86400 秒之间的整数，默认值为 60。插件已停止向 etcd 写入或续期节点记录，此配置不再影响运行行为。
 
 ## 测试插件
 

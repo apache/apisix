@@ -66,23 +66,9 @@ plugins:
   - server-info
 ```
 
-## Customizing server info report configuration
+## Configuration compatibility
 
-We can change the report configurations in the `plugin_attr` section of `conf/config.yaml`.
-
-The following configurations of the server info report can be customized:
-
-| Name         | Type    | Default | Description                                                                                                          |
-| ------------ | ------- | ------- | -------------------------------------------------------------------------------------------------------------------- |
-| report_ttl   | integer | 60      | Retained for backward configuration compatibility (minimum: 3, maximum: 86400); no longer writes or expires etcd keys. |
-
-To customize, you can modify the `plugin_attr` attribute in your configuration file (`conf/config.yaml`):
-
-```yaml title="conf/config.yaml"
-plugin_attr:
-  server-info:
-    report_ttl: 60
-```
+Existing configurations may keep `plugin_attr.server-info.report_ttl`. APISIX accepts integers from 3 to 86400 seconds (default 60). The setting has no runtime effect because the plugin no longer publishes or renews records in etcd.
 
 ## Example usage
 
