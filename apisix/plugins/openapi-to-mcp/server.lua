@@ -178,7 +178,7 @@ local function handle_tools_call(request, opts, tools)
     local arguments = type(params.arguments) == "table" and params.arguments or {}
     apply_defaults(tool.input_schema, arguments)
 
-    local ok, err = core.schema.check(tool.input_schema, arguments)
+    local ok, err = core.schema.check_data(tool.input_schema, arguments)
     if not ok then
         -- The MCP SDK embeds its validator's error array here. jsonschema words
         -- its failures differently, so only the prefix is reproduced; clients

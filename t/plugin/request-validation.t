@@ -1919,3 +1919,111 @@ POST /echo
 --- error_code: 400
 --- error_log
 request size
+
+
+
+=== TEST 59: add route with string constraints in body and header schema
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+            local code, body = t('/apisix/admin/routes/1',
+                 ngx.HTTP_PUT,
+                 [[{
+                    "plugins": {
+                        "request-validation": {
+                            "body_schema": {
+                                "type": "object",
+                                "required": ["role", "id"],
+                                "properties": {
+                                    "role": {"type": "string", "enum": ["user"]},
+                                    "id": {"type": "string", "pattern": "^[0-9]+$", "maxLength": 5}
+                                }
+                            },
+                            "header_schema": {
+                                "type": "object",
+                                "properties": {
+                                    "x-tenant": {"type": "string", "pattern": "^[a-z]{1,8}$"}
+                                }
+                            }
+                        }
+                    },
+                    "upstream": {
+                        "nodes": {
+                            "127.0.0.1:1980": 1
+                        },
+                        "type": "roundrobin"
+                    },
+                    "uri": "/echo"
+                }]])
+            if code >= 300 then
+                ngx.status = code
+            end
+            ngx.say(body)
+        }
+    }
+--- request
+GET /t
+--- response_body
+passed
+
+
+
+=== TEST 60: valid body and header pass
+--- more_headers
+Content-Type: application/json
+X-Tenant: acme
+--- request
+POST /echo
+{"role":"user","id":"123"}
+--- response_body_like eval
+qr/"role":"user"/
+
+
+
+=== TEST 61: body values with $env:// prefix are validated
+--- more_headers
+Content-Type: application/json
+--- request
+POST /echo
+{"role":"$env://admin","id":"123"}
+--- error_code: 400
+--- response_body_like eval
+qr/property "role" validation failed: matches none of the enum values/
+
+
+
+=== TEST 62: body values with $secret:// prefix are validated
+--- more_headers
+Content-Type: application/json
+--- request
+POST /echo
+{"role":"user","id":"$secret://x OR 1=1"}
+--- error_code: 400
+--- response_body_like eval
+qr/property "id" validation failed/
+
+
+
+=== TEST 63: header values with $ENV:// prefix are validated
+--- more_headers
+Content-Type: application/json
+X-Tenant: $ENV://BAD TENANT
+--- request
+POST /echo
+{"role":"user","id":"1"}
+--- error_code: 400
+--- response_body_like eval
+qr/property "x-tenant" validation failed: failed to match pattern/
+
+
+
+=== TEST 64: urlencoded body values with $env:// prefix are validated
+--- more_headers
+Content-Type: application/x-www-form-urlencoded
+--- request
+POST /echo
+role=user&id=%24env%3A%2F%2Fabc
+--- error_code: 400
+--- response_body_like eval
+qr/property "id" validation failed/

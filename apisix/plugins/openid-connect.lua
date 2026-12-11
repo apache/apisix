@@ -1269,7 +1269,7 @@ local function validate_claims_in_oidcauth_response(resp, conf)
         access_token = resp.access_token,
         id_token     = resp.id_token,
     }
-    return core.schema.check(conf.claim_schema, data)
+    return core.schema.check_data(conf.claim_schema, data)
 end
 
 
@@ -1406,7 +1406,7 @@ local function authenticate(plugin_conf, ctx)
             -- response, which is different from the session-flow structure
             -- {user, access_token, id_token}.
             if conf.claim_schema then
-                local ok, err = core.schema.check(conf.claim_schema, response)
+                local ok, err = core.schema.check_data(conf.claim_schema, response)
                 if not ok then
                     core.log.error("OIDC claim validation failed: ", err)
                     ngx.header["WWW-Authenticate"] = 'Bearer realm="' .. conf.realm ..

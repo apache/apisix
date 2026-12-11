@@ -79,7 +79,7 @@ function _M.rewrite(conf, ctx)
     local headers = core.request.headers(ctx)
 
     if conf.header_schema then
-        local ok, err = core.schema.check(conf.header_schema, headers)
+        local ok, err = core.schema.check_data(conf.header_schema, headers)
         if not ok then
             core.log.error("req schema validation failed", err)
             return conf.rejected_code, conf.rejected_msg or err
@@ -124,7 +124,7 @@ function _M.rewrite(conf, ctx)
             return conf.rejected_code, conf.rejected_msg or err
         end
 
-        local ok, err = core.schema.check(conf.body_schema, req_body)
+        local ok, err = core.schema.check_data(conf.body_schema, req_body)
         if not ok then
             core.log.error("req schema validation failed: ", err)
             return conf.rejected_code, conf.rejected_msg or err
