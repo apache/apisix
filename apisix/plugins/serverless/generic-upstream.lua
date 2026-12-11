@@ -89,7 +89,8 @@ return function(plugin_name, version, priority, request_processor, authz_schema,
         end
 
         if ctx.curr_req_matched and ctx.curr_req_matched[":ext"] then
-            local end_path = ctx.curr_req_matched[":ext"]
+            -- :ext is matched on the decoded uri, so encode it again
+            local end_path = core.utils.uri_safe_encode(ctx.curr_req_matched[":ext"])
 
             if path:byte(-1) == string.byte("/") or end_path:byte(1) == string.byte("/") then
                 path = path .. end_path

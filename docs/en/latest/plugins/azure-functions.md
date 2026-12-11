@@ -138,7 +138,7 @@ Hello, APISIX
 
 ### Configuring path forwarding
 
-The `azure-functions` Plugins also supports URL path forwarding while proxying requests to the Azure Functions upstream. Extensions to the base request path gets appended to the `function_uri` specified in the Plugin configuration.
+The `azure-functions` Plugins also supports URL path forwarding while proxying requests to the Azure Functions upstream. Extensions to the base request path gets appended to the `function_uri` specified in the Plugin configuration. The extension is percent-encoded before it is appended, so characters the client sent encoded reach the function encoded.
 
 :::info IMPORTANT
 
