@@ -1565,7 +1565,7 @@ deployment:
 
 
 
-=== TEST 40: workers and Admin API validation have read-only access to etcd
+=== TEST 40: workers and the schema-only validation endpoint have read-only access to etcd
 --- config
     location /t {
         content_by_lua_block {
@@ -1594,8 +1594,7 @@ deployment:
                     reloaded_ctx.is_admin_context = function() return true end
                 end))
 
-            -- 3. pairs(ngx.ctx) inside schema validation exposes zero capability table keys
-            --    and schema/validate does not grant etcd write permission
+            -- 3. The schema-only endpoint validates the supplied route.
             local val_code = t('/apisix/admin/schema/validate/routes',
                 ngx.HTTP_POST,
                 [[{
@@ -1642,5 +1641,60 @@ deployment:
 GET /t
 --- response_body
 mt_locked: true, strip_blocked: true, grpc_hidden: true, worker_readonly: true, ctx_locked: true, ctx_clean: true, post_admin_blocked: true
+--- error_log
+etcd write is only allowed in control plane admin context
+
+
+
+=== TEST 41: a route PUT saves the route while its plugin validator sees read-only etcd
+--- yaml_config
+deployment:
+  role: control_plane
+  role_control_plane:
+    config_provider: etcd
+  admin:
+    admin_key_required: true
+    admin_key:
+      - name: admin
+        key: test-admin-key-for-plugin-validation
+        role: admin
+--- extra_init_worker_by_lua
+    local key_auth = require("apisix.plugins.key-auth")
+    local check_schema = key_auth.check_schema
+    key_auth.check_schema = function(conf, ...)
+        local ok, err = check_schema(conf, ...)
+        if ok and ngx.get_phase() == "content" and conf.header == "X-Schema-Test" then
+            local res, write_err = require("apisix.core.etcd").set()
+            ngx.header["X-Test-Validator-Result"] = res == nil and write_err or "unexpected result"
+        end
+        return ok, err
+    end
+--- config
+    location /t {
+        content_by_lua_block {
+            local admin = require("lib.test_admin").test
+            local etcd = require("apisix.core.etcd")
+            local headers = {["X-API-KEY"] = "test-admin-key-for-plugin-validation"}
+            local key = "/routes/plugin-validator-test"
+            local uri = "/apisix/admin" .. key
+            local status, _, _, response_headers = admin(uri, ngx.HTTP_PUT, {
+                uri = "/plugin-validator-test",
+                plugins = {["key-auth"] = {header = "X-Schema-Test"}},
+                upstream = {type = "roundrobin", nodes = {["127.0.0.1:1980"] = 1}},
+            }, nil, headers)
+            local saved = assert(etcd.get(key))
+            local deleted = admin(uri, ngx.HTTP_DELETE, nil, nil, headers)
+            local removed = assert(etcd.get(key))
+            ngx.say("PUT: ", status, ", validator: ", response_headers["X-Test-Validator-Result"])
+            ngx.say("stored plugin header: ", saved.body.node.value.plugins["key-auth"].header)
+            ngx.say("DELETE: ", deleted, ", etcd after delete: ", removed.status)
+        }
+    }
+--- request
+GET /t
+--- response_body
+PUT: 201, validator: etcd write is only allowed in control plane admin context
+stored plugin header: X-Schema-Test
+DELETE: 200, etcd after delete: 404
 --- error_log
 etcd write is only allowed in control plane admin context
