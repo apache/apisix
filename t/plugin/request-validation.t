@@ -1990,6 +1990,8 @@ POST /echo
 --- error_code: 400
 --- response_body_like eval
 qr/property "role" validation failed: matches none of the enum values/
+--- error_log
+req schema validation failed
 
 
 
@@ -2002,6 +2004,8 @@ POST /echo
 --- error_code: 400
 --- response_body_like eval
 qr/property "id" validation failed/
+--- error_log
+req schema validation failed
 
 
 
@@ -2015,6 +2019,8 @@ POST /echo
 --- error_code: 400
 --- response_body_like eval
 qr/property "x-tenant" validation failed: failed to match pattern/
+--- error_log
+req schema validation failed
 
 
 
@@ -2027,3 +2033,5 @@ role=user&id=%24env%3A%2F%2Fabc
 --- error_code: 400
 --- response_body_like eval
 qr/property "id" validation failed/
+--- error_log
+req schema validation failed
