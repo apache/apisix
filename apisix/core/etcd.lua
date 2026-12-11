@@ -33,12 +33,14 @@ local pl_path           = require("pl.path")
 local error             = error
 local getmetatable      = getmetatable
 local ipairs            = ipairs
+local next              = next
 local pairs             = pairs
 local setmetatable      = setmetatable
 local string            = string
 local tonumber          = tonumber
 local tostring          = tostring
 local type              = type
+local ngx               = ngx
 local ngx_get_phase     = ngx.get_phase
 
 

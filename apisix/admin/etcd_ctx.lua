@@ -16,12 +16,15 @@
 --
 -- Transfer the private operations while the nginx master loads APISIX.
 -- A worker loading this module again cannot acquire either operation.
+local ngx_get_phase = ngx.get_phase
+local error = error
+local tostring = tostring
 local request_writer, plugin_list_writer
 local access = {}
 
 
 function access.install(new_admin_writer, write_plugin_list)
-    if ngx.get_phase and ngx.get_phase() == "init" then
+    if ngx_get_phase and ngx_get_phase() == "init" then
         request_writer = new_admin_writer
         plugin_list_writer = write_plugin_list
     end
@@ -29,7 +32,7 @@ end
 
 
 function access.take()
-    if ngx.get_phase and ngx.get_phase() == "init" then
+    if ngx_get_phase and ngx_get_phase() == "init" then
         local new_admin_writer, write_plugin_list = request_writer, plugin_list_writer
         request_writer, plugin_list_writer = nil, nil
         return new_admin_writer, write_plugin_list
