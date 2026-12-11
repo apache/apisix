@@ -345,7 +345,7 @@ deployment:
     location /t {
         content_by_lua_block {
             local h = require("lib.ssl_session_ticket")
-            local core = require("apisix.core")
+            local test_etcd = require("lib.test_etcd")
 
             h.put_record(1)
             h.show("loaded", 1)
@@ -371,7 +371,7 @@ deployment:
             h.load_plugins(true, true)
             h.show("loaded again", 5)
             h.delete_record()
-            core.etcd.delete("/plugins")
+            assert(test_etcd.delete("/plugins"))
         }
     }
 --- response_body
@@ -402,7 +402,7 @@ apisix:
     location /t {
         content_by_lua_block {
             local h = require("lib.ssl_session_ticket")
-            local core = require("apisix.core")
+            local test_etcd = require("lib.test_etcd")
             local de = require("apisix.core.data_encryption")
             local new = de.init_iv_tbl({"0123456789abcdef"})
             local old = de.init_iv_tbl({"fedcba9876543210"})
@@ -415,10 +415,10 @@ apisix:
                     break
                 end
             end
-            core.etcd.set(h.etcd_key, {
+            assert(test_etcd.set(h.etcd_key, {
                 id = "ssl-session-ticket",
                 keys = {de.MARKER .. de.aes_cbc_encrypt(old, h.b64(n))},
-            })
+            }))
             local snap = h.wait_state(function(s)
                 return s.state == "ready" or s.state == "unavailable"
             end)
@@ -457,7 +457,7 @@ deployment:
     location /t {
         content_by_lua_block {
             local h = require("lib.ssl_session_ticket")
-            local core = require("apisix.core")
+            local test_etcd = require("lib.test_etcd")
 
             h.put_record(1)
             h.show("loaded", 1)
@@ -467,7 +467,7 @@ deployment:
             h.put_record(2)
             h.show("HTTP only", 2)
             h.delete_record()
-            core.etcd.delete("/plugins")
+            assert(test_etcd.delete("/plugins"))
         }
     }
 --- response_body
@@ -503,7 +503,7 @@ deployment:
     location /t {
         content_by_lua_block {
             local h = require("lib.ssl_session_ticket")
-            local core = require("apisix.core")
+            local test_etcd = require("lib.test_etcd")
 
             h.put_record(1)
             h.show("loaded", 1)
@@ -517,7 +517,7 @@ deployment:
             h.load_plugins(false, true)
             h.show("Stream only again", 2)
             h.delete_record()
-            core.etcd.delete("/plugins")
+            assert(test_etcd.delete("/plugins"))
         }
     }
 --- response_body
@@ -545,7 +545,7 @@ deployment:
     location /t {
         content_by_lua_block {
             local h = require("lib.ssl_session_ticket")
-            local core = require("apisix.core")
+            local test_etcd = require("lib.test_etcd")
             local state = require("apisix.session_ticket.state")
             local dict = ngx.shared[state.DICT_NAME]
 
@@ -557,7 +557,7 @@ deployment:
             h.load_plugins(false, false)
             h.show("none", nil, 10)
             h.delete_record()
-            core.etcd.delete("/plugins")
+            assert(test_etcd.delete("/plugins"))
         }
     }
 --- response_body
@@ -593,7 +593,7 @@ deployment:
     location /t {
         content_by_lua_block {
             local h = require("lib.ssl_session_ticket")
-            local core = require("apisix.core")
+            local test_etcd = require("lib.test_etcd")
             local de = require("apisix.core.data_encryption")
             local new = de.init_iv_tbl({"0123456789abcdef"})
             local old = de.init_iv_tbl({"fedcba9876543210"})
@@ -610,7 +610,7 @@ deployment:
             -- the node runs
             h.show("started")
             h.load_plugins(false, false)
-            local res = assert(core.etcd.set(h.etcd_key, {
+            local res = assert(test_etcd.set(h.etcd_key, {
                 id = "ssl-session-ticket",
                 keys = {de.MARKER .. de.aes_cbc_encrypt(old, h.b64(n))},
             }))
@@ -633,7 +633,7 @@ deployment:
             end)
             ngx.say(snap.state, " ", snap.keys[1] == h.key(n), " ", snap.error)
             h.delete_record()
-            core.etcd.delete("/plugins")
+            assert(test_etcd.delete("/plugins"))
         }
     }
 --- response_body
@@ -757,13 +757,13 @@ deployment:
     location /t {
         content_by_lua_block {
             local h = require("lib.ssl_session_ticket")
-            local core = require("apisix.core")
+            local test_etcd = require("lib.test_etcd")
             h.put_record(1)
             h.show("loaded", 1)
             h.load_plugins(false, false)
             h.show("none", nil, 10)
             h.delete_record()
-            core.etcd.delete("/plugins")
+            assert(test_etcd.delete("/plugins"))
         }
     }
 --- response_body

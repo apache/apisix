@@ -659,11 +659,13 @@ stream_plugins:
     location /t {
         content_by_lua_block {
             local h = require("lib.ssl_session_ticket")
-            local core = require("apisix.core")
+            local test_etcd = require("lib.test_etcd")
             local json = require("toolkit.json")
             -- written straight into etcd, with a key that is not base64
-            core.etcd.set(h.etcd_key, {id = "ssl-session-ticket",
-                                       keys = {h.b64(4), "not base64!"}})
+            assert(test_etcd.set(h.etcd_key, {
+                id = "ssl-session-ticket",
+                keys = {h.b64(4), "not base64!"},
+            }))
             local _, rev = h.record()
             local snap = h.wait_state(function(s) return s.origin and s.origin.revision == rev end)
             ngx.say(snap.state, " ", #snap.keys, " ", snap.error)

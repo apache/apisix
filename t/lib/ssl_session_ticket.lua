@@ -16,6 +16,7 @@
 --
 local core = require("apisix.core")
 local state = require("apisix.session_ticket.state")
+local test_etcd = require("lib.test_etcd")
 
 
 local _M = {
@@ -127,14 +128,14 @@ end
 
 
 function _M.delete_record()
-    return core.etcd.delete(_M.etcd_key)
+    return assert(test_etcd.delete(_M.etcd_key))
 end
 
 
 -- write the n-th key alone as the record
 function _M.put_record(n)
     local record = require("apisix.plugins.ssl-session-ticket.record")
-    return core.etcd.set(_M.etcd_key, record.build(_M.raws(n)))
+    return assert(test_etcd.set(_M.etcd_key, record.build(_M.raws(n))))
 end
 
 
@@ -150,7 +151,7 @@ function _M.load_plugins(http, stream)
         table.insert(list, {name = "ssl-session-ticket", stream = true})
     end
     local times = plugin.stream_load_times
-    core.etcd.set("/plugins", setmetatable(list, core.json.array_mt))
+    assert(test_etcd.set("/plugins", setmetatable(list, core.json.array_mt)))
     local deadline = ngx.now() + 5
     repeat
         ngx.sleep(0.1)
