@@ -1050,6 +1050,8 @@ function _M.http_access_phase()
         router.router_http.match(api_ctx)
         -- restore so downstream phases never observe the encoded-slash uri
         api_ctx.var.uri = normalized_uri
+        -- kept for path based authz plugins to check this form too
+        api_ctx.encoded_slash_uri = match_uri
     else
         router.router_http.match(api_ctx)
     end
