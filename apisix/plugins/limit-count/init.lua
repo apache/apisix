@@ -26,6 +26,7 @@ local redis_schema = require("apisix.utils.redis-schema")
 local get_phase = ngx.get_phase
 local ngx_now = ngx.now
 local math_floor = math.floor
+local math_ceil = math.ceil
 local str_format = string.format
 local setmetatable = setmetatable
 
@@ -185,6 +186,7 @@ local schema = {
         },
         allow_degradation = {type = "boolean", default = false},
         show_limit_quota_header = {type = "boolean", default = true},
+        show_retry_after_header = {type = "boolean", default = false},
         sync_interval = {
             type = "number",
             default = NO_DELAYED_SYNC,
@@ -650,6 +652,7 @@ local function run_rate_limit(conf, rule, ctx, name, cost, dry_run)
         remaining = "rejected"
     end
     local detail = rate_limiting_detail(conf, rule, commit_cost, delay, remaining, reset, info)
+    local retry_after = reset and math_ceil(reset)
     reset = reset and (math_floor(reset * 100) / 100)
 
     core.utils.set_var_rate_limiting_info(ctx, key, lim.limit, remaining, reset, detail)
@@ -672,6 +675,10 @@ local function run_rate_limit(conf, rule, ctx, name, cost, dry_run)
                 core.response.set_header(set_limit_headers.limit_header, lim.limit,
                     set_limit_headers.remaining_header, 0,
                     set_limit_headers.reset_header, reset)
+            end
+
+            if conf.show_retry_after_header and set_header and retry_after then
+                core.response.set_header("Retry-After", retry_after)
             end
 
             if conf.rejected_msg then
