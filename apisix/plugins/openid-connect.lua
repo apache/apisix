@@ -81,6 +81,28 @@ local function build_session_opts(session_conf)
 end
 
 
+-- errors of lua-resty-session for an unusable revocation store: in `closed` fail
+-- mode on open, save and touch, and in either mode on destroy
+local revocation_store_errors = {
+    "unable to check session revocation",
+    "unable to mark session revoked",
+    "unable to claim session exchange",
+    "unable to read session exchange",
+    "unable to check session exchange",
+    "unable to destroy exchanged session",
+    "unable to revoke reused session",
+}
+
+local function is_revocation_store_error(err)
+    for _, message in ipairs(revocation_store_errors) do
+        if core.string.find(err, message) then
+            return true
+        end
+    end
+    return false
+end
+
+
 -- The nested par/dpop objects own these lua-resty-openidc option names. The
 -- root schema accepts unknown properties, so without an explicit rejection a
 -- config could set them directly and reach the library unvalidated: the flat
@@ -218,6 +240,29 @@ local schema = {
                     enum = {"Strict", "Lax", "None", "Default"},
                     description = "SameSite cookie attribute",
                 },
+                cookie_prefix = {
+                    type = "string",
+                    enum = {"__Host-", "__Secure-"},
+                    description = "Prefix of the session cookie name",
+                },
+                cookie_partitioned = {
+                    type = "boolean",
+                    description = "Partitioned attribute of the session cookie",
+                },
+                storage_cache_ttl = {
+                    type = "integer",
+                    minimum = 0,
+                    description =
+                        "Worker-local TTL in seconds for the data of sessions kept "
+                        .. "in the storage. 0 disables. Default is 0.",
+                },
+                storage_cache_size = {
+                    type = "integer",
+                    minimum = 1,
+                    description =
+                        "Entries of the worker-local cache of the data of sessions "
+                        .. "kept in the storage. Default is 1024.",
+                },
                 idling_timeout = {
                     type = "integer",
                     description = "idling timeout in seconds",
@@ -304,7 +349,76 @@ local schema = {
                             description = "keepalive timeout in milliseconds",
                         },
                     }
-                }
+                },
+                revocation = {
+                    type = "string",
+                    enum = {"redis"},
+                    description = "Redis-backed revocation for cookie sessions.",
+                },
+                revocation_fail_mode = {
+                    type = "string",
+                    enum = {"open", "closed"},
+                    description =
+                        "When the revocation store is unreachable, open treats a "
+                        .. "session that cannot be checked as not revoked, and closed "
+                        .. "rejects it and the refresh of a session. Login and logout "
+                        .. "need the store in both modes.",
+                },
+                revocation_cache_ttl = {
+                    type = "integer",
+                    minimum = 0,
+                    description =
+                        "Worker-local TTL in seconds for successful revocation "
+                        .. "lookups. 0 disables. Default is 5.",
+                },
+                revocation_error_cache_ttl = {
+                    type = "integer",
+                    minimum = 0,
+                    description =
+                        "Worker-local TTL in seconds for revocation store errors. "
+                        .. "0 disables. Default is 5.",
+                },
+                exchange_once = {
+                    type = "boolean",
+                    enum = {true},
+                    description =
+                        "Set when revocation is enabled: a session can be saved "
+                        .. "only once, so that logout revokes the cookies of a refresh.",
+                },
+                touch_threshold = {
+                    type = "integer",
+                    minimum = 0,
+                    description =
+                        "Seconds between the touches of a session cookie, which "
+                        .. "check the revocation store. Default is 60.",
+                },
+                hash_storage_key = {
+                    type = "boolean",
+                    description =
+                        "Store hashes of the session IDs in the revocation store "
+                        .. "instead of the IDs themselves.",
+                },
+                stale_ttl = {
+                    type = "integer",
+                    minimum = 1,
+                    description =
+                        "Seconds an old session cookie can still be read after a "
+                        .. "refresh saved the session under a new one. Default is 10.",
+                },
+                revoke_reuse = {
+                    type = "boolean",
+                    description =
+                        "Revoke the sessions saved from a session cookie that is "
+                        .. "used again after stale_ttl. Needs revocation.",
+                },
+                revocation_cache_size = {
+                    type = "integer",
+                    minimum = 1,
+                    description =
+                        "Entries of the worker-local caches of the revocation "
+                        .. "lookups and of the revocation store errors. "
+                        .. "Default is 1024.",
+                },
             },
             required = {"secret"},
             ["if"] = {
@@ -314,6 +428,30 @@ local schema = {
             },
             ["then"] = {
                 required = {"redis"},
+            },
+            allOf = {
+                {
+                    ["if"] = {
+                        required = {"revocation"},
+                    },
+                    ["then"] = {
+                        required = {"redis"},
+                        properties = {
+                            storage = { const = "cookie" },
+                        },
+                    },
+                },
+                {
+                    ["if"] = {
+                        required = {"revoke_reuse"},
+                        properties = {
+                            revoke_reuse = { const = true },
+                        },
+                    },
+                    ["then"] = {
+                        required = {"revocation"},
+                    },
+                },
             },
             additionalProperties = false,
         },
@@ -959,6 +1097,15 @@ function _M.check_schema(conf)
         return false, err
     end
 
+    if conf.session and conf.session.revocation then
+        -- so that the cookies of a refresh are revoked too
+        conf.session.exchange_once = true
+        -- hash the session IDs in the revocation store unless chosen otherwise
+        if conf.session.hash_storage_key == nil then
+            conf.session.hash_storage_key = true
+        end
+    end
+
     if conf.claim_schema and not secret.is_secret_ref(conf.claim_schema) then
         local ok, res = pcall(jsonschema.generate_validator, conf.claim_schema)
         if not ok then
@@ -1474,6 +1621,15 @@ local function authenticate(plugin_conf, ctx)
                     return nil
                 end
                 return 401
+            end
+
+            -- an unusable revocation store: reject the request
+            if is_revocation_store_error(err) then
+                if session then
+                    session:close()
+                end
+                core.log.error("OIDC session revocation store unavailable: ", err)
+                return 503
             end
 
             -- Recoverable authorization-callback failures: a stale state
