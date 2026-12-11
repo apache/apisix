@@ -882,3 +882,94 @@ X-Wolf-Nickname: administrator
 GET /t
 --- response_body eval
 "nil,nil,nil,foo"
+
+
+
+=== TEST 29: add a jwe-decrypt consumer and configure key-auth before jwe-decrypt
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+            local code, body = t('/apisix/admin/consumers',
+                ngx.HTTP_PUT,
+                [[{
+                    "username": "jwe-client",
+                    "plugins": {
+                        "jwe-decrypt": {
+                            "key": "user-key",
+                            "secret": "12345678901234567890123456789012"
+                        }
+                    }
+                }]]
+            )
+            if code >= 300 then
+                ngx.status = code
+                ngx.say(body)
+                return
+            end
+
+            code, body = t('/apisix/admin/routes/1',
+                ngx.HTTP_PUT,
+                [[{
+                    "plugins": {
+                        "multi-auth": {
+                            "auth_plugins": [
+                                {
+                                    "key-auth": {}
+                                },
+                                {
+                                    "jwe-decrypt": {
+                                        "header": "Authorization",
+                                        "forward_header": "Authorization"
+                                    }
+                                }
+                            ]
+                        },
+                        "serverless-post-function": {
+                            "phase": "access",
+                            "functions": [
+                                "return function(conf, ctx) local core = require(\"apisix.core\"); local names = {\"Authorization\", \"X-Consumer-Username\"}; local values = {}; for i, name in ipairs(names) do values[i] = core.request.header(ctx, name) or \"nil\"; end; core.response.exit(200, table.concat(values, \",\")); end"
+                            ]
+                        }
+                    },
+                    "upstream": {
+                        "nodes": {
+                            "127.0.0.1:1980": 1
+                        },
+                        "type": "roundrobin"
+                    },
+                    "uri": "/hello"
+                }]]
+            )
+
+            if code >= 300 then
+                ngx.status = code
+            end
+            ngx.say(body)
+        }
+    }
+--- request
+GET /t
+--- response_body
+passed
+
+
+
+=== TEST 30: jwe-decrypt forward_header is cleared when key-auth succeeds first
+--- request
+GET /hello
+--- more_headers
+apikey: auth-one
+Authorization: client-value
+--- response_body eval
+"nil,foo"
+
+
+
+=== TEST 31: jwe-decrypt still forwards the decrypted token when key-auth fails
+--- request
+GET /hello
+--- more_headers
+Authorization: Bearer eyJraWQiOiJ1c2VyLWtleSIsImFsZyI6ImRpciIsImVuYyI6IkEyNTZHQ00ifQ..MTIzNDU2Nzg5MDEy.6JeRgm0.rNt131nG5wMvUD1KXbwLGA
+--- response_body eval
+"hello,nil"
