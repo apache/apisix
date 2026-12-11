@@ -232,6 +232,8 @@ curl http://127.0.0.1:9180/apisix/admin/stream_routes/1 -H "X-API-KEY: $admin_ke
 
 一条路由只能携带 `sni` 或 `snis` 其中之一。
 
+客户端证书要求（`client.ca`）配置在 SSL 对象上，而 SSL 对象由握手时的 SNI 选中。没有配置 `sni` 或 `snis` 的路由会匹配该监听端口上以任意 SNI 握手的连接，包括其 SSL 对象未配置 `client.ca` 的 SNI。如果要求某条路由的客户端必须提供证书，请将该路由的 `sni` 或 `snis` 设置为配置了 `client.ca` 的 SSL 对象的 SNI。
+
 ## 代理到基于 TCP 的 TLS 上游
 
 APISIX 还支持代理到基于 TCP 的 TLS 上游。
