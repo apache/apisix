@@ -63,7 +63,7 @@ and `test.consul.service` be resolved as `1.1.1.1` and `1.1.1.2`, this result wi
 
 Note that all the IPs from `test.consul.service` share the same weight.
 
-The resolved records will be cached according to their TTL.
+The resolved records will be cached according to their TTL, or for `apisix.dns_resolver_valid` seconds when it is set in `config.yaml`.
 For service whose record is not in the cache, we will query it in the order of `SRV -> A -> AAAA -> CNAME` by default.
 When we refresh the cache record, we will try from the last previously successful type.
 We can also customize the order by modifying the configuration file.
