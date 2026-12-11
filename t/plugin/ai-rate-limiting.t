@@ -1943,3 +1943,123 @@ X-AI-Fixture: anthropic/messages-with-cache.json
 [200, 503]
 --- no_error_log
 [error]
+
+
+
+=== TEST 45: set route for OpenAI Responses API with total_tokens limit
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+            local code, body = t('/apisix/admin/routes/1',
+                 ngx.HTTP_PUT,
+                 [[{
+                    "uri": "/v1/responses",
+                    "plugins": {
+                        "ai-proxy": {
+                            "provider": "openai",
+                            "auth": {
+                                "header": {
+                                    "Authorization": "Bearer test-key"
+                                }
+                            },
+                            "options": {
+                                "model": "gpt-4o-mini"
+                            },
+                            "override": {
+                                "endpoint": "http://127.0.0.1:1980"
+                            },
+                            "ssl_verify": false
+                        },
+                        "ai-rate-limiting": {
+                            "limit": 200,
+                            "time_window": 60,
+                            "limit_strategy": "total_tokens"
+                        }
+                    }
+                }]]
+            )
+
+            if code >= 300 then
+                ngx.status = code
+            end
+            ngx.say(body)
+        }
+    }
+--- response_body
+passed
+
+
+
+=== TEST 46: usage on response.incomplete is counted - 201 exceeds limit=200, second rejected
+--- more_headers
+X-AI-Fixture: openai/responses-streaming-incomplete.sse
+--- pipelined_requests eval
+[
+    "POST /v1/responses\n" . '{"model":"gpt-4o-mini","stream":true,"max_output_tokens":1,"input":"Hello"}',
+    "POST /v1/responses\n" . '{"model":"gpt-4o-mini","stream":true,"max_output_tokens":1,"input":"Hello"}',
+]
+--- error_code eval
+[200, 503]
+--- no_error_log
+[error]
+
+
+
+=== TEST 47: set route for OpenAI Responses API with total_tokens limit (reset counter)
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+            local code, body = t('/apisix/admin/routes/1',
+                 ngx.HTTP_PUT,
+                 [[{
+                    "uri": "/v1/responses",
+                    "plugins": {
+                        "ai-proxy": {
+                            "provider": "openai",
+                            "auth": {
+                                "header": {
+                                    "Authorization": "Bearer test-key"
+                                }
+                            },
+                            "options": {
+                                "model": "gpt-4o-mini"
+                            },
+                            "override": {
+                                "endpoint": "http://127.0.0.1:1980"
+                            },
+                            "ssl_verify": false
+                        },
+                        "ai-rate-limiting": {
+                            "limit": 200,
+                            "time_window": 30,
+                            "limit_strategy": "total_tokens"
+                        }
+                    }
+                }]]
+            )
+
+            if code >= 300 then
+                ngx.status = code
+            end
+            ngx.say(body)
+        }
+    }
+--- response_body
+passed
+
+
+
+=== TEST 48: usage on response.failed is counted - 201 exceeds limit=200, second rejected
+--- more_headers
+X-AI-Fixture: openai/responses-streaming-failed.sse
+--- pipelined_requests eval
+[
+    "POST /v1/responses\n" . '{"model":"gpt-4o-mini","stream":true,"input":"Hello"}',
+    "POST /v1/responses\n" . '{"model":"gpt-4o-mini","stream":true,"input":"Hello"}',
+]
+--- error_code eval
+[200, 503]
+--- no_error_log
+[error]
