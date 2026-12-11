@@ -336,7 +336,12 @@ do
 
             elseif core_str.has_prefix(key, "http_") then
                 local arg_key = key:lower()
-                arg_key = re_gsub(arg_key, "-", "_", "jo")
+                -- Most names have no "-". ngx.re.gsub costs, and its loop
+                -- stops LuaJIT from compiling the function that reads the
+                -- variable, such as the evaluation of a route's vars.
+                if core_str.find(arg_key, "-") then
+                    arg_key = re_gsub(arg_key, "-", "_", "jo")
+                end
                 val = get_var(arg_key, t._request)
 
             elseif core_str.has_prefix(key, "graphql_") then

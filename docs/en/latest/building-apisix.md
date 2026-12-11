@@ -66,10 +66,14 @@ Next, navigate to the directory, install dependencies, and build APISIX.
 ```shell
 cd apisix-${APISIX_BRANCH}
 make deps
+./ci/linux-install-runtime-2.sh apisix-runtime-dev
+make rust-module
 make install
 ```
 
 This will install the runtime-dependent Lua libraries and `apisix-runtime` the `apisix` CLI tool.
+
+`make rust-module` builds `ngx_http_apisix_rs_module`, which APISIX loads by default, against `apisix-runtime-dev`. It needs a Rust toolchain, a C compiler and libclang. With the module, the `vars` of routes and the `_meta.filter` of plugins are evaluated by apisix-expr, and the Admin API rejects a rule that apisix-expr does not support. To run APISIX without the module, set `apisix.enable_rust_module` to `false` in `conf/config.yaml`: lua-resty-expr then evaluates them.
 
 :::note
 

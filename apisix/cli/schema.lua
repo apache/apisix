@@ -88,6 +88,9 @@ local config_schema = {
                 lua_module_hook = {
                     pattern = "^[a-zA-Z._-]+$",
                 },
+                enable_rust_module = {
+                    type = "boolean",
+                },
                 proxy_protocol = {
                     type = "object",
                     properties = {

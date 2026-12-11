@@ -26,6 +26,9 @@ COPY ${CODE_PATH} /apisix
 
 WORKDIR /apisix
 
+# ngx_http_apisix_rs_module, which the CLI loads by default, is built with a
+# Rust toolchain against apisix-runtime-dev. Neither goes into the image: only
+# the module, which "make install" installs into /usr/local/apisix/modules.
 RUN set -x \
     && apt-get -y update --fix-missing \
     && apt-get install -y \
@@ -37,6 +40,7 @@ RUN set -x \
         gcc \
         g++ \
         cmake \
+        libclang-dev \
         libyaml-dev \
         libxml2-dev \
         libxslt1-dev \
@@ -46,6 +50,10 @@ RUN set -x \
         xz-utils \
     && ls -al \
     && make deps \
+    && curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal \
+    && ./ci/linux-install-runtime-2.sh apisix-runtime-dev \
+    && PATH="$HOME/.cargo/bin:$PATH" make rust-module \
+    && dpkg --purge apisix-runtime-dev \
     && mkdir -p ${ENV_INST_LUADIR} \
     && cp -r deps ${ENV_INST_LUADIR} \
     && make install

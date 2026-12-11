@@ -157,7 +157,7 @@ APISIX_RUNTIME_2_EL9_RPM_SHA256_ARM64=<SHA-256 of the apisix-runtime el9 package
 
 On Debian and Ubuntu it installs the `.deb` packages, which are built on Debian bookworm. On RHEL 8 and 9, and the distributions rebuilt from them, it installs the `.rpm` of apisix-runtime built for that major version, which has its own fingerprint; the other packages are not pinned as `.rpm`. It stops on any other distribution.
 
-The `Rust Module` workflow runs it with no argument, and builds the module against apisix-runtime-dev. `make deps` runs `./ci/linux-install-runtime-2.sh apisix-runtime`, through `utils/install-dependencies.sh`, when the installed runtime is not the pinned version. The Lua test suite does not need a -dev package, but runs on the debug build: `ci/linux-install-openresty.sh` runs `./ci/linux-install-runtime-2.sh apisix-runtime-debug`. If the tests load the module one day, it has to be built against apisix-runtime-debug-dev for them.
+The `Rust Module` workflow runs it with no argument, and builds the module against apisix-runtime-dev. `make deps` runs `./ci/linux-install-runtime-2.sh apisix-runtime`, through `utils/install-dependencies.sh`, when the installed runtime is not the pinned version. The Lua test suite runs on the debug build, and loads the module, so the module is built against apisix-runtime-debug-dev for it: `ci/linux-install-openresty.sh` runs `./ci/linux-install-runtime-2.sh apisix-runtime-debug apisix-runtime-debug-dev`.
 
 Releases are published on [the releases page of api7/apisix-build-tools](https://github.com/api7/apisix-build-tools/releases), with tags such as `apisix-runtime/2.0.0-alpha.1`:
 
@@ -183,11 +183,11 @@ To move to another release:
 
 ## CI
 
-`apisix-v4-dev` runs the CI workflows of `master`, so that the existing tests keep checking the v4 changes, including the move to apisix-runtime 2.x. The tests do not load the Rust module yet.
+`apisix-v4-dev` runs the CI workflows of `master`, so that the existing tests keep checking the v4 changes, including the move to apisix-runtime 2.x. The tests load the Rust module.
 
-- `CI` (the Lua test suite), `CLI Test`, `CI Kubernetes`, `CI Tars` and `Code Lint` install apisix-runtime-debug 2.x with `ci/linux-install-openresty.sh`.
+- `CI` (the Lua test suite), `CLI Test`, `CI Kubernetes`, `CI Tars` and `Code Lint` install apisix-runtime-debug 2.x and apisix-runtime-debug-dev with `ci/linux-install-openresty.sh`. All of them but `Code Lint` then build the module with `make rust-module`.
 - `CI Redhat UBI - Daily` is disabled in the repository settings, so it runs for neither `master` nor `apisix-v4-dev`. It still builds apisix-runtime 1.x from source.
-- `Source Code Install` installs APISIX with `make deps`, on Ubuntu and on UBI 8. `make deps` installs the apisix-runtime package of the release pinned in `ci/runtime.lock`, the `.deb` or the el8 `.rpm`. The Docker images are built with `make deps` too, so ``Build and Push `apisix:dev` to DockerHub on Commit`` and `Docker Standalone Test`, which test them, run on 2.x. `Docker Standalone Test` also runs when `ci/runtime.lock`, `ci/linux-install-runtime-2.sh` or `utils/install-dependencies.sh` changes.
+- `Source Code Install` installs APISIX with `make deps`, on Ubuntu and on UBI 8. `make deps` installs the apisix-runtime package of the release pinned in `ci/runtime.lock`, the `.deb` or the el8 `.rpm`. On Ubuntu, the workflow then installs apisix-runtime-dev and builds the module. apisix-runtime-dev is not pinned as `.rpm`, so on UBI 8 it sets `apisix.enable_rust_module` to `false`. The Docker images are built with `make deps` too, and build the module with a Rust toolchain and apisix-runtime-dev that do not go into the image, so ``Build and Push `apisix:dev` to DockerHub on Commit`` and `Docker Standalone Test`, which test them, run on 2.x. `Docker Standalone Test` also runs when `ci/runtime.lock`, `ci/linux-install-runtime-2.sh` or `utils/install-dependencies.sh` changes.
 - `.requirements` still names apisix-runtime 1.x. Only the builds of the runtime from source use it: that of `CI Redhat UBI - Daily`, and the Tongsuo and FIPS builds of `ci/linux-install-openresty.sh`, which no enabled workflow runs.
 - `Rust Module` builds the module against apisix-runtime-dev and checks it.
 - The other workflows, such as `License checker`, `Doc Lint` and `Link Checker`, do not use the runtime.
@@ -204,11 +204,15 @@ On Debian or Ubuntu, with a Rust toolchain, a C compiler and libclang:
 
 ```shell
 ./ci/linux-install-runtime-2.sh  # installs apisix-runtime and apisix-runtime-dev, using sudo
-make rust-module                 # builds rust/target/release/ngx_http_apisix_rs_module.so
+make rust-module                 # builds rust/target/release/ngx_http_apisix_rs_module.so, and installs it into modules/
 ./ci/rust-module-check.sh        # checks the module, then loads it into nginx
 ```
 
 `make rust-module` builds against `/usr/local/openresty/dev`, or against the directory in `APISIX_RUNTIME_DEV` if it is set.
+
+APISIX loads the module unless `apisix.enable_rust_module` is `false` in `config.yaml`: the CLI adds a `load_module` directive for `modules/ngx_http_apisix_rs_module.so` in the APISIX home to `nginx.conf`, and stops with an error if the file is missing. `make install` installs it into `/usr/local/apisix/modules`. With the module, apisix-expr evaluates the `vars` of routes and the `_meta.filter` of plugins, and the Admin API rejects a rule that it does not support. With `enable_rust_module: false`, nginx does not load the module, and lua-resty-expr evaluates them. `t/APISIX.pm` loads `modules/ngx_http_apisix_rs_module.so`, or the file in `APISIX_RS_MODULE` if it is set, so the Lua tests need the module built against the -dev package of the installed runtime.
+
+nginx-sys regenerates its bindings only when one of its environment variables, such as `NGINX_BUILD_DIR`, changes, or when `objs/Makefile` or `objs/ngx_auto_config.h` gets a newer mtime. Installing another apisix-runtime-dev in the same place, such as apisix-runtime-debug-dev in place of apisix-runtime-dev, does neither: dpkg gives each file the build time of the package. A module built with stale bindings still carries the old fingerprint, so nginx refuses to load it. So `make rust-module` writes the fingerprint that it builds against to `rust/target/apisix-runtime-dev.abi`. When the installed apisix-runtime-dev has another fingerprint, it first runs `cargo clean -p nginx-sys` for the dev and release profiles, and cargo then regenerates the bindings and rebuilds the crates that use them. With the same fingerprint, the build stays incremental. `cargo build` and `cargo test` do not check the fingerprint, so after installing another apisix-runtime-dev, run `make rust-module` before them.
 
 `ci/rust-module-check.sh` verifies that:
 
@@ -228,7 +232,7 @@ A change that needs a new patch or a change to a C module starts in the runtime 
 2. **Merge it there, then publish a pre-release.** apisix-build-tools pins apisix-nginx-module by commit in `runtime-2/sources.lock`.
 3. **Update this repository.** Update `ci/runtime.lock` here, in the same pull request as any Rust change that needs the new runtime.
 
-When the installed apisix-runtime-dev changes, nginx-sys regenerates its bindings. A module built with stale bindings still carries the old fingerprint, so nginx refuses to load it. Run `cargo clean` and build again.
+When the installed apisix-runtime-dev has a new fingerprint, `make rust-module` regenerates the bindings, as described in [Building the module](#building-the-module).
 
 ## Rules for the Rust code
 
@@ -279,6 +283,8 @@ The v4 release notes should cover these user-visible changes:
 - Third-party dynamic modules must be rebuilt against apisix-runtime-dev.
 - WASM plugins are not available.
 - Modules removed from the runtime can no longer be used in custom configuration snippets. The list is in [api7/apisix-build-tools#515](https://github.com/api7/apisix-build-tools/pull/515).
+- APISIX loads ngx_http_apisix_rs_module by default. An installation from source has to build it with `make rust-module`, or set `apisix.enable_rust_module` to `false`.
+- With the module, apisix-expr evaluates the `vars` of routes and the `_meta.filter` of plugins. It does not support some regexes that lua-resty-expr accepts through PCRE, such as those with lookaround assertions or back references: the Admin API rejects them, and a route synced with one is not loaded.
 
 ## Branches
 

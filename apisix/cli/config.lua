@@ -22,6 +22,7 @@ local _M = {
     node_listen = { 9080 },
     enable_admin = true,
     enable_dev_mode = false,
+    enable_rust_module = true,
     enable_reuseport = true,
     show_upstream_status_in_response_header = false,
     enable_ipv6 = true,

@@ -64,6 +64,9 @@ jobs:
         run: |
             sudo ./ci/${{ matrix.job_name }}_runner.sh do_install
 
+      - name: Build ngx_http_apisix_rs_module
+        run: make rust-module
+
       - name: Linux Script
         run: |
           sudo chmod +x /home/runner

@@ -27,6 +27,11 @@ apisix:
   #     port: 9082
   enable_admin: true           # Admin API
   enable_dev_mode: false       # If true, set nginx `worker_processes` to 1.
+  enable_rust_module: true     # If true, load ngx_http_apisix_rs_module from the `modules` directory of
+                               # the APISIX home, where `make rust-module` builds it, and evaluate route
+                               # `vars` and the `_meta.filter` of plugins with apisix-expr, the Rust
+                               # library in it. A rule that apisix-expr does not support is rejected.
+                               # If false, do not load the module, and evaluate them with lua-resty-expr.
   enable_reuseport: true       # If true, enable nginx SO_REUSEPORT option.
   show_upstream_status_in_response_header: false  # If true, include the upstream HTTP status code in
                                                   # the response header `X-APISIX-Upstream-Status`.

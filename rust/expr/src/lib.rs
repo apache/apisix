@@ -129,6 +129,36 @@ impl Expr {
             None => Ok(true),
         }
     }
+
+    /// The names of the variables that the rule can read, each once, in the
+    /// order in which they first appear in the rule.
+    ///
+    /// An evaluation reads only some of them, depending on the values. A
+    /// caller that provides the variables itself can use the list to number
+    /// them, for example to pass their values by index.
+    pub fn variables(&self) -> Vec<&str> {
+        fn collect<'a>(node: &'a compile::Node, names: &mut Vec<&'a str>) {
+            match node {
+                compile::Node::Logic { children, .. } => {
+                    for child in children {
+                        collect(child, names);
+                    }
+                }
+                compile::Node::Condition(condition) => {
+                    let name = &*condition.var;
+                    if !names.contains(&name) {
+                        names.push(name);
+                    }
+                }
+            }
+        }
+
+        let mut names = Vec::new();
+        if let Some(root) = &self.root {
+            collect(root, &mut names);
+        }
+        names
+    }
 }
 
 #[cfg(test)]

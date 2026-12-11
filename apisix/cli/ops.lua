@@ -903,6 +903,18 @@ Please modify "admin_key" in conf/config.yaml .
 
     sys_conf["wasm"] = yaml_conf.wasm
 
+    -- ngx_http_apisix_rs_module, which `make rust-module` builds into the
+    -- modules directory of the APISIX home, and `make install` installs there
+    if yaml_conf.apisix.enable_rust_module ~= false then
+        local path = env.apisix_home .. "/modules/ngx_http_apisix_rs_module.so"
+        if not util.file_exists(path) then
+            util.die("ngx_http_apisix_rs_module is not found at ", path,
+                     ": build it with `make rust-module`, or set",
+                     " apisix.enable_rust_module to false\n")
+        end
+        sys_conf["rust_module_path"] = path
+    end
+
 
     local wrn = sys_conf["worker_rlimit_nofile"]
     local wc = sys_conf["event"]["worker_connections"]

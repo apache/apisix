@@ -345,6 +345,16 @@ env TEST_NGINX_HTML_DIR;
 env OPENSSL_BIN;
 _EOC_
 
+    # ngx_http_apisix_rs_module, which "make rust-module" builds into modules/
+    # against the -dev package of the installed runtime. APISIX_RS_MODULE can
+    # name another build of it.
+    my $rs_module = $ENV{APISIX_RS_MODULE}
+                    || "$apisix_home/modules/ngx_http_apisix_rs_module.so";
+    if (! -f $rs_module) {
+        die "$rs_module is not found: build it with \"make rust-module\"\n";
+    }
+    $main_config = "load_module $rs_module;\n" . $main_config;
+
 
     if ($version =~ m/\/apisix-nginx-module/) {
         $main_config .= <<_EOC_;

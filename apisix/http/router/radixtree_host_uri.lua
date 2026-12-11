@@ -18,6 +18,7 @@ local require = require
 local router = require("apisix.utils.router")
 local core = require("apisix.core")
 local event = require("apisix.core.event")
+local apisix_expr = require("apisix.native.expr")
 local get_services = require("apisix.http.service").services
 local service_fetch = require("apisix.http.service").get
 local ipairs = ipairs
@@ -53,6 +54,17 @@ local function push_host_router(route, host_routes, only_uri_routes)
         filter_fun = filter_fun()
     end
 
+    local vars = route.value.vars
+    if vars and apisix_expr.active() then
+        filter_fun, err = apisix_expr.radixtree_filter(vars, filter_fun)
+        if not filter_fun then
+            core.log.error("failed to compile the 'vars' expression: ", err,
+                            " route id: ", route.value.id)
+            return
+        end
+        vars = nil
+    end
+
     local hosts = route.value.hosts
     if not hosts then
         if route.value.host then
@@ -76,7 +88,7 @@ local function push_host_router(route, host_routes, only_uri_routes)
         priority = route.value.priority,
         remote_addrs = route.value.remote_addrs
                        or route.value.remote_addr,
-        vars = route.value.vars,
+        vars = vars,
         filter_fun = filter_fun,
         handler = function (api_ctx, match_opts)
             api_ctx.matched_params = nil
