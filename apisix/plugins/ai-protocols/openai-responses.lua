@@ -29,6 +29,9 @@ local string_sub = string.sub
 
 local _M = {}
 
+local JSON_DECODE_OPTS = { null_as_nil = true }
+local SKIP_RESULT = { type = "skip" }
+
 
 --- Detect whether the request matches OpenAI Responses API format.
 -- Requires URI suffix (/v1/responses) and body (has input field).
@@ -48,10 +51,10 @@ end
 
 function _M.parse_sse_event(event, ctx, state)
     if event.type == "response.output_text.delta" then
-        local data, err = core.json.decode(event.data, { null_as_nil = true })
+        local data, err = core.json.decode(event.data, JSON_DECODE_OPTS)
         if not data then
             core.log.warn("failed to decode SSE data: ", err)
-            return { type = "skip" }
+            return SKIP_RESULT
         end
         if type(data.delta) == "string" then
             return {
@@ -59,11 +62,11 @@ function _M.parse_sse_event(event, ctx, state)
                 texts = { data.delta },
             }
         end
-        return { type = "skip" }
+        return SKIP_RESULT
 
     elseif event.type == "response.completed" then
         local result = { type = "done" }
-        local data, err = core.json.decode(event.data, { null_as_nil = true })
+        local data, err = core.json.decode(event.data, JSON_DECODE_OPTS)
         if not data then
             core.log.warn("failed to decode response.completed SSE data: ", err)
             return result
@@ -85,7 +88,11 @@ function _M.parse_sse_event(event, ctx, state)
                 result.raw_usage = usage
             end
             if type(resp.output) == "table" then
-                for _, item in ipairs(resp.output) do
+                for i = 1, #resp.output do
+                    local item = resp.output[i]
+                    if item == nil then
+                        break
+                    end
                     if type(item) == "table" and item.type == "function_call" then
                         result.has_tool_call = true
                         break
@@ -102,7 +109,7 @@ function _M.parse_sse_event(event, ctx, state)
     end
 
     -- All other Responses API events are silently passed through
-    return { type = "skip" }
+    return SKIP_RESULT
 end
 
 

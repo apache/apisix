@@ -25,9 +25,30 @@ local table = table
 local setmetatable = setmetatable
 local type = type
 local ipairs = ipairs
+local string_byte = string.byte
 local ngx_time = ngx.time
 
 local _M = {}
+
+local JSON_DECODE_OPTS = { null_as_nil = true }
+local SKIP_RESULT = { type = "skip" }
+
+
+-- Pure byte check for empty / ASCII-whitespace-only strings.
+-- Avoids NYI string.match("^%s*$") on every SSE event in the streaming hot path.
+local function is_blank(s)
+    local len = #s
+    if len == 0 then
+        return true
+    end
+    for i = 1, len do
+        local b = string_byte(s, i)
+        if b ~= 32 and (b < 9 or b > 13) then
+            return false
+        end
+    end
+    return true
+end
 
 
 -- prompt_tokens_details keys that carry cache-write tokens, in LiteLLM's
@@ -111,8 +132,8 @@ end
 -- @return table|nil Parsed result {type="delta"|"usage"|"done"|"skip", ...}
 function _M.parse_sse_event(event, ctx, state)
     if event.type == "message" then
-        if type(event.data) ~= "string" or event.data:match("^%s*$") then
-            return { type = "skip" }
+        if type(event.data) ~= "string" or is_blank(event.data) then
+            return SKIP_RESULT
         end
 
         -- OpenAI signals stream end with data: [DONE] (no event: line,
@@ -121,10 +142,10 @@ function _M.parse_sse_event(event, ctx, state)
             return { type = "done" }
         end
 
-        local data, err = core.json.decode(event.data, { null_as_nil = true })
+        local data, err = core.json.decode(event.data, JSON_DECODE_OPTS)
         if not data then
             core.log.warn("failed to decode SSE data: ", err)
-            return { type = "skip" }
+            return SKIP_RESULT
         end
 
         local result = { type = "delta", data = data }
@@ -132,7 +153,12 @@ function _M.parse_sse_event(event, ctx, state)
         -- Extract text content and detect tool calls from choices
         if type(data.choices) == "table" and #data.choices > 0 then
             local texts = {}
-            for _, choice in ipairs(data.choices) do
+            -- Numeric loop avoids LuaJIT BC_ITERL aborts on 1-choice deltas
+            for i = 1, #data.choices do
+                local choice = data.choices[i]
+                if choice == nil then
+                    break
+                end
                 if type(choice) == "table" and type(choice.delta) == "table" then
                     if type(choice.delta.content) == "string" then
                         core.table.insert(texts, choice.delta.content)
@@ -167,7 +193,7 @@ function _M.parse_sse_event(event, ctx, state)
         return result
     end
 
-    return { type = "skip" }
+    return SKIP_RESULT
 end
 
 

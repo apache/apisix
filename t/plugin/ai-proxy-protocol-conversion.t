@@ -1157,3 +1157,33 @@ Content-Type: application/json
 --- error_log
 failed to send request to AI service
 attempt to index
+
+
+
+=== TEST 31: OpenAI Chat SSE parsing accepts a JSON delta after whitespace
+--- config
+    location /t {
+        content_by_lua_block {
+            local chat = require("apisix.plugins.ai-protocols.openai-chat")
+
+            for _, data in ipairs({"", " \t\n\v\f\r"}) do
+                assert(chat.parse_sse_event({type = "message", data = data}).type == "skip")
+            end
+
+            local event = {
+                type = "message",
+                data = ' \t\r\n{"choices":[{"delta":{"content":"hello"}}],"usage":null}',
+            }
+            local parsed = chat.parse_sse_event(event)
+            assert(parsed.type == "delta")
+            assert(parsed.texts[1] == "hello")
+            assert(parsed.data.usage == nil)
+            assert(chat.parse_sse_event({type = "message", data = "[DONE]"}).type == "done")
+
+            ngx.say("passed")
+        }
+    }
+--- response_body
+passed
+--- no_error_log
+failed to decode SSE data
