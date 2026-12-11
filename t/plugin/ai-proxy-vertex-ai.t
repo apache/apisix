@@ -716,3 +716,29 @@ predict body: model=nil dims=4 autoTruncate=false task_type=RETRIEVAL_QUERY
 predict params: dims=5 autoTruncate=false nested=nil
 predict params: dims=4 autoTruncate=false nested=nil
 predict params: dims=4 autoTruncate=nil nested=nil
+
+
+
+=== TEST 17: openai embeddings `dimensions` maps to vertex parameters.outputDimensionality
+--- config
+    location /t {
+        content_by_lua_block {
+            local converter = require("apisix.plugins.ai-protocols.converters."
+                                      .. "openai-embeddings-to-vertex-predict")
+
+            local req = converter.convert_request({
+                model = "gemini-embedding-001",
+                input = "red shirt",
+                dimensions = 768,
+            })
+            ngx.say(req.parameters and req.parameters.outputDimensionality)
+            ngx.say(req.instances[1].content)
+
+            req = converter.convert_request({input = "red shirt"})
+            ngx.say(req.parameters == nil)
+        }
+    }
+--- response_body
+768
+red shirt
+true

@@ -62,7 +62,12 @@ function _M.convert_request(body, _)
         core.table.insert(instances, { content = text })
     end
 
-    return { instances = instances }
+    local req = { instances = instances }
+    if body.dimensions then
+        req.parameters = { outputDimensionality = body.dimensions }
+    end
+
+    return req
 end
 
 
