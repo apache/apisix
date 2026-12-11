@@ -44,9 +44,9 @@ This Plugin can be configured on a Route and requests will be send to the config
 | namespace         | string  | True     |         |              | OpenWhisk namespace. For example `guest`.                                                                  |
 | action            | string  | True     |         |              | OpenWhisk action. For example `hello`.                                                                     |
 | result            | boolean | False    | true    |              | When set to `true` gets the action metadata (executes the function and gets response).                     |
-| timeout           | integer | False    | 60000ms | [1, 60000]ms | OpenWhisk action and HTTP call timeout in ms.                                                              |
+| timeout           | integer | False    | 3000ms  | [1, 60000]ms | OpenWhisk action and HTTP call timeout in ms.                                                              |
 | keepalive         | boolean | False    | true    |              | When set to `true` keeps the connection alive for reuse.                                                   |
-| keepalive_timeout | integer | False    | 60000ms | [1000,...]ms | Time is ms for connection to remain idle without closing.                                                  |
+| keepalive_timeout | integer | False    | 60000ms | [1000,...]ms | Time in ms for connection to remain idle without closing.                                                  |
 | keepalive_pool    | integer | False    | 5       | [1,...]      | Maximum number of requests that can be sent on this connection before closing it.                          |
 
 :::note
