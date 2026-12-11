@@ -579,6 +579,10 @@ local function verify_https_client(ctx)
         -- a resumed session does not go through the handshake verification
         local verified = apisix_base_flags.client_cert_verified_in_handshake
                          and ctx.var.ssl_session_reused ~= "r"
+        if not verified and matched_ssl.value.client.skip_mtls_uri_regex then
+            -- exempt URIs need no client certificate
+            verified = skip_mtls(matched_ssl, ctx)
+        end
         if not verified then
             -- vanilla OpenResty requires to check the verification result
             local res = ctx.var.ssl_client_verify

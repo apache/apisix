@@ -983,3 +983,91 @@ echo "GET /hello HTTP/1.1\r\nHost: test.com\r\n" | \
 qr/Reused, TLSv1\.3.*200 OK/s
 --- no_error_log
 client certificate was not present
+
+
+
+=== TEST 34: set verification (localhost with mTLS and skip_mtls_uri_regex)
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin")
+            local json = require("toolkit.json")
+            local ssl_ca_cert = t.read_file("t/certs/mtls_ca.crt")
+            local ssl_cert = t.read_file("t/certs/mtls_client.crt")
+            local ssl_key = t.read_file("t/certs/mtls_client.key")
+            local data = {
+                upstream = {
+                    type = "roundrobin",
+                    nodes = {
+                        ["127.0.0.1:1980"] = 1,
+                    },
+                },
+                uri = "/*"
+            }
+            assert(t.test('/apisix/admin/routes/1',
+                ngx.HTTP_PUT,
+                json.encode(data)
+            ))
+
+            local data = {
+                cert = ssl_cert,
+                key = ssl_key,
+                sni = "localhost",
+                client = {
+                    ca = ssl_ca_cert,
+                    depth = 2,
+                    skip_mtls_uri_regex = {
+                        "/hello[0-9]+",
+                    }
+                }
+            }
+            local code, body = t.test('/apisix/admin/ssls/2',
+                ngx.HTTP_PUT,
+                json.encode(data)
+            )
+
+            if code >= 300 then
+                ngx.status = code
+            end
+            ngx.print(body)
+        }
+    }
+--- request
+GET /t
+
+
+
+=== TEST 35: request an exempt uri without client certificate and save tls session to reuse
+--- max_size: 1048576
+--- exec
+echo "GET /hello1 HTTP/1.1\r\nHost: localhost\r\n" | \
+    timeout 1 openssl s_client -ign_eof -tls1_3 -connect 127.0.0.1:1994 \
+    -servername localhost -sess_out session_skip_mtls.dat || true
+--- response_body eval
+qr/200 OK.*hello1 world/s
+
+
+
+=== TEST 36: reuse the session on the exempt uri, no client certificate
+--- max_size: 1048576
+--- exec
+echo "GET /hello1 HTTP/1.1\r\nHost: localhost\r\n" | \
+    timeout 1 openssl s_client -ign_eof -tls1_3 -connect 127.0.0.1:1994 \
+    -servername localhost -sess_in session_skip_mtls.dat || true
+--- response_body eval
+qr/Reused, TLSv1\.3.*200 OK.*hello1 world/s
+--- no_error_log
+client certificate was not present
+
+
+
+=== TEST 37: reuse the session on a protected uri, no client certificate
+--- max_size: 1048576
+--- exec
+echo "GET /hello HTTP/1.1\r\nHost: localhost\r\n" | \
+    timeout 1 openssl s_client -ign_eof -tls1_3 -connect 127.0.0.1:1994 \
+    -servername localhost -sess_in session_skip_mtls.dat || true
+--- response_body eval
+qr/Reused, TLSv1\.3.*400 Bad Request/s
+--- error_log
+client certificate was not present
