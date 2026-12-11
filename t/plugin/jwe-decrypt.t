@@ -981,3 +981,68 @@ GET /hello-forward-header
 X-Decrypted-Auth: client-value
 --- response_body_unlike eval
 qr/x-decrypted-auth/
+
+
+
+=== TEST 40: underscore spellings of forward_header are dropped when the token is missing
+--- request
+GET /hello-forward-header
+--- more_headers
+X_Decrypted_Auth: client-value
+x_DECRYPTED-auth: client-value
+--- response_body_unlike eval
+qr/x.decrypted.auth/i
+
+
+
+=== TEST 41: enable jwe-decrypt with a separate forward_header on a route echoing every header
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+            local code, body = t('/apisix/admin/routes/13',
+                ngx.HTTP_PUT,
+                [[{
+                    "plugins": {
+                        "jwe-decrypt": {
+                            "header": "Authorization",
+                            "forward_header": "X-Decrypted-Auth"
+                        },
+                        "serverless-post-function": {
+                            "phase": "access",
+                            "functions": [
+                                "return function() require(\"apisix.core\").response.exit(200, ngx.req.get_headers(0)); end"
+                            ]
+                        }
+                    },
+                    "upstream": {
+                        "nodes": {
+                            "127.0.0.1:1980": 1
+                        },
+                        "type": "roundrobin"
+                    },
+                    "uri": "/hello-forward-header-token"
+                }]]
+                )
+
+            if code >= 300 then
+                ngx.status = code
+            end
+            ngx.say(body)
+        }
+    }
+--- response_body
+passed
+
+
+
+=== TEST 42: underscore spellings of forward_header do not reach the upstream beside the plaintext
+--- request
+GET /hello-forward-header-token
+--- more_headers
+Authorization: Bearer eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiandlLWZhaWwta2V5In0..MTIzNDU2Nzg5MDEy.6JeRgm0.KaxbSD-kuYBVck03POSk7w
+X_Decrypted_Auth: client-value
+--- response_body_like eval
+qr/"x-decrypted-auth":/
+--- response_body_unlike eval
+qr/client-value|x_decrypted_auth/

@@ -320,7 +320,7 @@ function _M.access(conf, ctx)
     if not res and conf.allow_degradation then
         -- drop client-supplied copies of the configured upstream headers
         for _, header in ipairs(conf.upstream_headers) do
-            core.request.set_header(ctx, header, nil)
+            core.request.clear_header(ctx, header)
         end
         return
     elseif not res then
@@ -344,6 +344,7 @@ function _M.access(conf, ctx)
     -- set headers from the auth response, clearing any client-supplied values
     -- for configured headers not present in the auth response
     for _, header in ipairs(conf.upstream_headers) do
+        core.request.clear_header(ctx, header)
         local header_value = res.headers[header]
         -- if header_value is nil, the client header's value will be removed if it exists
         core.request.set_header(ctx, header, header_value)
