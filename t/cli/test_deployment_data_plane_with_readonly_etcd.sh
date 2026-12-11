@@ -151,6 +151,9 @@ wait_for_dp_key_auth() {
 wait_for_dp_key_auth false
 curl -fsS -X PUT http://127.0.0.1:9090/v1/plugins/reload
 wait_for_dp_key_auth true
+# New workers must read the stored list again after a gateway reload.
+make reload
+wait_for_dp_key_auth false
 
 # prepare for fine-grained etcd RBAC isolation (control_plane readwrite vs data_plane read-only)
 # stop apisix
@@ -158,10 +161,10 @@ make stop
 sleep 3
 
 if [ "$(cluster_revision)" != "$before_dp" ]; then
-    echo "failed: data plane startup or plugin reload wrote to etcd"
+    echo "failed: data plane startup or reload wrote to etcd"
     exit 1
 fi
-echo "passed: data plane startup and plugin reload kept the etcd revision unchanged"
+echo "passed: data plane startup and both reloads kept the etcd revision unchanged"
 
 cleanup_etcd_auth() {
     local rc=$?

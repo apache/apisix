@@ -1445,7 +1445,8 @@ etcd write is only allowed in control plane admin context
     location /t {
         content_by_lua_block {
             local etcd = require("apisix.core.etcd")
-            local cli = assert(etcd.new())
+            local test_etcd = require("lib.test_etcd")
+            local cli, prefix = assert(etcd.new())
 
             local r1, e1 = cli:txn(nil, {{requestPut = {key = "/txn-put", value = "v"}}})
             local r2, e2 = cli:txn(nil, nil, {{requestDeleteRange = {key = "/txn-del"}}})
@@ -1457,20 +1458,31 @@ etcd write is only allowed in control plane admin context
             local sparse = {[1] = {requestRange = {key = "/txn-ro"}}, [3] = {requestPut = {key = "/txn-sparse", value = "v"}}}
             local r4, e4 = cli:txn(nil, sparse)
 
-            local compare = {{
-                key = "/apisix/routes/1",
-                target = "CREATE",
-                result = "EQUAL",
-                create_revision = 0,
-            }}
-            local ro, ro_err = cli:txn(compare,
-                {{requestRange = {key = ngx.encode_base64("/apisix/routes/1")}}})
+            local key = "/txn-read"
+            assert(test_etcd.set(key, 42))
+            local encoded_key = ngx.encode_base64(prefix .. key)
+            local range = {{requestRange = {key = encoded_key}}}
+            local compare = {{key = prefix .. key, target = "VALUE", result = "EQUAL", value = 42}}
+            local success = assert(cli:txn(compare, range)).body
+            local nested = assert(cli:txn(compare, {{requestTxn = {success = range}}})).body
+            compare[1].value = 0
+            local failure = assert(cli:txn(compare, nil, range)).body
+            assert(test_etcd.delete(key))
+
+            local function range_value(txn)
+                local kv = txn.responses[1].response_range.kvs[1]
+                assert(kv.key == encoded_key)
+                return ngx.decode_base64(kv.value)
+            end
 
             ngx.say("put: ", r1 == nil and e1 == "etcd write is only allowed in control plane admin context")
             ngx.say("del: ", r2 == nil and e2 == "etcd write is only allowed in control plane admin context")
             ngx.say("nested: ", r3 == nil and e3 == "etcd write is only allowed in control plane admin context")
             ngx.say("sparse: ", r4 == nil and e4 == "etcd write is only allowed in control plane admin context")
-            ngx.say("readonly: ", ro ~= nil and ro.status == 200 and ro_err == nil)
+            assert(success.succeeded and not failure.succeeded)
+            ngx.say("success range: ", range_value(success))
+            ngx.say("failure range: ", range_value(failure))
+            ngx.say("nested range: ", range_value(nested.responses[1].response_txn))
         }
     }
 --- request
@@ -1480,7 +1492,9 @@ put: true
 del: true
 nested: true
 sparse: true
-readonly: true
+success range: 42
+failure range: 42
+nested range: 42
 --- error_log
 etcd write is only allowed in control plane admin context
 
@@ -1528,7 +1542,7 @@ deployment:
 
 
 
-=== TEST 40: wrapped etcd_cli and etcd_ctx resist metatable, reload, ngx.ctx, and http_admin bypasses
+=== TEST 40: workers and Admin API validation have read-only access to etcd
 --- config
     location /t {
         content_by_lua_block {
@@ -1545,13 +1559,14 @@ deployment:
                 and cli.grpc_token == nil and cli.extra_headers == nil
                 and cli.ssl_key == nil)
 
-            -- 2. package.loaded eviction returns locked registry singleton with nil claims
+            -- 2. The worker cannot acquire either master initialization operation.
+            local access = require("apisix.admin.etcd_ctx")
+            local new_admin_writer, write_plugin_list = access.take()
+            local worker_readonly = new_admin_writer == nil and write_plugin_list == nil
+
             package.loaded["apisix.admin.etcd_ctx"] = nil
             local reloaded_ctx = require("apisix.admin.etcd_ctx")
-            local claims_burned = (getmetatable(reloaded_ctx) == false
-                and reloaded_ctx.claim_http_admin == nil
-                and reloaded_ctx.claim_http_admin_grant == nil
-                and reloaded_ctx.claim_admin_sync == nil
+            local ctx_locked = (getmetatable(reloaded_ctx) == false
                 and not pcall(function()
                     reloaded_ctx.is_admin_context = function() return true end
                 end))
@@ -1577,13 +1592,13 @@ deployment:
                 }]])
             local val_got = assert(etcd.get("/validate-no-write"))
 
-            -- 4. Calling http_admin() directly (even after grant_http_admin executes) clears grant on exit
+            -- 4. The caller still has read-only access when the Admin API exits early.
             local core = require("apisix.core")
             ngx.req.set_header("X-API-KEY", "edd1c9f034335f136f87ad84b625c8f1")
             ngx.req.set_uri("/apisix/admin/routes/nonexistent-abort-probe")
             ngx.req.set_method(ngx.HTTP_DELETE)
             core.response.exit_insert_callback(function()
-                error("abort_after_grant")
+                error("abort_admin_request")
             end)
             pcall(require("apisix").http_admin)
             ngx.ctx.apisix_exit_callback_funcs = nil
@@ -1594,7 +1609,8 @@ deployment:
             ngx.say("mt_locked: ", mt_locked,
                     ", strip_blocked: ", strip_blocked,
                     ", grpc_hidden: ", grpc_hidden,
-                    ", claims_burned: ", claims_burned,
+                    ", worker_readonly: ", worker_readonly,
+                    ", ctx_locked: ", ctx_locked,
                     ", ctx_clean: ", val_code == 200 and val_got.status == 404,
                     ", post_admin_blocked: ", wres == nil and got.status == 404)
         }
@@ -1602,6 +1618,6 @@ deployment:
 --- request
 GET /t
 --- response_body
-mt_locked: true, strip_blocked: true, grpc_hidden: true, claims_burned: true, ctx_clean: true, post_admin_blocked: true
+mt_locked: true, strip_blocked: true, grpc_hidden: true, worker_readonly: true, ctx_locked: true, ctx_clean: true, post_admin_blocked: true
 --- error_log
 etcd write is only allowed in control plane admin context
