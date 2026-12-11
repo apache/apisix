@@ -92,8 +92,10 @@ local schema = {
                     minItems = 1,
                     items = {
                         type = "integer",
-                        minimum = 200,
-                        maximum = 499,
+                        anyOf = {
+                            {enum = {101}},
+                            {minimum = 200, maximum = 499},
+                        },
                     },
                     uniqueItems = true,
                     default = {200}
@@ -196,14 +198,23 @@ function _M.access(conf, ctx)
 end
 
 
-function _M.log(conf, ctx)
-    local unhealthy_key = gen_unhealthy_key(ctx)
-    local healthy_key = gen_healthy_key(ctx)
+local function record_upstream_status(conf, ctx)
+    -- A global rule and a route can each run their own breaker on one request.
+    local recorded = ctx.conf_type == "global_rule" and "api_breaker_global_recorded"
+                     or "api_breaker_recorded"
+    if ctx[recorded] then
+        return
+    end
+
     local upstream_status = core.response.get_upstream_status(ctx)
 
     if not upstream_status then
         return
     end
+
+    ctx[recorded] = true
+    local unhealthy_key = gen_unhealthy_key(ctx)
+    local healthy_key = gen_healthy_key(ctx)
 
     -- unhealthy process
     if core.table.array_find(conf.unhealthy.http_statuses,
@@ -263,5 +274,9 @@ function _M.log(conf, ctx)
 
     return
 end
+
+-- Record upgrades at handshake time, even if the tunnel stays open.
+_M.header_filter = record_upstream_status
+_M.log = record_upstream_status
 
 return _M
