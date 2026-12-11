@@ -18,7 +18,6 @@ local config_local = require("apisix.core.config_local")
 local v3_adapter   = require("apisix.admin.v3_adapter")
 local etcd         = require("resty.etcd")
 local clone_tab    = require("table.clone")
-local tonumber     = tonumber
 
 
 local _M = {}
@@ -75,30 +74,13 @@ end
 _M.new = new_raw_cli
 
 
-function _M.set(key, value, ttl)
+function _M.set(key, value)
     local etcd_cli, prefix, err = new_raw_cli()
     if not etcd_cli then
         return nil, err
     end
 
-    local res
-    if ttl then
-        local data, grant_err = etcd_cli:grant(tonumber(ttl))
-        if not data then
-            close_cli(etcd_cli)
-            return nil, grant_err
-        end
-
-        res, err = etcd_cli:set(prefix .. key, value, {prev_kv = true, lease = data.body.ID})
-        if not res then
-            close_cli(etcd_cli)
-            return nil, err
-        end
-
-        res.body.lease_id = data.body.ID
-    else
-        res, err = etcd_cli:set(prefix .. key, value, {prev_kv = true})
-    end
+    local res, err = etcd_cli:set(prefix .. key, value, {prev_kv = true})
     close_cli(etcd_cli)
     if not res then
         return nil, err
@@ -128,19 +110,14 @@ function _M.set(key, value, ttl)
 end
 
 
-local function delete_common(key, opts, is_dir)
+function _M.delete(key)
     local etcd_cli, prefix, err = new_raw_cli()
     if not etcd_cli then
         return nil, err
     end
 
     local full_key = prefix .. key
-    local res
-    if is_dir then
-        res, err = etcd_cli:rmdir(full_key, opts)
-    else
-        res, err = etcd_cli:delete(full_key)
-    end
+    local res, err = etcd_cli:delete(full_key)
     close_cli(etcd_cli)
     if not res then
         return nil, err
@@ -164,16 +141,6 @@ local function delete_common(key, opts, is_dir)
     res.body.key = full_key
 
     return res, nil
-end
-
-
-function _M.delete(key)
-    return delete_common(key, nil, false)
-end
-
-
-function _M.rmdir(key, opts)
-    return delete_common(key, opts, true)
 end
 
 

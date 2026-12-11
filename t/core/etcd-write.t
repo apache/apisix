@@ -1345,25 +1345,29 @@ method get not found in etcd client
             local t = require("lib.test_admin").test
             local etcd = require("apisix.core.etcd")
 
-            local code, body = t('/apisix/admin/routes/1',
-                ngx.HTTP_PUT,
-                [[{
-                    "plugins": {
-                        "serverless-pre-function": {
-                            "phase": "rewrite",
-                            "functions": [
-                                "return function() local etcd = require(\"apisix.core.etcd\") etcd.set(\"/trad-rewrite\", \"1\") ngx.timer.at(0, function() etcd.set(\"/trad-timer\", \"1\") end) end"
-                            ]
-                        }
+            local dict = ngx.shared.test
+            dict:delete("trad-timer-result")
+            dict:delete("trad-rewrite-result")
+            local code, body = t('/apisix/admin/routes/1', ngx.HTTP_PUT, {
+                plugins = {
+                    ["serverless-pre-function"] = {
+                        phase = "rewrite",
+                        functions = {[[return function()
+                            local etcd = require("apisix.core.etcd")
+                            local function record(key, res, err)
+                                assert(ngx.shared.test:set(key, res == nil and err
+                                                                or "unexpected etcd result"))
+                            end
+                            record("trad-rewrite-result", etcd.set("/trad-rewrite", "1"))
+                            assert(ngx.timer.at(0, function()
+                                record("trad-timer-result", etcd.set("/trad-timer", "1"))
+                            end))
+                        end]]},
                     },
-                    "upstream": {
-                        "nodes": {
-                            "127.0.0.1:1980": 1
-                        },
-                        "type": "roundrobin"
-                    },
-                    "uri": "/hello"
-                }]])
+                },
+                upstream = {nodes = {["127.0.0.1:1980"] = 1}, type = "roundrobin"},
+                uri = "/hello",
+            })
             if code >= 300 then
                 ngx.status = code
                 ngx.say(body)
@@ -1371,7 +1375,15 @@ method get not found in etcd client
             end
 
             code = t('/hello')
-            ngx.sleep(0.2)
+            local deadline = ngx.now() + 5
+            local timer_result = dict:get("trad-timer-result")
+            while not timer_result and ngx.now() < deadline do
+                ngx.sleep(0.01)
+                timer_result = dict:get("trad-timer-result")
+            end
+            assert(timer_result, "timer callback did not finish")
+            ngx.say("rewrite result: ", dict:get("trad-rewrite-result"))
+            ngx.say("timer result: ", timer_result)
 
             local r1 = assert(etcd.get("/trad-rewrite"))
             local r2 = assert(etcd.get("/trad-timer"))
@@ -1382,7 +1394,10 @@ method get not found in etcd client
     }
 --- request
 GET /t
+--- timeout: 8
 --- response_body
+rewrite result: etcd write is only allowed in control plane admin context
+timer result: etcd write is only allowed in control plane admin context
 proxy: 200, rewrite key: 404, timer key: 404
 --- error_log
 etcd write is only allowed in control plane admin context

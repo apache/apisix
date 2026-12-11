@@ -90,7 +90,8 @@ local router
 local function check_token(ctx)
     local local_conf, err = core.config.local_conf()
     if not local_conf then
-        return false, "failed to fetch local conf: " .. tostring(err)
+        core.log.error("failed to fetch local admin configuration: ", err)
+        return false, "admin configuration unavailable"
     end
 
     -- check if admin_key is required; `admin:` written as YAML null makes
