@@ -310,9 +310,7 @@ plugins:
 
 ## 热加载
 
-APISIX 的插件是热加载的，不管你是新增、删除还是修改插件，都不需要重启服务。
-
-只需要通过 Admin API 发送一个 HTTP 请求即可：
+如果只修改了已启用插件的主 Lua 文件，可以在 APISIX 运行期间通过 [Admin API](../admin-api.md) 重新加载插件：
 
 :::note
 
@@ -327,6 +325,12 @@ admin_key=$(yq '.deployment.admin.admin_key[0].key' conf/config.yaml | sed 's/"/
 ```shell
 curl http://127.0.0.1:9180/apisix/admin/plugins/reload -H "X-API-KEY: $admin_key" -X PUT
 ```
+
+该接口只会在收到请求的 APISIX 节点上重新加载插件。如果部署了多个节点，请在每个节点安装同一版本的插件文件，再逐个调用节点的 Admin API。通过负载均衡器发送一次请求，无法确认所有节点都已完成更新。
+
+看到 HTTP `200` 和响应体中的 `done` 时，只能确认节点已接受重载通知。工作进程会异步处理通知。请检查错误日志，再发送实际请求，确认修改后的插件已生效。
+
+如果修改了其他文件，或需要分批更新、回滚插件，请参阅[应用插件变更](../plugin-develop.md#应用插件变更)。
 
 :::note 注意
 
