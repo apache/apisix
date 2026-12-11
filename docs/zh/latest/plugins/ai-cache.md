@@ -59,9 +59,11 @@ import TabItem from '@theme/TabItem';
 
 :::note
 
-默认情况下缓存按路由隔离，因此即使两个路由看到相同的协议、模型与消息，也不会相互返回对方的缓存条目。将 `cache_key.share_across_routes` 设为 `true` 可让多个路由共享同一个缓存空间。
+默认情况下缓存按路由隔离。跨路由共享需要将 `cache_key.share_across_routes` 设为 `true`，并为这些路由配置相同且稳定的 `cache_key.upstream_principal`。未配置该标识时仍按路由隔离。
 
-即使开启 `cache_key.share_across_routes`，来自不同上游模型或 provider 的响应也会分别存储在各自的缓存条目中，因此某个模型的响应绝不会被返回给另一个模型。
+默认情况下也会按认证身份隔离缓存。读取或写入任一缓存层之前，请求必须有已解析的 Consumer；单独的请求头不能证明身份，此时返回 `BYPASS`。缓存作用域包含 Consumer 名称的 SHA-256 摘要，不包含入站认证值或短期上游令牌。仅当响应是公共内容且对所有 Consumer 完全相同时，才应将 `cache_key.auth_isolation` 设为 `false`。
+
+指纹包含客户端请求以及所选实例的 `provider`、`options` 和 `override`，但尚未包含所有最终上游请求头或 `provider_conf`。在同一缓存命名空间内保持这些影响响应的设置不变。完整的跨 provider 请求等价性仍需要后续共享请求规划器。
 
 对于 `passthrough` 协议，`ai-proxy` 会原样转发客户端的请求方法、路径和查询字符串，因此缓存键也会包含它们：相同的请求体发送到两个不同的上游路径，或携带不同的查询参数时，会分别保存为独立的缓存条目。
 
@@ -72,8 +74,11 @@ import TabItem from '@theme/TabItem';
 | 名称 | 类型 | 必选项 | 默认值 | 有效值 | 描述 |
 |------|------|--------|--------|--------|------|
 | exact.ttl | integer | 否 | 3600 | >= 1 | 精确缓存条目的存活时间（TTL），单位为秒。 |
-| cache_key.share_across_routes | boolean | 否 | false | | 默认情况下缓存按路由隔离。如果为 true，则计算出相同缓存键的所有路由之间共享缓存条目。 |
-| cache_key.include_consumer | boolean | 否 | false | | 如果为 true，则按消费者隔离缓存，使缓存条目不会在不同消费者之间共享。 |
+| cache_key.share_across_routes | boolean | 否 | false | | 仅当路由配置相同的 `upstream_principal` 时跨路由共享；否则仍按路由隔离。 |
+| cache_key.include_consumer | boolean | 否 | false | | 将 Consumer 名称加入作用域。默认隔离已包含已解析 Consumer 名称的摘要。 |
+| cache_key.auth_isolation | boolean | 否 | true | | 要求已解析的 Consumer，并按其摘要隔离；缺少 Consumer 时绕过两个缓存层。仅公共响应可设为 false。 |
+| cache_key.upstream_principal | string | 否 | | 非空 | 由运维方配置的稳定上游账号、项目、角色或服务账号标识。只有此值相同的路由才能共享缓存。上游主体变更时更换此值；不要填写令牌或密钥。 |
+| cache_key.key_version | integer | 否 | 2 | >= 2 | L1 键以及 L2 索引和文档的命名空间版本。键约定变更时提高版本；不会读取旧版本的键。 |
 | cache_key.include_vars | array[string] | 否 | [] | | 加入缓存作用域的 NGINX 变量（例如 `["http_x_tenant"]`），按其取值隔离缓存条目。 |
 | max_cache_body_size | integer | 否 | 1048576 | >= 0 | 允许缓存的最大响应体大小，单位为字节。超过该大小的响应不会被缓存。 |
 | cache_headers | boolean | 否 | true | | 如果为 true，则输出以下响应头：`X-AI-Cache-Status`（始终输出），取值为 `MISS`、`HIT`（精确或语义缓存命中）或 `BYPASS`；`X-AI-Cache-Age`，表示缓存条目的存在时长（秒），在任意缓存命中时输出；`X-AI-Cache-Similarity`，表示请求提示词与命中条目之间的余弦相似度（0–1），仅在语义缓存命中时输出。 |
@@ -134,12 +139,13 @@ import TabItem from '@theme/TabItem';
 
 :::note 安全说明：多租户部署
 
-缓存条目默认按路由隔离。在多个消费者共用同一路由的多租户场景下，为某个消费者生成的缓存响应可能会被返回给其他消费者。为防止跨租户信息泄漏，请采取以下措施：
+缓存条目默认按路由和已解析的 Consumer 隔离。缺少 Consumer 的请求绕过 L1 和 L2；任意 `Authorization` 请求头不能单独授权缓存。
 
-- 将 `cache_key.include_consumer` 设为 `true`，按消费者身份隔离缓存条目。
-- 使用 `cache_key.include_vars` 添加标识租户的 NGINX 变量（例如 `["http_x_tenant_id"]`）到缓存作用域。
+- 对于其他影响响应的 NGINX 变量，可在验证其来源后使用 `cache_key.include_vars`（例如 `["http_x_tenant_id"]`）。
+- 仅当所有响应都是公共内容且对不同 Consumer 完全相同时，才将 `cache_key.auth_isolation` 设为 `false`。在该模式下仍可使用 `cache_key.include_consumer` 显式隔离。
+- 跨路由共享应使用稳定的 `cache_key.upstream_principal`。同一主体的凭据轮换不会更换命名空间；主体变更时必须更新该值。
 
-L1 与 L2 缓存条目均遵循相同的 `cache_key` 作用域规则。
+L1 与 L2 默认使用 `key_version: 2`，且不会读取旧命名空间。混合版本部署期间，不同版本的实例写入不同条目；旧条目按 `exact.ttl` 和 `semantic.ttl` 过期。回滚到旧版本前应停用缓存或清除旧 Redis 命名空间，因为旧版本仍可能读取旧条目。
 
 :::
 
