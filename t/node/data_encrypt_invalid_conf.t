@@ -71,7 +71,7 @@ __DATA__
             local res = assert(core.etcd.get("/consumers/jack"))
             local consumer = res.body.node.value
             consumer.plugins["limit-count"] = {count = -1, time_window = 60}
-            assert(core.etcd.set("/consumers/jack", consumer))
+            assert(require("lib.test_etcd").set("/consumers/jack", consumer))
             ngx.sleep(1)
             ngx.say("done")
         }
@@ -144,7 +144,7 @@ plaintext-consumer-key
             local res = assert(core.etcd.get("/routes/1"))
             local route = res.body.node.value
             route.vars = {{"arg_k", "invalid-operator", "v"}}
-            assert(core.etcd.set("/routes/1", route))
+            assert(require("lib.test_etcd").set("/routes/1", route))
             ngx.sleep(1)
             ngx.say("done")
         }

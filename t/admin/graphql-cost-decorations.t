@@ -484,14 +484,15 @@ shop2: true, shop3: true
         content_by_lua_block {
             local t = require("lib.test_admin").test
             local core = require("apisix.core")
+            local test_etcd = require("lib.test_etcd")
 
             -- a previous run of this file may have left the service behind, which
             -- would turn the create below into an update
-            core.etcd.delete("/services/orphan-svc")
+            test_etcd.delete("/services/orphan-svc")
 
             -- seed the state a failed delete-side reclaim leaves behind: an id with
             -- decorations but no service
-            local res, err = core.etcd.set(
+            local res, err = test_etcd.set(
                 "/services/orphan-svc/graphql_cost_decorations/o1",
                 {id = "o1", service_id = "orphan-svc", field_path = "Query.kept"})
             if not res then

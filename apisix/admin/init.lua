@@ -16,6 +16,7 @@
 --
 local require = require
 local core = require("apisix.core")
+local new_admin_writer, write_plugin_list = require("apisix.admin.etcd_ctx").take()
 local get_uri_args = ngx.req.get_uri_args
 local route = require("apisix.utils.router")
 local plugin = require("apisix.plugin")
@@ -54,6 +55,13 @@ local viewer_methods = {
     get = true,
 }
 
+local admin_write_methods = {
+    put = true,
+    post = true,
+    delete = true,
+    patch = true,
+}
+
 
 local resources = {
     routes          = require("apisix.admin.routes"),
@@ -80,18 +88,22 @@ local router
 
 
 local function check_token(ctx)
-    local local_conf = core.config.local_conf()
+    local local_conf, err = core.config.local_conf()
+    if not local_conf then
+        core.log.error("failed to fetch local admin configuration: ", err)
+        return false, "admin configuration unavailable"
+    end
 
     -- check if admin_key is required; `admin:` written as YAML null makes
     -- merge_conf drop the default table, so it cannot be indexed blindly
     if core.table.try_read_attr(local_conf, "deployment", "admin",
                                 "admin_key_required") == false then
-        return true
+        return true, nil, "admin"
     end
 
     local admin_key = core.table.try_read_attr(local_conf, "deployment", "admin", "admin_key")
     if not admin_key then
-        return true
+        return true, nil, "admin"
     end
 
     local req_token = ctx.var.arg_api_key or ctx.var.http_x_api_key
@@ -118,7 +130,7 @@ local function check_token(ctx)
         return false, "invalid method for role viewer"
     end
 
-    return true
+    return true, nil, admin.role
 end
 
 -- Set the `apictx` variable and check admin api token, if the check fails, the current
@@ -130,11 +142,13 @@ local function set_ctx_and_check_token()
     core.ctx.set_vars_meta(api_ctx)
     ngx.ctx.api_ctx = api_ctx
 
-    local ok, err = check_token(api_ctx)
+    local ok, err, role = check_token(api_ctx)
     if not ok then
         core.log.warn("failed to check token: ", err)
         core.response.exit(401, { error_msg = "failed to check token", description = err })
     end
+
+    return role
 end
 
 
@@ -175,7 +189,7 @@ end
 
 
 local function run()
-    set_ctx_and_check_token()
+    local role = set_ctx_and_check_token()
 
     local uri_segs = core.utils.split_uri(ngx.var.uri)
     core.log.info("uri: ", core.json.delay_encode(uri_segs))
@@ -257,7 +271,17 @@ local function run()
     if seg_res == "schema" or seg_res == "plugins" then
         code, data = resource[method](seg_id, req_body, seg_sub_path, uri_args)
     else
-        code, data = resource[method](resource, seg_id, req_body, seg_sub_path, uri_args)
+        local writer
+        if admin_write_methods[method] then
+            if role ~= "admin" or not new_admin_writer then
+                return core.response.exit(403, {error_msg = "admin write access is required"})
+            end
+            writer, err = new_admin_writer()
+            if not writer then
+                return core.response.exit(503, {error_msg = err})
+            end
+        end
+        code, data = resource[method](resource, seg_id, req_body, seg_sub_path, uri_args, writer)
     end
 
     if code then
@@ -337,28 +361,31 @@ local function post_reload_plugins()
 end
 
 
-local function plugins_eq(old, new)
-    local old_set = {}
-    for _, p in ipairs(old) do
-        old_set[p.name] = p
+local function plugin_set(plugins)
+    local set = {}
+    for _, p in ipairs(plugins) do
+        set[(p.stream and "stream/" or "http/") .. p.name] = true
     end
-
-    local new_set = {}
-    for _, p in ipairs(new) do
-        new_set[p.name] = p
-    end
-
-    return core.table.set_eq(old_set, new_set)
+    return set
 end
 
 
 local function sync_local_conf_to_etcd(reset)
     local local_conf = core.config.local_conf()
+    if not local_conf or not local_conf.apisix or not local_conf.apisix.enable_admin then
+        return
+    end
 
     if local_conf.deployment.config_provider == "yaml" then
         -- standalone keeps its configuration in the shared dict, there is no
         -- etcd to sync to. Guarded here rather than at the call sites so a new
         -- caller cannot reintroduce the write.
+        return
+    end
+
+    -- In a mixed deployment the HTTP worker owns the shared plugin list.
+    -- A stream-only deployment has its own startup/reload synchronizer.
+    if not is_http and local_conf.apisix.proxy_mode ~= "stream" then
         return
     end
 
@@ -395,14 +422,14 @@ local function sync_local_conf_to_etcd(reset)
 
         local stored_plugins = res.body.node.value
         local revision = res.body.node.modifiedIndex
-        if plugins_eq(stored_plugins, plugins) then
+        if core.table.set_eq(plugin_set(stored_plugins), plugin_set(plugins)) then
             core.log.info("plugins not changed, don't need to reset")
             return
         end
 
         core.log.warn("sync local conf to etcd")
 
-        local res, err = core.etcd.atomic_set("/plugins", plugins, nil, revision)
+        local res, err = write_plugin_list(plugins, revision)
         if not res then
             core.log.error("failed to set plugins: ", err)
         end
@@ -413,7 +440,7 @@ local function sync_local_conf_to_etcd(reset)
     core.log.warn("sync local conf to etcd")
 
     -- need to store all plugins name into one key so that it can be updated atomically
-    local res, err = core.etcd.set("/plugins", plugins)
+    local res, err = write_plugin_list(plugins)
     if not res then
         core.log.error("failed to set plugins: ", err)
     end
@@ -430,7 +457,7 @@ local function ack_plugins_reload()
 end
 
 
-local function reload_plugins(data, event, source, pid)
+local function reload_plugins()
     core.log.info("start to hot reload plugins")
 
     -- sample the version before loading: if another reload is accepted while

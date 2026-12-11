@@ -30,8 +30,8 @@ __DATA__
 --- config
     location /t {
         content_by_lua_block {
-            local core = require("apisix.core")
-            local res, err = core.etcd.set("/routes/1", [[mexxxxxxxxxxxxxxx]])
+            local test_etcd = require("lib.test_etcd")
+            local res, err = test_etcd.set("/routes/1", [[mexxxxxxxxxxxxxxx]])
 
             if res.status >= 300 then
                 res.status = code

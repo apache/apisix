@@ -30,8 +30,8 @@ __DATA__
 --- config
     location /t {
         content_by_lua_block {
-            local core = require("apisix.core")
-            local res, err = core.etcd.set("/upstreams/1", [[mexxxxxxxxxxxxxxx]])
+            local test_etcd = require("lib.test_etcd")
+            local res, err = test_etcd.set("/upstreams/1", [[mexxxxxxxxxxxxxxx]])
 
             if res.status >= 300 then
                 res.status = code
@@ -71,8 +71,8 @@ qr{invalid item data of \[/apisix/upstreams/1\], val: mexxxxxxxxxxxxxxx, it shou
 --- config
     location /t {
         content_by_lua_block {
-            local core = require("apisix.core")
-            local res, err = core.etcd.delete("/upstreams/1")
+            local test_etcd = require("lib.test_etcd")
+            local res, err = test_etcd.delete("/upstreams/1")
 
             if res.status >= 300 then
                 res.status = code
@@ -98,7 +98,8 @@ qr{invalid item data of \[/apisix/upstreams/1\], val: mexxxxxxxxxxxxxxx, it shou
     location /t {
         content_by_lua_block {
             local core = require("apisix.core")
-            local res, err = core.etcd.set("/upstreams/1", core.json.decode([[{
+            local test_etcd = require("lib.test_etcd")
+            local res, err = test_etcd.set("/upstreams/1", core.json.decode([[{
                     "nodes": {
                         "127.0.0.1:1980": 1
                     },

@@ -126,9 +126,9 @@ conf_version: \d+#\d+
     location /t {
         content_by_lua_block {
             local http = require "resty.http"
-            local core = require("apisix.core")
+            local test_etcd = require("lib.test_etcd")
 
-            assert(core.etcd.set("/plugin_configs/1",
+            assert(test_etcd.set("/plugin_configs/1",
                 {id = 1, plugins = { ["uri-blocker"] = { block_rules =  {"root.exe","root.m+"} }}}
             ))
             -- wait for sync
@@ -159,15 +159,15 @@ conf_version: \d+#\d+
     location /t {
         content_by_lua_block {
             local http = require "resty.http"
-            local core = require("apisix.core")
+            local test_etcd = require("lib.test_etcd")
 
-            assert(core.etcd.set("/plugin_configs/1",
+            assert(test_etcd.set("/plugin_configs/1",
                 {id = 1, plugins = { ["uri-blocker"] = { block_rules =  1 }}}
             ))
             -- wait for sync
             ngx.sleep(0.6)
 
-            assert(core.etcd.delete("/plugin_configs/1"))
+            assert(test_etcd.delete("/plugin_configs/1"))
         }
     }
 --- error_log

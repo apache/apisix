@@ -333,7 +333,8 @@ Host: foo.com
     location /t {
         content_by_lua_block {
             local etcd = require("apisix.core.etcd")
-            assert(etcd.set("/ab", "ab"))
+            local test_etcd = require("lib.test_etcd")
+            assert(test_etcd.set("/ab", "ab"))
             local res, err = etcd.get("/a")
             ngx.status = res.status
         }
@@ -349,7 +350,8 @@ GET /t
     location /t {
         content_by_lua_block {
             local etcd = require("apisix.core.etcd")
-            assert(etcd.set("/ab", "ab"))
+            local test_etcd = require("lib.test_etcd")
+            assert(test_etcd.set("/ab", "ab"))
             local res, err = etcd.get("/a", true)
             assert(err == nil)
             assert(#res.body.list == 1)
@@ -369,7 +371,8 @@ ab
     local apisix = require("apisix")
     apisix.http_init()
     local etcd = require("apisix.core.etcd")
-    assert(etcd.set("/a", "ab"))
+    local test_etcd = require("lib.test_etcd")
+    assert(test_etcd.set("/a", "ab"))
 
     local res, err = etcd.get("/a")
     if not res then
@@ -378,7 +381,7 @@ ab
     end
     ngx.log(ngx.WARN, res.body.node.value)
 
-    local res, err = etcd.delete("/a")
+    local res, err = test_etcd.delete("/a")
     if not res then
         ngx.log(ngx.ERR, err)
         return
@@ -411,8 +414,9 @@ init_by_lua.* 404}
     location /t {
         content_by_lua_block {
             local etcd = require("apisix.core.etcd")
-            assert(etcd.set("/ab", "ab"))
-            assert(etcd.set("/abc", "abc"))
+            local test_etcd = require("lib.test_etcd")
+            assert(test_etcd.set("/ab", "ab"))
+            assert(test_etcd.set("/abc", "abc"))
             -- get prefix
             local res, err = etcd.get("/a", true)
             assert(err == nil)
@@ -427,3 +431,41 @@ GET /t
 --- response_body
 ab
 abc
+
+
+
+=== TEST 9: watch and watchdir deliver events with a close-only cancellation handle
+--- config
+    location /t {
+        content_by_lua_block {
+            local etcd = require("apisix.core.etcd")
+            local test_etcd = require("lib.test_etcd")
+            local nkeys = require("table.nkeys")
+            local cli, prefix = assert(etcd.get_etcd_syncer())
+            local dir = "/watch-handle/"
+            local key = dir .. "event"
+            local res = assert(test_etcd.set(key, "observed"))
+            local opts = {start_revision = res.headers["X-Etcd-Index"], need_cancel = true,
+                          timeout = 2}
+            for method, path in pairs({watch = key, watchdir = dir}) do
+                local read, err, handle = cli[method](cli, prefix .. path, opts)
+                assert(read, err)
+                assert(getmetatable(handle) == nil and nkeys(handle) == 1
+                       and type(handle.close) == "function")
+
+                local result = assert(read()).result
+                if result.created and not result.events then
+                    result = assert(read()).result
+                end
+                local kv = result.events[1].kv
+                assert(kv.key == prefix .. key and kv.value == "observed")
+                assert(cli:watchcancel(handle) == 1)
+            end
+            assert(test_etcd.delete(key))
+            ngx.say("ok")
+        }
+    }
+--- request
+GET /t
+--- response_body
+ok

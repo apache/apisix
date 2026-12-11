@@ -139,15 +139,15 @@ world
     location /t {
         content_by_lua_block {
             local http = require "resty.http"
-            local core = require("apisix.core")
+            local test_etcd = require("lib.test_etcd")
 
-            assert(core.etcd.set("/consumer_groups/bar",
+            assert(test_etcd.set("/consumer_groups/bar",
                 {id = "bar", plugins = { ["uri-blocker"] = { block_rules =  1 }}}
             ))
             -- wait for sync
             ngx.sleep(0.6)
 
-            assert(core.etcd.delete("/consumer_groups/bar"))
+            assert(test_etcd.delete("/consumer_groups/bar"))
         }
     }
 --- error_log

@@ -854,7 +854,7 @@ validation, and verifies that fetch_cert failure returns 503 at runtime.
             local t = require("lib.test_admin")
             local ssl_key = t.read_file("t/certs/mtls_client.key")
             local invalid_cert = string.rep("x", 200)
-            local res, err = core.etcd.set("/routes/1", {
+            local res, err = require("lib.test_etcd").set("/routes/1", {
                     upstream = {
                         scheme = "https",
                         type = "roundrobin",
@@ -904,7 +904,7 @@ Admin API validation, and verifies that fetch_pkey failure returns 503 at runtim
             local t = require("lib.test_admin")
             local ssl_cert = t.read_file("t/certs/mtls_client.crt")
             local invalid_key = string.rep("!", 100)
-            local res, err = core.etcd.set("/routes/1", {
+            local res, err = require("lib.test_etcd").set("/routes/1", {
                     upstream = {
                         scheme = "https",
                         type = "roundrobin",
