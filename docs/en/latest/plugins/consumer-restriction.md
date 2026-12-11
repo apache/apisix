@@ -57,6 +57,8 @@ When the same Plugin is configured on both a Consumer and its matched Route or S
 | rejected_code | integer | False | 403 | >= 200 | HTTP status code returned when the request is rejected. |
 | rejected_msg | string | False | | | Message returned to the client when the request is rejected. |
 
+Values are compared as strings. An integer ID, such as a Consumer `group_id` of `1`, matches the list entry `"1"`.
+
 ## Examples
 
 The examples below demonstrate how you can configure the `consumer-restriction` Plugin for different scenarios.

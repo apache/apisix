@@ -278,3 +278,68 @@ location /t {
 }
 --- response_body
 passed
+
+
+
+=== TEST 6: secret_key uses an env ref that resolves to an empty string
+--- main_config
+env HMAC_EMPTY_SECRET=;
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+            local code, body = t('/apisix/admin/consumers',
+                ngx.HTTP_PUT,
+                [[{
+                    "username": "jack",
+                    "plugins": {
+                        "hmac-auth": {
+                            "key_id": "my-access-key",
+                            "secret_key": "$env://HMAC_EMPTY_SECRET"
+                        }
+                    }
+                }]]
+                )
+            if code >= 300 then
+                ngx.status = code
+            end
+            ngx.say(body)
+        }
+    }
+--- response_body
+passed
+
+
+
+=== TEST 7: verify, a signature made with the empty secret is rejected
+--- main_config
+env HMAC_EMPTY_SECRET=;
+--- config
+location /t {
+    content_by_lua_block {
+        local core = require("apisix.core")
+        local t = require("lib.test_admin")
+        local hmac = require("resty.hmac")
+
+        local key_id = "my-access-key"
+        local gmt = ngx.http_time(ngx.time())
+        local signing_string = key_id .. "\nGET /hello\ndate: " .. gmt .. "\n"
+        local signature = hmac:new("", hmac.ALGOS.SHA256):final(signing_string)
+
+        local headers = {
+            ["Date"] = gmt,
+            ["Authorization"] = "Signature keyId=\"" .. key_id .. "\",algorithm=\"hmac-sha256\""
+                .. ",headers=\"@request-target date\",signature=\""
+                .. ngx.encode_base64(signature) .. "\"",
+        }
+
+        local code, body = t.test('/hello', ngx.HTTP_GET, "", nil, headers)
+        ngx.status = code
+        ngx.say(body)
+    }
+}
+--- error_code: 401
+--- response_body eval
+qr/client request can't be validated/
+--- error_log
+empty secret_key configured for consumer: jack

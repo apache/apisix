@@ -14,10 +14,16 @@
 -- See the License for the specific language governing permissions and
 -- limitations under the License.
 --
-local core       = require("apisix.core")
-local ngx_shared = ngx.shared
-local type       = type
-local tostring   = tostring
+local core         = require("apisix.core")
+local resty_random = require("resty.random")
+local resty_string = require("resty.string")
+local bit          = require("bit")
+local ngx_shared   = ngx.shared
+local type         = type
+local tostring     = tostring
+local str_byte     = string.byte
+local str_char     = string.char
+local str_sub      = string.sub
 
 local _M = {}
 
@@ -53,6 +59,23 @@ local function store()
 end
 
 
+-- The session id is the only thing a message POST presents, so it comes from
+-- the strong random source, shaped as a UUID v4.
+local function new_session_id()
+    local bytes = resty_random.bytes(16, true)
+    if not bytes then
+        return nil
+    end
+    local hex = resty_string.to_hex(str_sub(bytes, 1, 6)
+        .. str_char(bit.bor(bit.band(str_byte(bytes, 7), 0x0F), 0x40))
+        .. str_sub(bytes, 8, 8)
+        .. str_char(bit.bor(bit.band(str_byte(bytes, 9), 0x3F), 0x80))
+        .. str_sub(bytes, 10))
+    return str_sub(hex, 1, 8) .. "-" .. str_sub(hex, 9, 12) .. "-"
+           .. str_sub(hex, 13, 16) .. "-" .. str_sub(hex, 17, 20) .. "-"
+           .. str_sub(hex, 21, 32)
+end
+
 
 -- The value stored under the :alive key carries two things.
 --
@@ -82,7 +105,10 @@ function _M.create(owner, context)
         marker = core.json.encode({ owner = owner or "" })
     end
 
-    local session_id = core.id.gen_uuid_v4()
+    local session_id = new_session_id()
+    if not session_id then
+        return nil, "failed to generate session id"
+    end
     local ok, set_err = dict:set(alive_key(session_id), marker, SESSION_TTL)
     if not ok then
         return nil, "failed to register session: " .. tostring(set_err)
