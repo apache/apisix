@@ -94,6 +94,10 @@ _M.gen_uuid_v4 = uuid.generate_v4
 
 --- This will autogenerate the admin key if it's passed as an empty string in the configuration.
 local function autogenerate_admin_key(default_conf)
+    if default_conf.apisix.enable_admin == false then
+        return default_conf, false
+    end
+
     local changed = false
    -- Check if deployment.role is either traditional or control_plane
     local deployment_role = default_conf.deployment and default_conf.deployment.role
