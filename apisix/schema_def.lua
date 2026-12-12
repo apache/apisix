@@ -456,7 +456,7 @@ local warm_up_conf_schema = {
 _M.warm_up_conf = warm_up_conf_schema
 
 
-local upstream_schema = {
+local stream_upstream_schema = {
     type = "object",
     properties = {
         -- metadata
@@ -599,6 +599,28 @@ local upstream_schema = {
         {required = {"service_name", "discovery_type"}},
     },
     additionalProperties = false
+}
+
+local function shallow_copy(schema)
+    local copy = {}
+    for key, value in pairs(schema) do
+        copy[key] = value
+    end
+    return copy
+end
+
+local upstream_schema = shallow_copy(stream_upstream_schema)
+upstream_schema.properties = shallow_copy(stream_upstream_schema.properties)
+upstream_schema.properties.http_version = {
+    description = "Explicitly use HTTP/2 with an HTTPS upstream.",
+    type = "string",
+    enum = {"2"},
+}
+upstream_schema.dependencies = {
+    http_version = {
+        properties = {scheme = {enum = {"https"}}},
+        required = {"scheme"},
+    },
 }
 
 -- TODO: add more nginx variable support
@@ -1119,7 +1141,7 @@ _M.stream_route = {
             type = "boolean",
             default = false,
         },
-        upstream = upstream_schema,
+        upstream = stream_upstream_schema,
         upstream_id = id_schema,
         service_id = id_schema,
         plugins = plugins_schema,

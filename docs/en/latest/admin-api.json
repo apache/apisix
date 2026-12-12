@@ -9772,6 +9772,9 @@
               "wss": "Frame-aware WebSocket proxying over TLS; uses the shared CA trust store, not `tls.ca_certs`."
             }
           },
+          "http_version": {
+            "$ref": "#/components/schemas/UpstreamHTTPVersion"
+          },
           "upstream_host": {
             "pattern": "^\\*$|^\\*?[0-9a-zA-Z-._\\[\\]:]+$",
             "type": "string"
@@ -9945,6 +9948,11 @@
             "readOnly": true
           }
         },
+        "dependentSchemas": {
+          "http_version": {
+            "$ref": "#/components/schemas/UpstreamHTTPVersionScheme"
+          }
+        },
         "oneOf": [
           {
             "required": [
@@ -9962,7 +9970,27 @@
         "x-source": "apisix/schema_def.lua"
       },
       "UpstreamRead": {
-        "additionalProperties": false,
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/UpstreamReadCommon"
+          }
+        ],
+        "properties": {
+          "http_version": {
+            "$ref": "#/components/schemas/UpstreamHTTPVersion"
+          }
+        },
+        "dependentSchemas": {
+          "http_version": {
+            "$ref": "#/components/schemas/UpstreamHTTPVersionScheme"
+          }
+        },
+        "unevaluatedProperties": false,
+        "type": "object",
+        "x-source": "apisix/schema_def.lua",
+        "description": "Stored upstream configuration returned by the Admin API."
+      },
+      "UpstreamReadCommon": {
         "properties": {
           "tls": {
             "$ref": "#/components/schemas/UpstreamTLSRead"
@@ -10529,8 +10557,7 @@
           }
         ],
         "type": "object",
-        "x-source": "apisix/schema_def.lua",
-        "description": "Stored upstream configuration returned by the Admin API."
+        "x-source": "apisix/schema_def.lua"
       },
       "Plugins": {
         "type": "object",
@@ -10846,6 +10873,9 @@
           "upstream": {
             "additionalProperties": false,
             "properties": {
+              "http_version": {
+                "$ref": "#/components/schemas/UpstreamHTTPVersion"
+              },
               "tls": {
                 "properties": {
                   "ca_certs": {
@@ -11422,6 +11452,11 @@
               },
               "update_time": {
                 "type": "integer"
+              }
+            },
+            "dependentSchemas": {
+              "http_version": {
+                "$ref": "#/components/schemas/UpstreamHTTPVersionScheme"
               }
             },
             "oneOf": [
@@ -12072,6 +12107,9 @@
           "upstream": {
             "additionalProperties": false,
             "properties": {
+              "http_version": {
+                "$ref": "#/components/schemas/UpstreamHTTPVersion"
+              },
               "tls": {
                 "properties": {
                   "ca_certs": {
@@ -12648,6 +12686,11 @@
               },
               "update_time": {
                 "type": "integer"
+              }
+            },
+            "dependentSchemas": {
+              "http_version": {
+                "$ref": "#/components/schemas/UpstreamHTTPVersionScheme"
               }
             },
             "oneOf": [
@@ -14273,7 +14316,12 @@
             "description": "forward the TLS stream to the upstream untouched instead of terminating it here; only consulted on a mixed listen, one with both tls and tls_passthrough set"
           },
           "upstream": {
-            "$ref": "#/components/schemas/UpstreamRead"
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/UpstreamReadCommon"
+              }
+            ],
+            "unevaluatedProperties": false
           },
           "update_time": {
             "type": "integer",
@@ -14894,6 +14942,9 @@
               {
                 "type": "object",
                 "properties": {
+                  "http_version": {
+                    "$ref": "#/components/schemas/UpstreamHTTPVersionPatch"
+                  },
                   "tls": {
                     "anyOf": [
                       {
@@ -16290,6 +16341,9 @@
               {
                 "type": "object",
                 "properties": {
+                  "http_version": {
+                    "$ref": "#/components/schemas/UpstreamHTTPVersionPatch"
+                  },
                   "tls": {
                     "anyOf": [
                       {
@@ -17438,6 +17492,9 @@
                 "type": "null"
               }
             ]
+          },
+          "http_version": {
+            "$ref": "#/components/schemas/UpstreamHTTPVersionPatch"
           },
           "retries": {
             "anyOf": [
@@ -19493,7 +19550,15 @@
       },
       "ConfigValidationUpstream": {
         "additionalProperties": false,
+        "dependentSchemas": {
+          "http_version": {
+            "$ref": "#/components/schemas/UpstreamHTTPVersionScheme"
+          }
+        },
         "properties": {
+          "http_version": {
+            "$ref": "#/components/schemas/UpstreamHTTPVersion"
+          },
           "tls": {
             "$ref": "#/components/schemas/UpstreamTLS"
           },
@@ -20506,6 +20571,36 @@
           }
         },
         "additionalProperties": false
+      },
+      "UpstreamHTTPVersionScheme": {
+        "required": [
+          "scheme"
+        ],
+        "properties": {
+          "scheme": {
+            "enum": [
+              "https"
+            ]
+          }
+        }
+      },
+      "UpstreamHTTPVersion": {
+        "description": "Set to \"2\" to use HTTP/2 with an HTTPS upstream. When omitted, HTTPS proxying uses HTTP/1.1.",
+        "type": "string",
+        "enum": [
+          "2"
+        ]
+      },
+      "UpstreamHTTPVersionPatch": {
+        "description": "Set to \"2\" to use HTTP/2, or null to restore HTTP/1.1. The resulting Upstream must use the HTTPS scheme for HTTP/2.",
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/UpstreamHTTPVersion"
+          },
+          {
+            "type": "null"
+          }
+        ]
       }
     },
     "responses": {

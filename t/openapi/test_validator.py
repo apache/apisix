@@ -37,6 +37,25 @@ class ContractValidationTest(unittest.TestCase):
         self.assertEqual([], validator.validate(self.document, self.versions))
         self.assertEqual([], validator.validate_source(self.document, ROOT))
 
+    def test_upstream_http_version_scope(self):
+        upstream = {'nodes': {'127.0.0.1:443': 1}}
+        http2 = dict(upstream, scheme='https', http_version='2')
+        for path, supports_http2 in (
+                ('Upstream', True), ('UpstreamRead', True),
+                ('StreamRoute/properties/upstream', False),
+                ('StreamRouteRead/properties/upstream', False)):
+            with self.subTest(schema=path):
+                schema = validator.Draft202012Validator({
+                    '$ref': '#/components/schemas/' + path,
+                    'components': self.document['components'],
+                })
+                self.assertEqual(supports_http2, schema.is_valid(http2))
+                scheme = 'https' if supports_http2 else 'tcp'
+                self.assertTrue(schema.is_valid(dict(upstream, scheme=scheme)))
+                self.assertFalse(schema.is_valid(dict(upstream, http_version='2')))
+                self.assertFalse(schema.is_valid(dict(http2, scheme='tcp')))
+                self.assertFalse(schema.is_valid(dict(upstream, unknown_field=True)))
+
     def test_unresolved_reference(self):
         document = deepcopy(self.document)
         document['components']['schemas']['Route']['properties']['upstream'] = {
