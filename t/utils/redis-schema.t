@@ -193,3 +193,46 @@ done
 --- response_body
 passed
 rejected
+
+
+
+=== TEST 4: redis_cluster_server_name is accepted for redis-cluster policy and rejected when empty
+--- config
+    location /t {
+        content_by_lua_block {
+            local plugin = require("apisix.plugins.limit-count")
+
+            local ok, err = plugin.check_schema({
+                count = 2,
+                time_window = 60,
+                policy = "redis-cluster",
+                redis_cluster_nodes = {"127.0.0.1:5000", "127.0.0.1:5001"},
+                redis_cluster_name = "redis-cluster-1",
+                redis_cluster_ssl = true,
+                redis_cluster_server_name = "redis-cluster.example.com",
+            })
+            if not ok then
+                ngx.say(err)
+                return
+            end
+            ngx.say("passed")
+
+            ok, err = plugin.check_schema({
+                count = 2,
+                time_window = 60,
+                policy = "redis-cluster",
+                redis_cluster_nodes = {"127.0.0.1:5000", "127.0.0.1:5001"},
+                redis_cluster_name = "redis-cluster-1",
+                redis_cluster_ssl = true,
+                redis_cluster_server_name = "",
+            })
+            if ok then
+                ngx.say("empty redis_cluster_server_name should fail")
+                return
+            end
+            ngx.say("rejected")
+        }
+    }
+--- response_body
+passed
+rejected
