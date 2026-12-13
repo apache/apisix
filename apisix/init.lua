@@ -842,9 +842,16 @@ function _M.handle_upstream(api_ctx, route, enable_websocket)
         return ngx.exec("@websocket_pass")
     end
 
-    if api_ctx.dubbo_proxy_enabled then
+       if api_ctx.dubbo_proxy_enabled then
         stash_ngx_ctx()
         return ngx.exec("@dubbo_pass")
+    end
+
+    local up_conf = api_ctx.upstream_conf
+    if up_conf and up_conf.http_version == "1.0"
+       and (up_scheme == "http" or up_scheme == "https") then
+        stash_ngx_ctx()
+        return ngx.exec("@http_1_0_pass")
     end
 
     if ngx.ctx.disable_proxy_buffering then
@@ -1177,9 +1184,12 @@ function _M.http_access_phase()
 
     _M.handle_upstream(api_ctx, route, enable_websocket)
 end
+function _M.disable_proxy_buffering_access_phase()
+    ngx.ctx = fetch_ctx()
+end
 
 
-function _M.dubbo_access_phase()
+function _M.http_1_0_access_phase()
     ngx.ctx = fetch_ctx()
 end
 

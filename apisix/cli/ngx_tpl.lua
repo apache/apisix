@@ -1216,7 +1216,40 @@ http {
 
             proxy_buffering off;
         }
-        {% end %}
+              {% end %}
+
+        location @http_1_0_pass {
+            access_by_lua_block {
+                apisix.http_1_0_access_phase()
+            }
+
+            proxy_http_version 1.0;
+            proxy_set_header   Host              $upstream_host;
+            proxy_set_header   X-Real-IP         $remote_addr;
+            proxy_pass_header  Date;
+
+            # see the note in the main proxy_pass location: X-Forwarded-Proto/Host/Port
+            # are already in `r->headers_in`, only X-Forwarded-For needs appending
+            proxy_set_header   X-Forwarded-For      $proxy_add_x_forwarded_for;
+
+            proxy_pass      $upstream_scheme://apisix_backend$upstream_uri;
+
+            {% if enabled_plugins["proxy-mirror"] then %}
+            mirror          /proxy_mirror;
+            {% end %}
+
+            header_filter_by_lua_block {
+                apisix.http_header_filter_phase()
+            }
+
+            body_filter_by_lua_block {
+                apisix.http_body_filter_phase()
+            }
+
+            log_by_lua_block {
+                apisix.http_log_phase()
+            }
+        }
 
         location @websocket_pass {
             content_by_lua_block {
