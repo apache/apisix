@@ -66,6 +66,30 @@ This applies to every secret reference: when a reference cannot be resolved (the
 
 :::
 
+### Caching
+
+Resolved secret references are cached in each worker, and the cache is tuned with `apisix.lru.secret` in `config.yaml`:
+
+```yaml
+apisix:
+  lru:
+    secret:
+      ttl: 300                     # seconds; an expired value is still served while it is refreshed in the background
+      count: 512                   # cached references per worker
+      neg_ttl: 60                  # seconds a failed lookup is cached
+      neg_count: 512
+      serve_stale_on_change: true
+```
+
+A cached value of `$secret://<manager>/<id>/<key>` is tied to the content of the secret object `<manager>/<id>`:
+
+- Writing a secret object again with the same content (for example, a deployment that re-applies every resource, or a reload of `apisix.yaml` in standalone mode) keeps the cached values.
+- Changing a secret object re-resolves only the references to that object. With `serve_stale_on_change: true` (the default), the cached value is served while the new one is fetched in the background; if the fetch fails, the cached value is dropped and the next request gets the error. Set it to `false` to fetch the new value in the request.
+- Deleting a secret object stops its references from resolving immediately.
+- Requests of one worker that need the same uncached reference at the same time share one call to the secret manager.
+
+Consumer credentials use the same cache. Set `count` above the number of distinct references in use (for example, one per consumer), or references are evicted and fetched again.
+
 ## Use environment variables to manage secrets
 
 Using environment variables to manage secrets means that you can save key information in environment variables, and refer to environment variables through variables in a specific format when configuring plugins. APISIX supports referencing system environment variables and environment variables configured through the Nginx `env` directive.

@@ -19,6 +19,7 @@ local require   = require
 local core      = require("apisix.core")
 local string    = require("apisix.core.string")
 local tracer    = require("apisix.tracer")
+local semaphore = require("ngx.semaphore")
 
 local local_conf = require("apisix.core.config_local").local_conf()
 
@@ -29,6 +30,10 @@ local byte      = string.byte
 local type      = type
 local pcall     = pcall
 local pairs     = pairs
+local ipairs    = ipairs
+local tostring  = tostring
+local tab_sort  = table.sort
+local tab_concat = table.concat
 local ngx       = ngx
 
 local _M = {}
@@ -192,8 +197,18 @@ local function new_lrucache()
         neg_count = 512
     end
 
+    -- when the secret object a cached reference points to changes, keep
+    -- serving the cached value while it is re-resolved in the background,
+    -- instead of making every request re-fetch it synchronously at once
+    local serve_stale = core.table.try_read_attr(local_conf, "apisix", "lru", "secret",
+                                                 "serve_stale_on_change")
+    if serve_stale == nil then
+        serve_stale = true
+    end
+
     core.log.info("secret lrucache ttl: ", ttl, ", count: ", count,
-                  ", neg_ttl: ", neg_ttl, ", neg_count: ", neg_count)
+                  ", neg_ttl: ", neg_ttl, ", neg_count: ", neg_count,
+                  ", serve_stale_on_change: ", serve_stale)
 
     return core.lrucache.new({
         ttl = ttl,
@@ -201,11 +216,170 @@ local function new_lrucache()
         neg_ttl = neg_ttl,
         neg_count = neg_count,
         invalid_stale = true,
-        refresh_stale = true
+        refresh_stale = true,
+        stale_on_ver_change = serve_stale and function (old_ver, new_ver)
+            return _M._same_generation(old_ver, new_ver)
+        end or nil,
     })
 end
 
 local secrets_cache = new_lrucache()
+
+
+-- Version of a cached secret reference.
+--
+-- A reference `$secret://<manager>/<confid>/<key>` depends only on the secret
+-- object `<manager>/<confid>`, so its cache version is derived from the
+-- content of that object, not from the version of the whole `/secrets`
+-- collection:
+--  * writing a secret object again with the same content (a deployment
+--    pipeline re-applying everything, or a reload of apisix.yaml in
+--    standalone mode, where every item gets a new modifiedIndex) keeps the
+--    cached values;
+--  * changing one secret object only re-resolves the references to it.
+--
+-- The version is "<manager>/<confid>#<generation>#<md5 of content>".
+-- <generation> is increased each time the object is seen deleted, so a value
+-- cached before a deletion is never served for a re-created object.
+local VERSION_IGNORED_FIELDS = {
+    id = true, create_time = true, update_time = true,
+}
+
+local function canonical(v, top)
+    local typ = type(v)
+    if typ ~= "table" then
+        return typ .. ":" .. tostring(v)
+    end
+
+    local keys = {}
+    for k in pairs(v) do
+        if not (top and VERSION_IGNORED_FIELDS[k]) then
+            keys[#keys + 1] = k
+        end
+    end
+    tab_sort(keys, function (a, b)
+        return type(a) .. tostring(a) < type(b) .. tostring(b)
+    end)
+
+    local parts = {}
+    for i, k in ipairs(keys) do
+        parts[i] = type(k) .. ":" .. tostring(k) .. "=" .. canonical(v[k])
+    end
+    return "{" .. tab_concat(parts, ",") .. "}"
+end
+_M._canonical = function (v)    -- for test
+    return canonical(v, true)
+end
+
+local obj_versions = {}     -- "<manager>/<confid>" -> {idx = modifiedIndex, ver = version}
+local obj_generations = {}  -- "<manager>/<confid>" -> times the object was seen deleted
+local ref_objects = {}      -- secret uri -> "<manager>/<confid>", false if not parsable
+local ref_objects_count = 0
+local REF_OBJECTS_MAX = 4096
+
+
+-- returns the cache version of the reference `uri`, or nil when the uri is
+-- invalid or the secret object it points to does not exist
+local function ref_version(uri)
+    local obj_key = ref_objects[uri]
+    if obj_key == nil then
+        local opts = parse_secret_uri(uri)
+        obj_key = opts and (opts.manager .. "/" .. opts.confid) or false
+        if ref_objects_count >= REF_OBJECTS_MAX then
+            ref_objects = {}
+            ref_objects_count = 0
+        end
+        ref_objects[uri] = obj_key
+        ref_objects_count = ref_objects_count + 1
+    end
+    if not obj_key then
+        return nil
+    end
+
+    local secret_values = core.config.fetch_created_obj("/secrets")
+    local item = secret_values and secret_values.values and secret_values:get(obj_key)
+    if not item or not item.value then
+        if obj_versions[obj_key] then
+            obj_versions[obj_key] = nil
+            obj_generations[obj_key] = (obj_generations[obj_key] or 0) + 1
+        end
+        return nil
+    end
+
+    local cached = obj_versions[obj_key]
+    if cached and cached.idx == item.modifiedIndex then
+        return cached.ver
+    end
+
+    local ver = obj_key .. "#" .. (obj_generations[obj_key] or 0) .. "#"
+                .. ngx.md5(canonical(item.value, true))
+    obj_versions[obj_key] = {idx = item.modifiedIndex, ver = ver}
+    return ver
+end
+_M._ref_version = ref_version   -- for test
+
+
+-- a cached value may be served while it is re-resolved only if it was
+-- resolved from the same secret object, in the same generation
+local function same_generation(old_ver, new_ver)
+    if type(old_ver) ~= "string" or type(new_ver) ~= "string" then
+        return false
+    end
+    -- compare everything before the content digest
+    local pos = string.rfind_char(new_ver, "#")
+    return pos ~= nil and sub(old_ver, 1, pos) == sub(new_ver, 1, pos)
+end
+_M._same_generation = same_generation   -- for test
+
+
+-- Requests of one worker that miss the cache for the same uri at the same
+-- time share one call to the secret manager, instead of each of them calling
+-- it (a thundering herd when many requests arrive right after a change).
+local can_wait_phases = {
+    rewrite = true, access = true, content = true, timer = true,
+    ssl_cert = true, ssl_session_fetch = true,
+}
+local inflight = {}
+local INFLIGHT_WAIT = 10    -- seconds
+
+local function fetch_secret_once(uri)
+    local cur = inflight[uri]
+    if cur and ngx.now() - cur.start > INFLIGHT_WAIT then
+        -- the call that owns this entry never finished (e.g. its request
+        -- was aborted): stop waiting for it
+        cur = nil
+    end
+
+    if cur then
+        if can_wait_phases[ngx.get_phase()] then
+            cur.waiters = cur.waiters + 1
+            cur.sema:wait(INFLIGHT_WAIT)
+            if cur.done then
+                return cur.val, cur.err
+            end
+        end
+        -- cannot wait in this phase, or waited too long: fetch on our own
+        return fetch_by_uri_secret(uri)
+    end
+
+    cur = {sema = semaphore.new(), waiters = 0, start = ngx.now()}
+    inflight[uri] = cur
+
+    local ok, val, err = pcall(fetch_by_uri_secret, uri)
+    if not ok then
+        val, err = nil, val
+    end
+
+    cur.val, cur.err, cur.done = val, err, true
+    if inflight[uri] == cur then
+        inflight[uri] = nil
+    end
+    if cur.waiters > 0 then
+        cur.sema:post(cur.waiters)
+    end
+    return val, err
+end
+_M._fetch_secret_once = fetch_secret_once   -- for test
 
 
 
@@ -215,22 +389,29 @@ local function fetch(uri, use_cache)
         return nil
     end
 
-    local fetch_by_uri
     if string.has_prefix(upper(uri), core.env.PREFIX) then
-        fetch_by_uri = core.env.fetch_by_uri
-    elseif string.has_prefix(uri, PREFIX) then
-        fetch_by_uri = fetch_by_uri_secret
-    else
+        if not use_cache then
+            return core.env.fetch_by_uri(uri)
+        end
+        -- environment variables do not depend on /secrets
+        return secrets_cache(uri, "env", core.env.fetch_by_uri, uri)
+    end
+
+    if not string.has_prefix(uri, PREFIX) then
         return nil
     end
 
     if not use_cache then
-        return fetch_by_uri(uri)
+        return fetch_secret_once(uri)
     end
 
-    -- pass the secrets conf_version so the cache re-resolves when /secrets changes
-    local version = secrets and secrets.conf_version or ""
-    return secrets_cache(uri, version, fetch_by_uri, uri)
+    local version = ref_version(uri)
+    if not version then
+        -- invalid uri, or the secret object was removed: never serve a value
+        -- cached for it, fail now with the real error
+        return fetch_by_uri_secret(uri)
+    end
+    return secrets_cache(uri, version, fetch_secret_once, uri)
 end
 
 local function retrieve_refs(refs, use_cache)

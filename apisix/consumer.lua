@@ -243,7 +243,11 @@ do
 
 local function fill_consumer_secret(consumer)
     local new_consumer = core.table.clone(consumer)
-    new_consumer.auth_conf = secret.fetch_secrets(new_consumer.auth_conf, false)
+    -- use the secret cache: the consumers are rebuilt on every change of
+    -- /consumers (and on every reload of apisix.yaml in standalone mode), and
+    -- that must not fetch every consumer secret from the secret manager again,
+    -- synchronously, in the request that triggered the rebuild
+    new_consumer.auth_conf = secret.fetch_secrets(new_consumer.auth_conf, true)
     return new_consumer
 end
 
