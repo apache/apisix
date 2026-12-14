@@ -600,6 +600,7 @@ passed
                 local headers = ngx.req.get_headers()
                 ngx.say("request_uri: ", ngx.var.request_uri)
                 ngx.say("transfer-encoding: ", tostring(headers["transfer-encoding"]))
+                ngx.say("te: ", tostring(headers["te"]))
                 ngx.say("connection: ", tostring(headers["connection"]))
                 ngx.say("body: ", ngx.req.get_body_data() == "0\r\n\r\nGET /smuggled HTTP/1.1\r\n"
                                                              .. "Host: localhost\r\n\r\n")
@@ -609,6 +610,7 @@ passed
         location /smuggled {
             content_by_lua_block {
                 ngx.log(ngx.ERR, "unexpected request: ", ngx.var.request_uri)
+                ngx.say("unexpected request")
             }
         }
     }
@@ -617,7 +619,8 @@ GET /echo/%252e%252e/smuggled?a=b
 --- response_body
 request_uri: /echo/%252e%252e/smuggled?a=b
 transfer-encoding: nil
-connection: nil
+te: nil
+connection: close
 body: false
 
 
@@ -633,6 +636,7 @@ body: false
                 local headers = ngx.req.get_headers()
                 ngx.say("request_uri: ", ngx.var.request_uri)
                 ngx.say("transfer-encoding: ", tostring(headers["transfer-encoding"]))
+                ngx.say("te: ", tostring(headers["te"]))
                 ngx.say("connection: ", tostring(headers["connection"]))
                 ngx.say("body: ", ngx.req.get_body_data() == "0\r\n\r\nGET /smuggled HTTP/1.1\r\n"
                                                              .. "Host: localhost\r\n\r\n")
@@ -642,15 +646,18 @@ body: false
         location /smuggled {
             content_by_lua_block {
                 ngx.log(ngx.ERR, "unexpected request: ", ngx.var.request_uri)
+                ngx.say("unexpected request")
             }
         }
     }
 --- raw_request eval
 my $body = "0\r\n\r\nGET /smuggled HTTP/1.1\r\nHost: localhost\r\n\r\n";
-"POST /echo/x HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+"POST /echo/x HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\nTE: trailers\r\n"
+. "Connection: close\r\n\r\n"
 . sprintf("%x\r\n", length($body)) . $body . "\r\n0\r\n\r\n"
 --- response_body
 request_uri: /echo/x
 transfer-encoding: nil
-connection: nil
+te: nil
+connection: close
 body: true

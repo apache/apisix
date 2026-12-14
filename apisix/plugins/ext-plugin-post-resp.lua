@@ -61,6 +61,8 @@ local function include_req_headers(ctx)
             headers[k] = v
         end
     end
+    -- the connection is closed after one response
+    headers["connection"] = "close"
     return headers
 end
 
