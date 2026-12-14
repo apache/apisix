@@ -15,10 +15,14 @@
 -- limitations under the License.
 --
 local core = require("apisix.core")
+local consumer = require("apisix.consumer")
 local require = require
+local ipairs = ipairs
 local pairs = pairs
 local type = type
 local plugin = require("apisix.plugin")
+local str_gsub = string.gsub
+local str_lower = string.lower
 
 local schema = {
     type = "object",
@@ -67,11 +71,18 @@ function _M.check_schema(conf)
     return true
 end
 
+
+local function header_key(name)
+    return (str_gsub(str_lower(name), "_", "-"))
+end
+
+
 function _M.rewrite(conf, ctx)
     local auth_plugins = conf.auth_plugins
     local status_code
     local errors = {}
     local ran = {}
+    local winner, winner_conf
 
     for k, auth_plugin in pairs(auth_plugins) do
         for auth_plugin_name, auth_plugin_conf in pairs(auth_plugin) do
@@ -86,6 +97,7 @@ function _M.rewrite(conf, ctx)
             status_code = auth_code
             if auth_code == nil then
                 core.log.debug(auth_plugin_name .. " succeed to authenticate the request")
+                winner, winner_conf = auth, auth_plugin_conf
                 goto authenticated
             else
                 core.table.insert(errors, auth_plugin_name ..
@@ -103,12 +115,29 @@ function _M.rewrite(conf, ctx)
         return 401, { message = "Authorization Failed" }
     end
 
-    -- plugins skipped after the winner still own their upstream headers
+    -- the winner already replaced any client copy of the headers it owns
+    local keep = {}
+    if ctx.consumer then
+        for _, name in ipairs(consumer.attach_headers) do
+            keep[header_key(name)] = true
+        end
+    end
+    if winner and winner.auth_headers then
+        for _, name in ipairs(winner.auth_headers(winner_conf)) do
+            keep[header_key(name)] = true
+        end
+    end
+
+    -- drop client copies of headers owned by the skipped plugins
     for _, auth_plugin in pairs(auth_plugins) do
         for auth_plugin_name, auth_plugin_conf in pairs(auth_plugin) do
             local auth = plugin.get(auth_plugin_name)
-            if not ran[auth_plugin_conf] and auth.clear_auth_headers then
-                auth.clear_auth_headers(auth_plugin_conf, ctx)
+            if not ran[auth_plugin_conf] and auth.auth_headers then
+                for _, name in ipairs(auth.auth_headers(auth_plugin_conf)) do
+                    if not keep[header_key(name)] then
+                        core.request.set_header(ctx, name, nil)
+                    end
+                end
             end
         end
     end

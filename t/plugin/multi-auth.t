@@ -973,3 +973,76 @@ GET /hello
 Authorization: Bearer eyJraWQiOiJ1c2VyLWtleSIsImFsZyI6ImRpciIsImVuYyI6IkEyNTZHQ00ifQ..MTIzNDU2Nzg5MDEy.6JeRgm0.rNt131nG5wMvUD1KXbwLGA
 --- response_body eval
 "hello,nil"
+
+
+
+=== TEST 32: key-auth and jwe-decrypt share the upstream identity header
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+            local code, body = t('/apisix/admin/routes/1',
+                ngx.HTTP_PUT,
+                [[{
+                    "plugins": {
+                        "multi-auth": {
+                            "auth_plugins": [
+                                {
+                                    "key-auth": {}
+                                },
+                                {
+                                    "jwe-decrypt": {
+                                        "header": "Authorization",
+                                        "forward_header": "x-consumer-username"
+                                    }
+                                }
+                            ]
+                        },
+                        "serverless-post-function": {
+                            "phase": "access",
+                            "functions": [
+                                "return function(conf, ctx) local core = require(\"apisix.core\"); core.response.exit(200, core.request.header(ctx, \"X-Consumer-Username\") or \"nil\"); end"
+                            ]
+                        }
+                    },
+                    "upstream": {
+                        "nodes": {
+                            "127.0.0.1:1980": 1
+                        },
+                        "type": "roundrobin"
+                    },
+                    "uri": "/hello"
+                }]]
+            )
+
+            if code >= 300 then
+                ngx.status = code
+            end
+            ngx.say(body)
+        }
+    }
+--- request
+GET /t
+--- response_body
+passed
+
+
+
+=== TEST 33: identity written by key-auth is kept when jwe-decrypt is skipped
+--- request
+GET /hello
+--- more_headers
+apikey: auth-one
+X-Consumer-Username: forged
+--- response_body eval
+"foo"
+
+
+
+=== TEST 34: jwe-decrypt fills the shared header when key-auth fails
+--- request
+GET /hello
+--- more_headers
+Authorization: Bearer eyJraWQiOiJ1c2VyLWtleSIsImFsZyI6ImRpciIsImVuYyI6IkEyNTZHQ00ifQ..MTIzNDU2Nzg5MDEy.6JeRgm0.rNt131nG5wMvUD1KXbwLGA
+--- response_body eval
+"hello"
