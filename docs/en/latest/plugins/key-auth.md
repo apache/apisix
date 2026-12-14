@@ -43,7 +43,7 @@ To use the Plugin, you would configure authentication keys on [Consumers](../ter
 
 :::caution
 
-A key sent in the query string is part of the request URL. The default access log records the full request line, so the key is written to `logs/access.log`, and proxies along the way may record it too. `hide_credentials` only removes the key from the request forwarded to the Upstream. Send the key in a header instead. To keep query strings out of the access log, replace `$request` in `nginx_config.http.access_log_format` with `$request_method $uri $server_protocol`.
+A key sent in the query string is part of the request URL. The default access log records the full request line, so the key is written to `logs/access.log`, and proxies along the way may record it too. `hide_credentials` only removes the key from the request forwarded to the Upstream. Send the key in a header instead. To mask the key in the access log, use the [data-mask](./data-mask.md) Plugin and log `$request_line` instead of `$request` in `nginx_config.http.access_log_format`.
 
 :::
 

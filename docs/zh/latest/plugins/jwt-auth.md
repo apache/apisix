@@ -43,7 +43,7 @@ import TabItem from '@theme/TabItem';
 
 :::caution
 
-通过查询字符串发送的令牌是请求 URL 的一部分。默认访问日志会记录完整的请求行，因此令牌会被写入 `logs/access.log`，途经的代理也可能记录它。`hide_credentials` 只会从转发给上游的请求中移除令牌。请改为通过请求头或 Cookie 发送令牌。如需让访问日志不记录查询字符串，可将 `nginx_config.http.access_log_format` 中的 `$request` 替换为 `$request_method $uri $server_protocol`。
+通过查询字符串发送的令牌是请求 URL 的一部分。默认访问日志会记录完整的请求行，因此令牌会被写入 `logs/access.log`，途经的代理也可能记录它。`hide_credentials` 只会从转发给上游的请求中移除令牌。请改为通过请求头或 Cookie 发送令牌。如需在访问日志中脱敏令牌，可使用 [data-mask](./data-mask.md) 插件，并在 `nginx_config.http.access_log_format` 中使用 `$request_line` 代替 `$request`。
 
 :::
 

@@ -43,7 +43,7 @@ Once enabled, the Plugin exposes an endpoint to create JWT credentials by [Consu
 
 :::caution
 
-A token sent in the query string is part of the request URL. The default access log records the full request line, so the token is written to `logs/access.log`, and proxies along the way may record it too. `hide_credentials` only removes the token from the request forwarded to the Upstream. Send the token in a header or cookie instead. To keep query strings out of the access log, replace `$request` in `nginx_config.http.access_log_format` with `$request_method $uri $server_protocol`.
+A token sent in the query string is part of the request URL. The default access log records the full request line, so the token is written to `logs/access.log`, and proxies along the way may record it too. `hide_credentials` only removes the token from the request forwarded to the Upstream. Send the token in a header or cookie instead. To mask the token in the access log, use the [data-mask](./data-mask.md) Plugin and log `$request_line` instead of `$request` in `nginx_config.http.access_log_format`.
 
 :::
 
