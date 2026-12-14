@@ -577,30 +577,35 @@ failed to refresh stale obj for key key, keep serving it: upstream unavailable
                 ttl = 0.2, count = 256, invalid_stale = true, refresh_stale = true,
             })
             local created = 0
-            local function create_obj()
+            local function create_obj(ver)
                 created = created + 1
                 if ngx.get_phase() == "timer" then
-                    return nil, "object deleted", true
+                    if ver == "v1" then
+                        return nil, "object deleted", true
+                    end
+                    return nil, "refresh failed"
                 end
                 return {gen = created}
             end
 
-            lru_get("key", "v1", create_obj)
+            lru_get("key", "v1", create_obj, "v1")
             ngx.sleep(0.3)
             -- served stale, queues a refresh of v1
-            lru_get("key", "v1", create_obj)
+            lru_get("key", "v1", create_obj, "v1")
             -- replaced synchronously before the refresh runs
-            local obj = lru_get("key", "v2", create_obj)
+            local obj = lru_get("key", "v2", create_obj, "v2")
             ngx.sleep(1.5)
-            ngx.say("replacement kept: ", lru_get("key", "v2", create_obj) == obj)
             ngx.say("created: ", created)
+            -- v2 has expired by now: this lookup queues a refresh of v2, which
+            -- only fails and so cannot remove anything
+            ngx.say("replacement kept: ", lru_get("key", "v2", create_obj, "v2") == obj)
         }
     }
 --- request
 GET /t
 --- response_body
-replacement kept: true
 created: 2
+replacement kept: true
 --- no_error_log
 removed stale obj
 --- timeout: 5
