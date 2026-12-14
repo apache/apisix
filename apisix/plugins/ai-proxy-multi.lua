@@ -20,7 +20,6 @@ local secret = require("apisix.secret")
 local schema = require("apisix.plugins.ai-proxy.schema")
 local base   = require("apisix.plugins.ai-proxy.base")
 local plugin = require("apisix.plugin")
-local ipmatcher  = require("resty.ipmatcher")
 local healthcheck_manager = require("apisix.healthcheck_manager")
 local resource = require("apisix.resource")
 local exporter = require("apisix.plugins.prometheus.exporter")
@@ -304,8 +303,8 @@ end
 
 local function parse_domain_for_nodes(node)
     local host = node.domain or node.host
-    if not ipmatcher.parse_ipv4(host)
-       and not ipmatcher.parse_ipv6(host)
+    if not core.utils.parse_ipv4(host)
+       and not core.utils.parse_ipv6(host)
     then
         local ips, err = core.resolver.parse_domain_all(host)
         if err then
@@ -331,7 +330,7 @@ end
 
 local function make_endpoint(node)
     local host = node.host
-    if ipmatcher.parse_ipv6(host) then
+    if core.utils.parse_ipv6(host) then
         host = "[" .. host .. "]"
     end
 

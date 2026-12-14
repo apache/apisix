@@ -36,7 +36,7 @@ local _M = {version = 0.1}
 
 
 local function match_addrs(route, vars)
-    -- todo: use resty-ipmatcher to support multiple ip address
+    -- todo: support multiple ip addresses with the core.ip matcher
     if route.value.remote_addr then
         local ok, _ = route.value.remote_addr_matcher:match(vars.remote_addr)
         if not ok then
@@ -51,7 +51,7 @@ local function match_addrs(route, vars)
         end
     end
 
-    -- todo: use resty-ipmatcher to support multiple ip address
+    -- todo: support multiple ip addresses with the core.ip matcher
     if route.value.server_port and
        route.value.server_port ~= tonumber(vars.server_port) then
         return false

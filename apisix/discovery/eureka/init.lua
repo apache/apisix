@@ -18,7 +18,6 @@
 local local_conf         = require("apisix.core.config_local").local_conf()
 local http               = require("resty.http")
 local core               = require("apisix.core")
-local ipmatcher          = require("resty.ipmatcher")
 local ipairs             = ipairs
 local tostring           = tostring
 local type               = type
@@ -133,8 +132,8 @@ local function parse_instance(instance)
         -- secure = true
     end
     local ip = instance.ipAddr
-    if not ipmatcher.parse_ipv4(ip) and
-            not ipmatcher.parse_ipv6(ip) then
+    if not core.utils.parse_ipv4(ip) and
+            not core.utils.parse_ipv6(ip) then
         log.info(instance.app, " service ", instance.hostName, " node IP ", ip,
                 " is not an IP, trying to resolve it.")
         local ip_info, err = core.resolver.parse_domain(ip)

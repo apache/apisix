@@ -41,14 +41,14 @@
 //! Every function catches panics, so that a panic fails only the call.
 
 use std::borrow::Cow;
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::ffi::{c_char, c_int, c_void};
 use std::fmt::Display;
-use std::io::Write;
-use std::panic::{self, AssertUnwindSafe};
 use std::{ptr, slice};
 
 use apisix_expr::{Context, Expr, Value};
+
+use super::ffi::{bytes, errmsg, set_error};
 
 /// [`apisix_rs_expr_eval`]: the rule is false.
 pub const EVAL_FALSE: c_int = 0;
@@ -90,34 +90,8 @@ pub struct Handle {
     vars: Vec<Box<str>>,
 }
 
-thread_local! {
-    static ERROR: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
-}
-
-fn set_error(msg: impl Display) {
-    ERROR.with(|error| {
-        let mut error = error.borrow_mut();
-        error.clear();
-        let _ = write!(error, "{msg}");
-    });
-}
-
 fn guard<T>(on_panic: T, f: impl FnOnce() -> T) -> T {
-    panic::catch_unwind(AssertUnwindSafe(f)).unwrap_or_else(|_| {
-        set_error("apisix-expr panicked");
-        on_panic
-    })
-}
-
-/// # Safety
-///
-/// `ptr` must point to `len` readable bytes, or `len` must be 0.
-unsafe fn bytes<'a>(ptr: *const c_void, len: usize) -> &'a [u8] {
-    if len == 0 || ptr.is_null() {
-        &[]
-    } else {
-        slice::from_raw_parts(ptr.cast(), len)
-    }
+    super::ffi::guard("apisix-expr", on_panic, f)
 }
 
 /// # Safety
@@ -471,11 +445,7 @@ pub unsafe extern "C" fn apisix_rs_expr_eval3(
 /// `len` must be writable.
 #[no_mangle]
 pub unsafe extern "C" fn apisix_rs_expr_errmsg(len: *mut usize) -> *const c_char {
-    ERROR.with(|error| {
-        let error = error.borrow();
-        *len = error.len();
-        error.as_ptr().cast()
-    })
+    errmsg(len)
 }
 
 #[cfg(test)]

@@ -74,7 +74,7 @@ make install
 
 该命令将安装 APISIX 运行时依赖的 Lua 库以及 `apisix-runtime` 和 `apisix` 命令。
 
-`make rust-module` 基于 `apisix-runtime-dev` 编译 APISIX 默认加载的 `ngx_http_apisix_rs_module`，需要 Rust 工具链、C 编译器和 libclang。加载该模块后，路由的 `vars` 和插件的 `_meta.filter` 由 apisix-expr 求值，Admin API 会拒绝 apisix-expr 不支持的规则。如果不想加载该模块，请在 `conf/config.yaml` 中将 `apisix.enable_rust_module` 设为 `false`，此时改由 lua-resty-expr 求值。
+`make rust-module` 基于 `apisix-runtime-dev` 编译 APISIX 默认加载的 `ngx_http_apisix_rs_module`，需要 Rust 工具链、C 编译器和 libclang。加载该模块后，路由的 `vars` 和插件的 `_meta.filter` 由 apisix-expr 求值，Admin API 会拒绝 apisix-expr 不支持的规则；路由的 `remote_addrs`、`ip-restriction` 插件的地址等 IP 地址由 apisix-ip 匹配。如果不想加载该模块，请在 `conf/config.yaml` 中将 `apisix.enable_rust_module` 设为 `false`，此时改由 lua-resty-expr 求值，由 lua-resty-ipmatcher 匹配 IP 地址。
 
 :::note
 

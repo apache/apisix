@@ -19,9 +19,10 @@
 
 use std::borrow::Cow;
 
+use apisix_lua as lua;
+
 use super::compile::{Cmp, Condition, Const, LogicOp, Node};
 use super::error::EvalError;
-use super::lua;
 use super::value::{Context, Value};
 
 pub(super) fn eval(node: &Node, ctx: &dyn Context) -> Result<bool, EvalError> {
@@ -117,7 +118,8 @@ impl Condition {
             },
             Cmp::IpMatch(matcher) => match value {
                 None | Some(Value::Bool(false)) => false,
-                Some(Value::String(ip)) => matcher.matches(ip),
+                // A string that is not an address matches nothing.
+                Some(Value::String(ip)) => matcher.matches(ip) == Some(true),
                 Some(other) => {
                     return Err(EvalError::IpMatchValue {
                         variable: self.var.to_string(),

@@ -18,7 +18,6 @@ local core       = require("apisix.core")
 local upstream   = require("apisix.upstream")
 local schema_def = require("apisix.schema_def")
 local roundrobin = require("resty.roundrobin")
-local ipmatcher  = require("resty.ipmatcher")
 local expr       = require("resty.expr.v1")
 local pairs      = pairs
 local ipairs     = ipairs
@@ -136,8 +135,8 @@ end
 
 local function parse_domain_for_node(node)
     local host = node.domain or node.host
-    if not ipmatcher.parse_ipv4(host)
-       and not ipmatcher.parse_ipv6(host)
+    if not core.utils.parse_ipv4(host)
+       and not core.utils.parse_ipv6(host)
     then
         node.domain = host
 

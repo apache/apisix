@@ -17,12 +17,12 @@
 
 //! Compiling rules, as `new()` of lua-resty-expr 1.3.2 does.
 
+use apisix_ip::IpMatcher;
+use apisix_lua as lua;
 use regex::bytes::Regex;
 use serde_json::Value as Json;
 
 use super::error::CompileError;
-use super::ip::{self, IpMatcher};
-use super::lua;
 use super::pcre;
 use super::value::json_number;
 
@@ -285,19 +285,20 @@ fn ip_matcher(value: Option<&Json>) -> Result<IpMatcher, CompileError> {
     if entries.is_empty() {
         return Err(CompileError::InvalidIpAddress(None));
     }
-    let mut matcher = IpMatcher::default();
-    for entry in entries {
-        let Json::String(entry) = entry else {
-            return Err(unexpected("ip address", "string", entry));
-        };
-        matcher.add(entry).map_err(|err| match err {
-            ip::Error::InvalidAddress => {
-                let ip = entry.split_once('/').map_or(entry.as_str(), |(ip, _)| ip);
-                CompileError::InvalidIpAddress(Some(ip.to_owned()))
-            }
-            ip::Error::NanPrefix => CompileError::InvalidIpMask(entry.clone()),
-        })?;
+    // lua-resty-ipmatcher reads the entries in order, and raises a Lua error
+    // at the first one that is not a string, unless an entry before it is
+    // invalid.
+    let strings: Vec<&str> = entries.iter().map_while(|entry| entry.as_str()).collect();
+    let matcher = IpMatcher::new(&strings).map_err(|err| match err {
+        apisix_ip::Error::InvalidAddress(ip) => {
+            CompileError::InvalidIpAddress(Some(String::from_utf8_lossy(&ip).into_owned()))
+        }
+        apisix_ip::Error::InvalidPrefix(entry) => {
+            CompileError::InvalidIpMask(String::from_utf8_lossy(&entry).into_owned())
+        }
+    })?;
+    if let Some(entry) = entries.get(strings.len()) {
+        return Err(unexpected("ip address", "string", entry));
     }
-    matcher.finish();
     Ok(matcher)
 }

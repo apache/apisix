@@ -15,14 +15,30 @@
 // limitations under the License.
 //
 
-//! The Lua and LuaJIT behaviors that lua-resty-expr relies on: `tonumber()`
-//! and `tostring()` of numbers, and `bit.tobit()`.
+//! The conversions of numbers that the configuration of Apache APISIX 3.x
+//! depends on, as LuaJIT 2.1 in apisix-runtime makes them: `tonumber()` of a
+//! string, `tostring()` of a number, and `bit.tobit()`.
+//!
+//! APISIX reads parts of its configuration with these conversions, such as
+//! the numbers of lua-resty-expr rules and the prefix lengths of
+//! lua-resty-ipmatcher networks. The Rust libraries that take over such code,
+//! apisix-ip and apisix-expr, use this library to read them the same way.
+//!
+//! ```
+//! assert_eq!(apisix_lua::tonumber(b" 0x18 "), Some(24.0));
+//! assert_eq!(apisix_lua::tonumber(b"24px"), None);
+//! assert_eq!(apisix_lua::number_to_string(1e15), "1e+15");
+//! assert_eq!(apisix_lua::tobit(7.5), 8);
+//! ```
 //!
 //! The number scanner is a port of `lj_strscan_scan()` from LuaJIT 2.1
 //! (`src/lj_strscan.c`), limited to the `STRSCAN_OPT_TONUM` mode that
 //! `tonumber()` uses. Porting LuaJIT's own algorithm, instead of using a
 //! generic float parser, keeps every spelling that APISIX 3.x accepts and
 //! every rounding decision it makes.
+
+#![forbid(unsafe_code)]
+#![warn(missing_docs)]
 
 use std::fmt::Write;
 
@@ -70,8 +86,13 @@ fn digit(s: &[u8], p: &mut usize) -> u8 {
     at(s, *p)
 }
 
-/// LuaJIT's `tonumber()` of a string.
-pub(super) fn tonumber(s: &[u8]) -> Option<f64> {
+/// LuaJIT's `tonumber()` of a string: `None` where it returns `nil`.
+///
+/// It accepts white space around the number, a sign, decimal numbers with an
+/// exponent, hexadecimal numbers with a binary exponent (`0x1p4`), binary
+/// integers (`0b101`), and `inf`, `infinity` and `nan` in any case. It
+/// accepts no other text, and stops at no NUL byte.
+pub fn tonumber(s: &[u8]) -> Option<f64> {
     let len = s.len();
     let mut p = 0;
     let mut neg = false;
@@ -536,7 +557,7 @@ fn scan_dec(s: &[u8], mut p: usize, neg: bool, mut ex10: i32, mut dig: u32) -> f
 }
 
 /// LuaJIT's `tostring()` of a number: `%.14g`, and `nan`, `inf` or `-inf`.
-pub(super) fn number_to_string(n: f64) -> String {
+pub fn number_to_string(n: f64) -> String {
     if n.is_nan() {
         return "nan".to_owned();
     }
@@ -586,7 +607,11 @@ pub(super) fn number_to_string(n: f64) -> String {
 }
 
 /// LuaJIT's `bit.tobit()`: the low 32 bits of `x + 2^52 + 2^51`.
-pub(super) fn tobit(x: f64) -> i32 {
+///
+/// This is the integer that the operations of the `bit` module take a number
+/// as: a fraction is rounded to the nearest integer, ties to even, and the
+/// result wraps around modulo 2^32.
+pub fn tobit(x: f64) -> i32 {
     (x + 6_755_399_441_055_744.0).to_bits() as u32 as i32
 }
 
@@ -715,43 +740,6 @@ mod tests {
         ];
         for (n, want) in cases {
             assert_eq!(number_to_string(*n), *want, "tostring({n:?})");
-        }
-    }
-
-    /// The text of a double as `%.17g` writes it, which is exact.
-    fn parse_repr(text: &str) -> f64 {
-        text.parse().unwrap_or_else(|_| panic!("{text}"))
-    }
-
-    // tests/parity/numbers.json: tonumber() and tostring() on
-    // apisix-runtime 1.4.3, from tests/parity/generate.lua.
-    #[test]
-    fn numbers_parity() {
-        let fixture: serde_json::Value =
-            serde_json::from_str(include_str!("../tests/parity/numbers.json")).unwrap();
-        for case in fixture["tonumber"].as_array().unwrap() {
-            let input = case[0].as_str().unwrap();
-            let got = tonumber(input.as_bytes());
-            match case[1].as_str() {
-                None => assert_eq!(got, None, "tonumber({input:?})"),
-                Some(want) => {
-                    let want = parse_repr(want);
-                    let got = got.unwrap_or_else(|| panic!("tonumber({input:?})"));
-                    if want.is_nan() {
-                        assert!(got.is_nan(), "tonumber({input:?}) = {got:?}");
-                    } else {
-                        assert_eq!(got.to_bits(), want.to_bits(), "tonumber({input:?})");
-                    }
-                }
-            }
-        }
-        for case in fixture["tostring"].as_array().unwrap() {
-            let n = parse_repr(case[0].as_str().unwrap());
-            assert_eq!(
-                number_to_string(n),
-                case[1].as_str().unwrap(),
-                "tostring({n:?})"
-            );
         }
     }
 

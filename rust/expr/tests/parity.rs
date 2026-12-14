@@ -17,7 +17,7 @@
 
 //! Parity with APISIX 3.21.0. The fixtures in tests/parity/ hold the results
 //! of lua-resty-expr 1.3.2, lua-resty-ipmatcher 0.6.1 and ngx.re.find() on
-//! apisix-runtime 1.4.3, written by tests/parity/generate.lua.
+//! apisix-runtime 1.4.3, written by rust/parity/generate.lua.
 
 use std::collections::HashMap;
 

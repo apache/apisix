@@ -17,11 +17,15 @@
 
 --- IP match and verify module.
 --
+-- Addresses are parsed and matched by `apisix.native.ip`: apisix-ip, the Rust
+-- library that the Rust code of APISIX matches addresses with too, or
+-- lua-resty-ipmatcher when `apisix.enable_rust_module` is false.
+--
 -- @module core.ip
 
 local json = require("apisix.core.json")
 local log = require("apisix.core.log")
-local ipmatcher = require("resty.ipmatcher")
+local native_ip = require("apisix.native.ip")
 local str_sub   = string.sub
 local str_find  = require("apisix.core.string").find
 local tonumber  = tonumber
@@ -31,7 +35,7 @@ local _M = {}
 
 
 function _M.create_ip_matcher(ip_list)
-    local ip, err = ipmatcher.new(ip_list)
+    local ip, err = native_ip.new(ip_list)
     if not ip then
         log.error("failed to create ip matcher: ", err,
                   " ip list: ", json.delay_encode(ip_list))
@@ -63,7 +67,7 @@ function _M.validate_cidr_or_ip(ip)
         ip = str_sub(ip, 1, sep_pos - 1)
     end
 
-    if ipmatcher.parse_ipv4(ip) then
+    if native_ip.parse_ipv4(ip) then
         if mask < 0 or mask > 32 then
             return false
         end
@@ -73,7 +77,7 @@ function _M.validate_cidr_or_ip(ip)
     if mask < 0 or mask > 128 then
         return false
     end
-    return ipmatcher.parse_ipv6(ip)
+    return native_ip.parse_ipv6(ip)
 end
 
 

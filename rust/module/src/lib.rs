@@ -24,13 +24,17 @@
 //!
 //! For now the module registers itself and tells Lua which version and ABI
 //! it was built for: `require("apisix.rs")` returns `{ version, abi }`. It
-//! also exports the shared expression library, apisix-expr, to Lua through
-//! the `apisix_rs_expr_*` functions (see `expr.rs`).
+//! also exports the shared libraries to Lua: apisix-ip, the IP address
+//! matching, through the `apisix_rs_ip_*` functions (see `ip.rs`), and
+//! apisix-expr, the expressions, which uses apisix-ip, through the
+//! `apisix_rs_expr_*` functions (see `expr.rs`).
 
 use std::ffi::{c_char, c_void};
 use std::ptr;
 
 mod expr;
+mod ffi;
+mod ip;
 
 use ngx::ffi::{
     ngx_conf_t, ngx_http_module_t, ngx_int_t, ngx_module_t, ngx_uint_t, NGX_APISIX_ABI,

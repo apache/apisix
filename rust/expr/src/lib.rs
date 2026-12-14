@@ -65,7 +65,7 @@
 //! - `in` looks for the variable in an array; `has` looks for the value in
 //!   an array variable.
 //! - `ipmatch` takes an address or a network, or an array of them, and
-//!   reads them as lua-resty-ipmatcher 0.6.1 does.
+//!   reads them as lua-resty-ipmatcher 0.6.1 does, with apisix-ip.
 //!
 //! Errors that lua-resty-expr returns have the same messages here. Rules
 //! that make it raise a Lua error are a [`CompileError`] too, and conditions
@@ -99,8 +99,6 @@
 mod compile;
 mod error;
 mod eval;
-mod ip;
-mod lua;
 mod pcre;
 mod value;
 
