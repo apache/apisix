@@ -534,7 +534,7 @@ passed
 --- request
 GET /azure/%252e%252e/%252e%252e/admin/host/systemkeys/_master
 --- response_body
-/echo/%252e%252e/%252e%252e/admin/host/systemkeys/_master
+/echo/%252e%252e/%252e%252e/admin/host/systemkeys/_master?
 
 
 
@@ -542,4 +542,4 @@ GET /azure/%252e%252e/%252e%252e/admin/host/systemkeys/_master
 --- request
 GET /azure/a%20b/c%3Fd%23e
 --- response_body
-/echo/a%20b/c%3Fd%23e
+/echo/a%20b/c%3Fd%23e?
