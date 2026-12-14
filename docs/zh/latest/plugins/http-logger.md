@@ -51,7 +51,7 @@ description: http-logger 插件将请求和响应日志以 JSON 对象批量推�
 | max_req_body_bytes     | integer | False  | 524288  | 大于等于 1           | 日志中记录的最大请求体字节数。超出该值的请求体将被截断。                                                                                                                                                                                                                               |
 | max_resp_body_bytes    | integer | False  | 524288  | 大于等于 1           | 日志中记录的最大响应体字节数。超出该值的响应体将被截断。对于压缩响应，解压后的响应体同样截断到该大小。                                                                                                                                                                                                                               |
 | concat_method          | string  | False  | `json`  | `json` 或 `new_line` | 日志的拼接方式。设为 `json` 时对所有待发日志使用 `json.encode`；设为 `new_line` 时也使用 `json.encode`，但用换行符 `\n` 拼接各行。                                                                                                                                                     |
-| ssl_verify             | boolean | False  | false   |                      | 若为 true，则验证服务器的 SSL 证书。                                                                                                                                                                                                                                                   |
+| ssl_verify             | boolean | False  | true    |                      | 若为 true，则验证服务器的 SSL 证书。                                                                                                                                                                                                                                                   |
 
 :::note
 
