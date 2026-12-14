@@ -564,3 +564,43 @@ failed to refresh stale obj for key key, keep serving it: upstream unavailable
 --- no_error_log
 [error]
 --- timeout: 6
+
+
+
+=== TEST 16: refresh_stale: a refresh queued for a replaced item does not touch its replacement
+--- config
+    location /t {
+        content_by_lua_block {
+            local core = require("apisix.core")
+
+            local lru_get = core.lrucache.new({
+                ttl = 0.2, count = 256, invalid_stale = true, refresh_stale = true,
+            })
+            local created = 0
+            local function create_obj()
+                created = created + 1
+                if ngx.get_phase() == "timer" then
+                    return nil, "object deleted", true
+                end
+                return {gen = created}
+            end
+
+            lru_get("key", "v1", create_obj)
+            ngx.sleep(0.3)
+            -- served stale, queues a refresh of v1
+            lru_get("key", "v1", create_obj)
+            -- replaced synchronously before the refresh runs
+            local obj = lru_get("key", "v2", create_obj)
+            ngx.sleep(1.5)
+            ngx.say("replacement kept: ", lru_get("key", "v2", create_obj) == obj)
+            ngx.say("created: ", created)
+        }
+    }
+--- request
+GET /t
+--- response_body
+replacement kept: true
+created: 2
+--- no_error_log
+removed stale obj
+--- timeout: 5

@@ -129,7 +129,8 @@ local function new_lru_fun(opts)
         neg_lru_obj = lru_new(opts.neg_count)
     end
 
-    stale_obj_pool[lru_obj] = {}
+    local pending_refreshes = {}
+    stale_obj_pool[lru_obj] = pending_refreshes
 
     -- `inactive`: drop an item not accessed for this many seconds, so an
     -- expired item nobody asks for anymore is not kept until count eviction
@@ -164,6 +165,8 @@ local function new_lru_fun(opts)
             local obj, err = create_obj_fun(...)
             if obj ~= nil then
                 lru_obj:set(key, {val = obj, ver = version}, item_ttl)
+                -- a refresh queued for the replaced item must not touch this one
+                pending_refreshes[key] = nil
                 if access_times then
                     access_times[key] = ngx_now()
                 end
@@ -211,6 +214,7 @@ local function new_lru_fun(opts)
         local obj, err = create_obj_fun(...)
         if obj ~= nil then
             lru_obj:set(key, {val = obj, ver = version}, item_ttl)
+            pending_refreshes[key] = nil
             if access_times then
                 access_times[key] = ngx_now()
             end
