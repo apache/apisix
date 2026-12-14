@@ -1954,7 +1954,7 @@ X-AI-Fixture: anthropic/messages-with-cache.json
             local code, body = t('/apisix/admin/routes/1',
                  ngx.HTTP_PUT,
                  [[{
-                    "uri": "/v1/responses",
+                    "uri": "/openai/v1/responses",
                     "plugins": {
                         "ai-proxy": {
                             "provider": "openai",
@@ -1996,8 +1996,8 @@ passed
 X-AI-Fixture: openai/responses-streaming-incomplete.sse
 --- pipelined_requests eval
 [
-    "POST /v1/responses\n" . '{"model":"gpt-4o-mini","stream":true,"max_output_tokens":1,"input":"Hello"}',
-    "POST /v1/responses\n" . '{"model":"gpt-4o-mini","stream":true,"max_output_tokens":1,"input":"Hello"}',
+    "POST /openai/v1/responses\n" . '{"model":"gpt-4o-mini","stream":true,"max_output_tokens":1,"input":"Hello"}',
+    "POST /openai/v1/responses\n" . '{"model":"gpt-4o-mini","stream":true,"max_output_tokens":1,"input":"Hello"}',
 ]
 --- error_code eval
 [200, 503]
@@ -2014,7 +2014,7 @@ X-AI-Fixture: openai/responses-streaming-incomplete.sse
             local code, body = t('/apisix/admin/routes/1',
                  ngx.HTTP_PUT,
                  [[{
-                    "uri": "/v1/responses",
+                    "uri": "/openai/v1/responses",
                     "plugins": {
                         "ai-proxy": {
                             "provider": "openai",
@@ -2056,8 +2056,8 @@ passed
 X-AI-Fixture: openai/responses-streaming-failed.sse
 --- pipelined_requests eval
 [
-    "POST /v1/responses\n" . '{"model":"gpt-4o-mini","stream":true,"input":"Hello"}',
-    "POST /v1/responses\n" . '{"model":"gpt-4o-mini","stream":true,"input":"Hello"}',
+    "POST /openai/v1/responses\n" . '{"model":"gpt-4o-mini","stream":true,"input":"Hello"}',
+    "POST /openai/v1/responses\n" . '{"model":"gpt-4o-mini","stream":true,"input":"Hello"}',
 ]
 --- error_code eval
 [200, 503]
