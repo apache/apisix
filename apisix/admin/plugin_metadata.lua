@@ -22,7 +22,6 @@ local core    = require("apisix.core")
 local resource = require("apisix.admin.resource")
 local plugin_encrypt_conf = require("apisix.plugin").encrypt_conf
 local ticket_record = require("apisix.plugins.ssl-session-ticket.record")
-local ticket_generator = require("apisix.plugins.ssl-session-ticket.generator")
 
 local injected_mark = "injected metadata_schema"
 local ticket_name = ticket_record.name
@@ -128,9 +127,8 @@ local _M = resource.new({
 })
 
 
--- The ssl-session-ticket metadata only carries the complete set of keys. The
--- local policy decides whether the Admin API may write it at all, and APISIX
--- adds the `origin` envelope itself. No response ever contains key material.
+-- The ssl-session-ticket metadata only carries the complete set of keys. No
+-- response ever contains key material.
 
 
 local function redact_node(node)
@@ -168,44 +166,9 @@ local function redact(body)
 end
 
 
-local function external_policy()
-    local policy, err = ticket_record.policy()
-    if not policy then
-        return nil, 503, {error_msg = err}
-    end
-
-    if policy.key_source ~= "external" then
-        return nil, 409, {
-            error_msg = "the keys of " .. ticket_name .. " are maintained by the built-in "
-                        .. "generator because plugin_attr." .. ticket_name
-                        .. ".key_source is " .. policy.key_source .. "; set it to external "
-                        .. "to manage the keys through the Admin API"
-        }
-    end
-
-    -- the nodes must agree on the policy before anything is written
-    local conflict, desc = ticket_generator.policy_conflict(
-                                ticket_record.policy_fingerprint(policy))
-    if conflict == nil then
-        return nil, 503, {error_msg = desc}
-    end
-
-    if conflict then
-        return nil, 409, {error_msg = "writes are paused: " .. desc}
-    end
-
-    return policy
-end
-
-
 local function put_ticket_keys(conf, args)
     if args and args.ttl then
         return 400, {error_msg = "ttl is not supported for " .. ticket_name}
-    end
-
-    local policy, code, body = external_policy()
-    if not policy then
-        return code, body
     end
 
     if conf == nil then
@@ -218,7 +181,7 @@ local function put_ticket_keys(conf, args)
     end
 
     local value
-    value, err = ticket_record.build(keys, {source = "external", disabled = not policy.enabled})
+    value, err = ticket_record.build(keys)
     if not value then
         core.log.error("failed to build ", ticket_name, " metadata: ", err)
         return 503, {error_msg = err}
@@ -251,18 +214,6 @@ function _M:put(id, conf, sub_path, args)
     end
 
     return resource.put(self, id, conf, sub_path, args)
-end
-
-
-function _M:delete(id, conf, sub_path, uri_args)
-    if id == ticket_name then
-        local policy, code, body = external_policy()
-        if not policy then
-            return code, body
-        end
-    end
-
-    return resource.delete(self, id, conf, sub_path, uri_args)
 end
 
 

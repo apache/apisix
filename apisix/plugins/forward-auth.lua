@@ -26,6 +26,7 @@ local type         = type
 local tostring     = tostring
 local unpack       = unpack
 local str_byte     = string.byte
+local re_find      = ngx.re.find
 
 local plugin_name = "forward-auth"
 
@@ -246,6 +247,18 @@ local function request_auth(conf, headers, body)
 end
 
 
+-- control characters other than tab, which both http clients refuse to send
+local function has_invalid_value(headers)
+    for _, value in pairs(headers) do
+        if re_find(value, [=[[\x00-\x08\x0a-\x1f\x7f]]=], "jo") then
+            return true
+        end
+    end
+
+    return false
+end
+
+
 function _M.access(conf, ctx)
     local auth_headers = http_headers.new()
     auth_headers["X-Forwarded-Proto"] = core.request.get_scheme(ctx)
@@ -284,6 +297,13 @@ function _M.access(conf, ctx)
                 auth_headers[header] = core.request.header(ctx, header)
             end
         end
+    end
+
+    -- the client caused this failure, so it is never degraded
+    if has_invalid_value(auth_headers) then
+        core.log.warn("failed to process forward auth, err: ",
+                      "invalid characters found in header value")
+        return conf.status_on_error
     end
 
     local body

@@ -30,15 +30,6 @@ add_block_preprocessor(sub {
 
     t::lib::SslSessionTicket::node_yaml_config($block);
 
-    if (!defined $block->extra_yaml_config) {
-        $block->set_value("extra_yaml_config", <<_EOC_);
-plugin_attr:
-  ssl-session-ticket:
-    enabled: true
-    key_source: external
-_EOC_
-    }
-
     t::lib::SslSessionTicket::block_defaults($block);
 });
 
@@ -46,30 +37,7 @@ run_tests;
 
 __DATA__
 
-=== TEST 1: generated keys are not writable through the Admin API
---- extra_yaml_config
-plugin_attr:
-  ssl-session-ticket:
-    enabled: false
---- config
-    location /t {
-        content_by_lua_block {
-            local h = require("lib.ssl_session_ticket")
-            local code, body = h.put_keys(1)
-            ngx.say(code, " ", body)
-            code, body = h.req(h.uri, ngx.HTTP_DELETE)
-            ngx.say(code, " ", body)
-            ngx.say(select(2, h.record()))
-        }
-    }
---- response_body
-409 {"error_msg":"the keys of ssl-session-ticket are maintained by the built-in generator because plugin_attr.ssl-session-ticket.key_source is generated; set it to external to manage the keys through the Admin API"}
-409 {"error_msg":"the keys of ssl-session-ticket are maintained by the built-in generator because plugin_attr.ssl-session-ticket.key_source is generated; set it to external to manage the keys through the Admin API"}
-404
-
-
-
-=== TEST 2: PUT the complete set of keys, stored encrypted with an origin
+=== TEST 1: PUT the complete set of keys, stored encrypted
 --- config
     location /t {
         content_by_lua_block {
@@ -90,11 +58,12 @@ plugin_attr:
             end
             ngx.say("marked: ", marked)
             ngx.say("decrypted: ", plain[1] == h.b64(1) and plain[2] == h.b64(2))
-            local n = 0
-            for _ in pairs(value.origin) do
-                n = n + 1
+            local fields = {}
+            for k in pairs(value) do
+                fields[#fields + 1] = k
             end
-            ngx.say("origin: ", value.origin.source, " ", value.origin.disabled, " ", n)
+            table.sort(fields)
+            ngx.say("fields: ", table.concat(fields, " "))
             -- the response does not leak the stored ciphertext either
             ngx.say("ciphertext in response: ",
                     core.string.find(body, value.keys[1]) ~= nil)
@@ -106,12 +75,12 @@ plugin_attr:
 stored in clear: false
 marked: true
 decrypted: true
-origin: external false 2
+fields: id keys
 ciphertext in response: false
 
 
 
-=== TEST 3: GET and the list are redacted, the other metadata are not
+=== TEST 2: GET and the list are redacted, the other metadata are not
 --- config
     location /t {
         content_by_lua_block {
@@ -148,7 +117,7 @@ example-plugin val
 
 
 
-=== TEST 4: invalid requests are rejected as a whole and never partially written
+=== TEST 3: invalid requests are rejected as a whole and never partially written
 --- config
     location /t {
         content_by_lua_block {
@@ -217,7 +186,7 @@ unchanged: true
 
 
 
-=== TEST 5: a body that is not JSON is neither echoed nor logged
+=== TEST 4: a body that is not JSON is neither echoed nor logged
 --- config
     location /t {
         content_by_lua_block {
@@ -238,7 +207,7 @@ dGlja2V0LW5hbWUtMDAwNUZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZG
 
 
 
-=== TEST 6: no TTL on the keys
+=== TEST 5: no TTL on the keys
 --- config
     location /t {
         content_by_lua_block {
@@ -252,55 +221,7 @@ dGlja2V0LW5hbWUtMDAwNUZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZG
 
 
 
-=== TEST 7: the record is disabled with the local policy, and stays disabled when the keys are put again
---- extra_yaml_config
-plugin_attr:
-  ssl-session-ticket:
-    enabled: false
-    key_source: external
---- config
-    location /t {
-        content_by_lua_block {
-            local h = require("lib.ssl_session_ticket")
-            -- the policy executor of this node disables the record
-            local value = h.wait_record(function(v) return v and v.origin.disabled end)
-            ngx.say("disabled: ", value.origin.disabled, " keys kept: ", #value.keys)
-            h.wait_generator()
-            local code = h.put_keys(2, 1)
-            local value2 = h.record()
-            ngx.say(code, " disabled: ", value2.origin.disabled)
-        }
-    }
---- response_body
-disabled: true keys kept: 2
-200 disabled: true
---- timeout: 15
-
-
-
-=== TEST 8: the record is enabled again with the local policy
---- config
-    location /t {
-        content_by_lua_block {
-            local h = require("lib.ssl_session_ticket")
-            local value = h.wait_record(function(v)
-                return v and not v.origin.disabled
-            end)
-            ngx.say("disabled: ", value.origin.disabled, " keys kept: ", #value.keys)
-            h.wait_generator()
-            local code = h.put_keys(2, 1)
-            local value2 = h.record()
-            ngx.say(code, " disabled: ", value2.origin.disabled)
-        }
-    }
---- response_body
-disabled: false keys kept: 2
-200 disabled: false
---- timeout: 15
-
-
-
-=== TEST 9: DELETE removes the record
+=== TEST 6: DELETE removes the record
 --- config
     location /t {
         content_by_lua_block {
@@ -323,7 +244,7 @@ disabled: false keys kept: 2
 
 
 
-=== TEST 10: an empty array is a valid set
+=== TEST 7: an empty array is a valid set
 --- config
     location /t {
         content_by_lua_block {
@@ -338,7 +259,7 @@ disabled: false keys kept: 2
 
 
 
-=== TEST 11: a private keyring is not reported, the keys are stored marked and used
+=== TEST 8: a private keyring is not reported, the keys are stored marked and used
 --- extra_yaml_config
 apisix:
   id: ssl-session-ticket-test
@@ -346,10 +267,6 @@ apisix:
     enable_encrypt_fields: true
     keyring:
       - 0123456789abcdef
-plugin_attr:
-  ssl-session-ticket:
-    enabled: true
-    key_source: external
 --- config
     location /t {
         content_by_lua_block {
@@ -380,7 +297,7 @@ ready 2
 
 
 
-=== TEST 12: a complete record is validated without leaking keys, as a standalone configuration
+=== TEST 9: a complete record is validated without leaking keys, as a standalone configuration
 --- config
     location /t {
         content_by_lua_block {
@@ -388,10 +305,8 @@ ready 2
             local cases = {
                 {id = "ssl-session-ticket", keys = h.b64s(9)},
                 {id = "ssl-session-ticket", keys = h.b64s(9),
-                 origin = {source = "external", disabled = true}},
+                 origin = {source = "external", disabled = false}},
                 {id = "ssl-session-ticket", keys = h.b64s(9), enabled = true},
-                {id = "ssl-session-ticket", keys = h.b64s(9),
-                 origin = {source = "generated", disabled = false}},
                 {id = "ssl-session-ticket", keys = h.b64s(9, 9)},
             }
             for _, case in ipairs(cases) do
@@ -403,14 +318,13 @@ ready 2
     }
 --- response_body
 200 leak: false
-200 leak: false
 400 leak: false
 400 leak: false
 400 leak: false
 
 
 
-=== TEST 13: reloading the plugin lists keeps the keys while a subsystem runs the plugin, revokes them after
+=== TEST 10: reloading the plugin lists keeps the keys while a subsystem runs the plugin, revokes them after
 --- yaml_config
 apisix:
   id: ssl-session-ticket-test
@@ -475,7 +389,7 @@ the ssl-session-ticket plugin is unloaded, the TLS session ticket keys are revok
 
 
 
-=== TEST 14: a key encrypted with an older key of the keyring is used, also when a newer one gives a valid padding
+=== TEST 11: a key encrypted with an older key of the keyring is used, also when a newer one gives a valid padding
 --- extra_yaml_config
 apisix:
   id: ssl-session-ticket-test
@@ -484,10 +398,6 @@ apisix:
     keyring:
       - 0123456789abcdef
       - fedcba9876543210
-plugin_attr:
-  ssl-session-ticket:
-    enabled: true
-    key_source: external
 --- config
     location /t {
         content_by_lua_block {
@@ -508,7 +418,6 @@ plugin_attr:
             core.etcd.set(h.etcd_key, {
                 id = "ssl-session-ticket",
                 keys = {de.MARKER .. de.aes_cbc_encrypt(old, h.b64(n))},
-                origin = {source = "external", disabled = false},
             })
             local snap = h.wait_state(function(s)
                 return s.state == "ready" or s.state == "unavailable"
@@ -522,7 +431,7 @@ ready true nil
 
 
 
-=== TEST 15: the worker exits without an error
+=== TEST 12: the worker exits without an error
 --- config
     location /t {
         return 200;
@@ -532,7 +441,7 @@ exit_worker_by_lua error
 
 
 
-=== TEST 16: without the Stream subsystem, the Stream plugin list alone does not keep the keys
+=== TEST 13: without the Stream subsystem, the Stream plugin list alone does not keep the keys
 --- yaml_config
 apisix:
   id: ssl-session-ticket-test
@@ -571,7 +480,7 @@ the ssl-session-ticket plugin is unloaded, the TLS session ticket keys are revok
 
 
 
-=== TEST 17: loading the plugin again uses the unchanged record again
+=== TEST 14: loading the plugin again uses the unchanged record again
 The Stream plugin list loads the plugin through a wrapper, so unloading it
 leaves the plugin module loaded.
 --- yaml_config
@@ -620,7 +529,7 @@ Stream only again: ready true
 
 
 
-=== TEST 18: unloading the plugin revokes the keys once the lock of a dead process expires
+=== TEST 15: unloading the plugin revokes the keys once the lock of a dead process expires
 --- yaml_config
 apisix:
   id: ssl-session-ticket-test
@@ -661,7 +570,7 @@ the ssl-session-ticket plugin is unloaded, the TLS session ticket keys are revok
 
 
 
-=== TEST 19: a record received before the plugin is loaded is decrypted by the plugin
+=== TEST 16: a record received before the plugin is loaded is decrypted by the plugin
 The config watcher decrypts it in place with the first key of the keyring that
 gives a valid padding.
 --- yaml_config
@@ -704,7 +613,6 @@ deployment:
             local res = assert(core.etcd.set(h.etcd_key, {
                 id = "ssl-session-ticket",
                 keys = {de.MARKER .. de.aes_cbc_encrypt(old, h.b64(n))},
-                origin = {source = "external", disabled = false},
             }))
             -- the config watcher of this process has received it
             local revision = tonumber(res.headers["X-Etcd-Index"])
@@ -736,16 +644,12 @@ ready true nil
 
 
 
-=== TEST 20: without data encryption the keys are stored in clear text
+=== TEST 17: without data encryption the keys are stored in clear text
 --- extra_yaml_config
 apisix:
   id: ssl-session-ticket-test
   data_encryption:
     enable_encrypt_fields: false
-plugin_attr:
-  ssl-session-ticket:
-    enabled: true
-    key_source: external
 --- config
     location /t {
         content_by_lua_block {
@@ -768,7 +672,7 @@ ready 1
 
 
 
-=== TEST 21: a key that is not found returns none of the keys a range read found
+=== TEST 18: a key that is not found returns none of the keys a range read found
 --- config
     location /t {
         content_by_lua_block {
@@ -788,7 +692,7 @@ ready 1
 
 
 
-=== TEST 22: without its shared dict, the plugin starts no timer
+=== TEST 19: without its shared dict, the plugin starts no timer
 For example with a plain OpenResty, whose template defines no dict for the keys.
 --- config
     location /t {
@@ -818,7 +722,7 @@ with the dict: true
 
 
 
-=== TEST 23: unloading the plugin revokes the keys without creating any timer
+=== TEST 20: unloading the plugin revokes the keys without creating any timer
 For example when the pending timers are exhausted.
 --- extra_init_by_lua
     local at = ngx.timer.at
@@ -871,7 +775,7 @@ the ssl-session-ticket plugin is unloaded, the TLS session ticket keys are revok
 
 
 
-=== TEST 24: the debug log of a full reload of the plugin metadata has no key material
+=== TEST 21: the debug log of a full reload of the plugin metadata has no key material
 The watcher reads a directory again after a failure, e.g. a compacted revision.
 --- log_level: debug
 --- config

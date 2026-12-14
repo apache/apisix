@@ -163,7 +163,7 @@ end
 
 
 local function check_input(data)
-    local ok, err = core.schema.check(req_schema, data)
+    local ok, err = core.schema.check_data(req_schema, data)
     if not ok then
         return 400, {error_msg = "bad request body: " .. err}
     end
@@ -221,6 +221,9 @@ local function set_common_header(data)
         -- Let the HTTP client frame each request using its own body.
         req.headers["content-length"] = nil
         req.headers["transfer-encoding"] = nil
+
+        -- Pipeline items send their bodies without a 100-continue handshake.
+        req.headers["expect"] = nil
     end
 end
 

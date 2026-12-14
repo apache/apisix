@@ -52,15 +52,6 @@ _EOC_
 
     $block->set_value("yaml_config", $yaml_config);
 
-    if (!defined $block->extra_yaml_config) {
-        $block->set_value("extra_yaml_config", <<_EOC_);
-plugin_attr:
-  ssl-session-ticket:
-    enabled: true
-    key_source: external
-_EOC_
-    }
-
     my $config = <<_EOC_;
     location /t {
         content_by_lua_block {
@@ -71,8 +62,6 @@ _EOC_
                 keys[i] = k == h.key(i) and "k" .. i or "?"
             end
             ngx.say(snap.state, " [", table.concat(keys, ","), "] ",
-                    snap.origin and snap.origin.source, " ",
-                    snap.origin and snap.origin.disabled, " ",
                     snap.origin and snap.origin.revision and "has revision", " ",
                     snap.error)
         }
@@ -90,7 +79,7 @@ run_tests;
 
 __DATA__
 
-=== TEST 1: a record without origin is an external set, enabled by the local policy
+=== TEST 1: the keys of the configuration are used
 --- apisix_yaml
 plugin_metadata:
   - id: ssl-session-ticket
@@ -99,45 +88,11 @@ plugin_metadata:
       - dGlja2V0LW5hbWUtMDAwMkNDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0M=
 #END
 --- response_body
-ready [k1,k2] external false has revision nil
+ready [k1,k2] has revision nil
 
 
 
-=== TEST 2: the local policy disables it
---- extra_yaml_config
-plugin_attr:
-  ssl-session-ticket:
-    enabled: false
-    key_source: external
---- apisix_yaml
-plugin_metadata:
-  - id: ssl-session-ticket
-    keys:
-      - dGlja2V0LW5hbWUtMDAwMUJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI=
-#END
---- response_body
-empty [] external true has revision nil
-
-
-
-=== TEST 3: generated keys are not supported in standalone mode
---- apisix_yaml
-plugin_metadata:
-  - id: ssl-session-ticket
-    keys:
-      - dGlja2V0LW5hbWUtMDAwMUJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI=
-    origin:
-      source: generated
-      disabled: false
-#END
---- response_body
-unavailable [] nil false has revision standalone mode only supports external keys
---- error_log
-is unavailable: standalone mode only supports external keys
-
-
-
-=== TEST 4: an invalid key makes the whole set unavailable
+=== TEST 2: an invalid key makes the whole set unavailable
 --- apisix_yaml
 plugin_metadata:
   - id: ssl-session-ticket
@@ -146,7 +101,7 @@ plugin_metadata:
       - dGlja2V0
 #END
 --- response_body
-unavailable [] nil false has revision keys[2] must be the base64 of 80 bytes
+unavailable [] has revision keys[2] must be the base64 of 80 bytes
 --- error_log
 is unavailable: keys[2] must be the base64 of 80 bytes
 --- no_error_log
@@ -154,16 +109,16 @@ dGlja2V0LW5hbWUtMDAwMU
 
 
 
-=== TEST 5: no record
+=== TEST 3: no record
 --- apisix_yaml
 routes: []
 #END
 --- response_body
-empty [] nil nil nil nil
+empty [] nil nil
 
 
 
-=== TEST 6: the standalone Admin API orders the records by the configuration version
+=== TEST 4: the standalone Admin API orders the records by the configuration version
 --- yaml_config
 apisix:
     node_listen: 1984
@@ -220,7 +175,7 @@ empty []
 
 
 
-=== TEST 7: a configuration file restored from a backup is used, also with its older modification time
+=== TEST 5: a configuration file restored from a backup is used, also with its older modification time
 --- apisix_yaml
 plugin_metadata:
   - id: ssl-session-ticket
@@ -259,7 +214,7 @@ restored: ready true
 
 
 
-=== TEST 8: a configuration file missing for a while does not order the next one before it
+=== TEST 6: a configuration file missing for a while does not order the next one before it
 --- apisix_yaml
 plugin_metadata:
   - id: ssl-session-ticket
@@ -291,3 +246,20 @@ replaced: ready true
 --- error_log
 attributes
 --- timeout: 20
+
+
+
+=== TEST 7: a record with a field other than the keys is unavailable
+--- apisix_yaml
+plugin_metadata:
+  - id: ssl-session-ticket
+    keys:
+      - dGlja2V0LW5hbWUtMDAwMUJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI=
+    origin:
+      source: external
+      disabled: true
+#END
+--- response_body
+unavailable [] has revision unknown field origin
+--- error_log
+is unavailable: unknown field origin

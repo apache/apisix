@@ -28,7 +28,9 @@ local ngx             = ngx
 local string          = string
 local string_sub      = string.sub
 local str_byte        = string.byte
+local tostring        = tostring
 local str_find        = core.string.find
+local plain_find      = string.find
 local log             = core.log
 
 local auth_path = 'auth/login'
@@ -42,9 +44,25 @@ local _M = {}
 
 -- ─── HTTP primitives ──────────────────────────────────────────────────
 
+-- The query of a nacos request may carry credentials (login password,
+-- accessToken); keep it out of anything that is logged.
+local function without_query(url)
+    return (url:match('^[^?]*'))
+end
+
+
+local function redact_url(err, url)
+    local from, to = plain_find(err, url, 1, true)
+    if not from then
+        return err
+    end
+    return string_sub(err, 1, from - 1) .. without_query(url) .. string_sub(err, to + 1)
+end
+
+
 function _M.request(request_uri, path, body, method, basic_auth, timeout)
     local url = request_uri .. path
-    log.info('request url:', request_uri, path)
+    log.info('request url:', without_query(url))
     local headers = {}
     headers['Accept'] = 'application/json'
 
@@ -74,7 +92,7 @@ function _M.request(request_uri, path, body, method, basic_auth, timeout)
         ssl_verify = true,
     })
     if not res then
-        return nil, err
+        return nil, redact_url(tostring(err), url)
     end
 
     if not res.body or res.status ~= 200 then
@@ -218,6 +236,11 @@ function _M.fetch_from_host(base_uri, username, password, services, options)
     local preserve_metadata = options.preserve_metadata
     local key_builder = options.key_builder
 
+    local parsed, parse_err = http.parse_uri(nil, base_uri)
+    if not parsed then
+        return nil, nil, 'invalid nacos host: ' .. tostring(parse_err)
+    end
+
     local token_param, err = _M.get_token_param(base_uri, username, password, timeout)
     if err then
         return nil, nil, err
@@ -252,7 +275,9 @@ function _M.fetch_from_host(base_uri, username, password, services, options)
                            .. signature_param
         local data, req_err = _M.request(base_uri, query_path, nil, 'GET', nil, timeout)
         if req_err then
-            log.error('get_url:', query_path, ' err:', req_err)
+            log.error('failed to fetch nacos service ', service_info.service_name,
+                      ', namespace: ', namespace_id, ', group: ', group_name,
+                      ' err:', req_err)
         else
             had_success = true
 

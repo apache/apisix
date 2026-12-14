@@ -57,6 +57,8 @@ import TabItem from '@theme/TabItem';
 | rejected_code | integer | 否 | 403 | >= 200 | 请求被拒绝时返回的 HTTP 状态码。 |
 | rejected_msg | string | 否 | | | 请求被拒绝时返回给客户端的消息。 |
 
+比较时所有值都按字符串处理。整数 ID（例如消费者的 `group_id` 为 `1`）会匹配列表项 `"1"`。
+
 ## 示例
 
 以下示例演示了如何针对不同场景配置 `consumer-restriction` 插件。

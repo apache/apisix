@@ -15,48 +15,12 @@
 -- limitations under the License.
 --
 
--- Schemas of the ssl-session-ticket plugin. Plain data, so that the CLI can
--- validate plugin_attr before the server starts.
+-- Schemas of the ssl-session-ticket plugin.
 
 local MAX_KEYS = 256
 
 return {
     max_keys = MAX_KEYS,
-
-    -- plugin_attr.ssl-session-ticket: the local policy of the nodes executing it
-    attr = {
-        type = "object",
-        properties = {
-            enabled = {type = "boolean", default = false},
-            key_source = {
-                type = "string",
-                enum = {"generated", "external"},
-                default = "generated",
-            },
-            generated = {
-                type = "object",
-                properties = {
-                    -- seconds between two keys issuing tickets
-                    rotation_interval = {
-                        type = "integer",
-                        minimum = 60,
-                        default = 3600,
-                    },
-                    -- the issuing key plus the previous ones kept to decrypt
-                    max_keys = {
-                        type = "integer",
-                        minimum = 1,
-                        maximum = MAX_KEYS,
-                        default = 19,
-                    },
-                },
-                default = {
-                    rotation_interval = 3600,
-                    max_keys = 19,
-                },
-            },
-        },
-    },
 
     -- the body of PUT /apisix/admin/plugin_metadata/ssl-session-ticket
     metadata = {

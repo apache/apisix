@@ -15,6 +15,7 @@
 -- limitations under the License.
 --
 local ipairs    = ipairs
+local tostring  = tostring
 local core      = require("apisix.core")
 local ngx       = ngx
 local schema = {
@@ -132,6 +133,8 @@ function _M.access(conf, ctx)
                         .. conf.type .. " for this request"
         return 401, { message = err_msg}
     end
+    -- ids may be integers, list entries are strings
+    value = tostring(value)
     core.log.info("value: ", value)
 
     local block = false
