@@ -99,7 +99,9 @@ local function enable_mirror(ctx, conf)
                 (ctx.servlet_upstream_uri and
                     (ctx.servlet_upstream_uri .. (ctx.var.is_args or "")
                      .. (ctx.var.args or "")) or
-                    (ctx.var.uri .. ctx.var.is_args .. (ctx.var.args or "")))
+                    -- $uri is decoded, encode it again for the request line
+                    (core.utils.uri_safe_encode(ctx.var.uri) .. ctx.var.is_args
+                     .. (ctx.var.args or "")))
 
     if conf.path then
         if conf.path_concat_mode == "prefix" then

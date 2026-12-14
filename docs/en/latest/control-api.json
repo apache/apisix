@@ -1283,13 +1283,11 @@
                     "effective_key_count",
                     "fully_applied",
                     "version",
-                    "source",
                     "source_version",
                     "updated_at",
                     "updated_at_sec_ago",
                     "workers",
                     "subsystems",
-                    "generator",
                     "warnings",
                     "last_apply_error"
                   ],
@@ -1316,7 +1314,6 @@
                             "apply_failed",
                             "worker_lag",
                             "local_switch_off",
-                            "disabled_by_policy",
                             "empty_keys"
                           ]
                         }
@@ -1348,21 +1345,6 @@
                         "null"
                       ],
                       "description": "Local version of the target published on this node. Do not compare it across nodes."
-                    },
-                    "source": {
-                      "oneOf": [
-                        {
-                          "type": "null"
-                        },
-                        {
-                          "type": "string",
-                          "enum": [
-                            "generated",
-                            "external"
-                          ]
-                        }
-                      ],
-                      "description": "Source of the keys."
                     },
                     "source_version": {
                       "type": [
@@ -1401,49 +1383,6 @@
                       },
                       "description": "Per subsystem. A subsystem that is not enabled is `off` and not applicable."
                     },
-                    "generator": {
-                      "oneOf": [
-                        {
-                          "type": "null"
-                        },
-                        {
-                          "type": "object",
-                          "required": [
-                            "executes",
-                            "state",
-                            "last_generated_at",
-                            "error"
-                          ],
-                          "properties": {
-                            "executes": {
-                              "type": "boolean"
-                            },
-                            "state": {
-                              "type": "string",
-                              "enum": [
-                                "idle",
-                                "ok",
-                                "conflict",
-                                "failed"
-                              ]
-                            },
-                            "last_generated_at": {
-                              "type": [
-                                "string",
-                                "null"
-                              ]
-                            },
-                            "error": {
-                              "type": [
-                                "string",
-                                "null"
-                              ]
-                            }
-                          }
-                        }
-                      ],
-                      "description": "State of the key generator on the `traditional` and `control_plane` nodes backed by etcd; `null` on the other nodes."
-                    },
                     "warnings": {
                       "type": "array",
                       "items": {
@@ -1472,7 +1411,6 @@
                   "effective_key_count": 2,
                   "fully_applied": true,
                   "version": "b0181944:3",
-                  "source": "external",
                   "source_version": "222",
                   "updated_at": "2026-10-28T06:53:04Z",
                   "updated_at_sec_ago": 12,
@@ -1519,12 +1457,6 @@
                         "failed": 0
                       }
                     }
-                  },
-                  "generator": {
-                    "executes": false,
-                    "state": "idle",
-                    "last_generated_at": null,
-                    "error": null
                   },
                   "warnings": [],
                   "last_apply_error": null
@@ -1837,7 +1769,6 @@
                   "apply_failed",
                   "worker_lag",
                   "local_switch_off",
-                  "disabled_by_policy",
                   "empty_keys"
                 ]
               }

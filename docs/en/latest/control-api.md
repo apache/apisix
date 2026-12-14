@@ -551,7 +551,6 @@ curl http://127.0.0.1:9090/v1/ssl_session_ticket
     "effective_key_count": 2,
     "fully_applied": true,
     "version": "b0181944:3",
-    "source": "external",
     "source_version": "222",
     "updated_at": "2026-10-28T06:53:04Z",
     "updated_at_sec_ago": 12,
@@ -564,7 +563,6 @@ curl http://127.0.0.1:9090/v1/ssl_session_ticket
                    "workers": {"total": 4, "applied": 4, "pending": 0, "failed": 0},
                    "draining": {"total": 0, "applied": 0, "pending": 0, "failed": 0}}
     },
-    "generator": {"executes": false, "state": "idle", "last_generated_at": null, "error": null},
     "warnings": [],
     "last_apply_error": null
 }
@@ -574,23 +572,22 @@ curl http://127.0.0.1:9090/v1/ssl_session_ticket
 |---------------------|-------------|
 | status, reason      | The conclusion for the node, see below. |
 | enabled             | Whether this node allows its business TLS listeners to use the shared keys (`apisix.ssl.ssl_session_tickets`). It does not tell whether they do. |
-| key_count           | The number of keys this node should use: 0 when the local switch is off, the keys are disabled, empty or unavailable. |
+| key_count           | The number of keys this node should use: 0 when the local switch is off, the keys are empty or unavailable. |
 | effective_key_count | The number of keys every business TLS context of the node uses, once they all have converged; `null` otherwise. |
 | fully_applied       | Whether every business TLS context of the node, including the ones of the workers still shutting down, uses the current target. |
 | version             | The local version of the target published on this node. Do not compare it across nodes. |
-| source, source_version | The source of the keys and the revision of their metadata (the etcd revision, the configuration version in the API-driven standalone mode, or the order in which the node loaded the configuration file). Nodes of the same etcd cluster can be compared with it. `null` when there are no keys to read. |
+| source_version      | The revision of the metadata of the keys (the etcd revision, the configuration version in the API-driven standalone mode, or the order in which the node loaded the configuration file). Nodes of the same etcd cluster can be compared with it. `null` when there are no keys to read. |
 | updated_at, updated_at_sec_ago | When this node published the target (UTC) and how long ago. They are no health indicator. |
 | workers             | The worker processes of the node, each counted once whatever the subsystems it serves, the ones still shutting down included: `applied` when all its business TLS contexts use the current target, `failed` when one of them failed, `pending` otherwise. |
 | subsystems          | Per subsystem (`http`, `stream`): `applicable` (whether it has business TLS contexts), `status` and `reason`, `contexts` (the number of business TLS contexts of a worker), `workers` (the worker processes of the current configuration, the ones that have not reported yet included) and `draining` (the worker processes of a previous configuration that still run). A subsystem that is not enabled is `off` and not applicable. |
-| generator           | On the `traditional` and `control_plane` nodes with etcd, which apply the local policy: `executes` (whether this node generates the keys), `state` (`idle` when it does not generate them, `ok`, `conflict` when the nodes do not have the same policy, or `failed`, also when the generator has not reported for 30 seconds), `last_generated_at` (when the keys were last generated, UTC) and `error`. `null` on the other nodes. |
 | warnings            | Security warnings that do not change the status: `encryption_disabled` or `default_keyring`. |
 | last_apply_error    | The reason of the latest failure, never containing any key. |
 
 | status / reason | When |
 |-----------------|------|
 | `degraded` / `invalid_state`, `module_not_active` or `apply_failed` | Storing, loading or applying the keys failed, whatever the target. `module_not_active` means that nothing applies the keys to the TLS listeners of this node: the APISIX Runtime does not take them over, or could not register a listener. A listener that failed uses no shared key. |
-| `degraded` / `worker_lag` | Some worker process has not applied the current target yet, for example a worker that still holds keys after they were disabled. |
-| `off` / `local_switch_off`, `disabled_by_policy` or `empty_keys` | Every TLS listener has converged to not using shared keys. `empty_keys` also covers a node where the Plugin is not enabled. A node without any business TLS listener is `off` as well. |
+| `degraded` / `worker_lag` | Some worker process has not applied the current target yet, for example a worker that still holds keys after they were removed. |
+| `off` / `local_switch_off` or `empty_keys` | Every TLS listener has converged to not using shared keys. `empty_keys` also covers a node where the Plugin is not enabled. A node without any business TLS listener is `off` as well. |
 | `ok` / `null` | Every TLS listener uses the current keys. |
 
 The status only reads the state of the node, a bounded number of times: when the state keeps changing while it is read, it reports `worker_lag` rather than a mixed result. Querying it does not make the workers apply anything.

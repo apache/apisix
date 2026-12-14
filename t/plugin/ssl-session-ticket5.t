@@ -296,10 +296,6 @@ deployment:
     config_provider: etcd
   admin:
     admin_key: null
-plugin_attr:
-  ssl-session-ticket:
-    enabled: true
-    key_source: external
 --- config
     location /t {
         lua_ssl_protocols TLSv1.2;

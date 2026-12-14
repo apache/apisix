@@ -21,8 +21,7 @@ package t::lib::SslSessionTicket;
 use strict;
 use warnings;
 
-# The same node id in every test, as a restarted node keeps it: the policy
-# registered by the previous test is then replaced, not left in conflict.
+# The same node id in every test, as a restarted node keeps it.
 my $node_yaml = <<_EOC_;
 apisix:
   id: ssl-session-ticket-test
@@ -83,12 +82,7 @@ sub listener_block {
     }
 
     if (!defined $block->yaml_config) {
-        $block->set_value("yaml_config", $node_yaml . <<_EOC_);
-plugin_attr:
-  ssl-session-ticket:
-    enabled: true
-    key_source: external
-_EOC_
+        $block->set_value("yaml_config", $node_yaml);
     }
 
     my $config = $block->config // "";

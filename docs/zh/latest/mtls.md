@@ -203,3 +203,7 @@ curl http://127.0.0.1:9180/apisix/admin/upstreams/1 \
     }
 }'
 ```
+
+## 相关文档
+
+- [后量子密码学](./post-quantum-cryptography.md)：了解 Apache APISIX 3.20.0 及以上版本的 TLS 1.3 混合密钥交换（`X25519MLKEM768`）支持。

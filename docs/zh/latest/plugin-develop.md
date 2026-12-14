@@ -77,6 +77,23 @@ plugins: # 请参阅 `conf/config.yaml.example` 示例
 
 :::
 
+## 应用插件变更
+
+根据改动内容选择重载或重启方式。
+
+| 变更 | 操作 |
+| --- | --- |
+| 已启用插件的主 Lua 文件 | 在每个节点调用 `PUT /apisix/admin/plugins/reload`。 |
+| `config.yaml`，包括插件列表或 `extra_lua_path` | 在每个节点先运行 `apisix test`，再运行 `apisix reload`。 |
+| 插件依赖的辅助 Lua 模块 | 使用 `apisix reload`。通过 Admin API 重载后，辅助模块可能仍留在缓存中。 |
+| OpenResty 模块、原生库、环境变量或无法安全重复运行的初始化逻辑 | 按当前部署的流程执行滚动重启。 |
+
+重新加载插件时，APISIX 可能会调用旧模块的 `destroy` 函数和新模块的 `init` 函数。编写这两个函数时，应确保重复调用也能安全执行。
+
+先更新一个节点，检查错误日志，并用实际请求确认插件按预期放行或拒绝请求，再更新其余节点。需要回滚时，恢复原来的插件和依赖文件，按上表选择使改动生效的方式，再用请求确认插件已恢复原有行为。
+
+如果需要通过 Admin API 热加载插件，可以参照[热加载](./terminology/plugin.md#热加载)中的示例发起请求并验证结果。
+
 ## 编写插件
 
 [example-plugin](https://github.com/apache/apisix/blob/master/apisix/plugins/example-plugin.lua) 插件 (本地位置： **apisix/plugins/example-plugin.lua**) 提供了一个示例。
