@@ -1111,3 +1111,83 @@ X_Consumer_Username: forged
 qr/"x-consumer-username":"foo"/
 --- response_body_unlike eval
 qr/forged|x_consumer_username/
+
+
+
+=== TEST 37: key-auth before jwe-decrypt with a distinct forward_header
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+            local code, body = t('/apisix/admin/routes/1',
+                ngx.HTTP_PUT,
+                [[{
+                    "plugins": {
+                        "multi-auth": {
+                            "auth_plugins": [
+                                {
+                                    "key-auth": {}
+                                },
+                                {
+                                    "jwe-decrypt": {
+                                        "header": "Authorization",
+                                        "forward_header": "X-Decrypted"
+                                    }
+                                }
+                            ]
+                        },
+                        "serverless-post-function": {
+                            "phase": "access",
+                            "functions": [
+                                "return function(conf, ctx) local core = require(\"apisix.core\"); local names = {\"X-Consumer-Username\", \"X-Credential-Identifier\", \"X-Consumer-Custom-ID\", \"X-Decrypted\"}; local values = {}; for i, name in ipairs(names) do values[i] = core.request.header(ctx, name) or \"nil\"; end; core.response.exit(200, table.concat(values, \",\")); end"
+                            ]
+                        }
+                    },
+                    "upstream": {
+                        "nodes": {
+                            "127.0.0.1:1980": 1
+                        },
+                        "type": "roundrobin"
+                    },
+                    "uri": "/hello"
+                }]]
+            )
+
+            if code >= 300 then
+                ngx.status = code
+            end
+            ngx.say(body)
+        }
+    }
+--- request
+GET /t
+--- response_body
+passed
+
+
+
+=== TEST 38: consumer headers are cleared when jwe-decrypt authenticates
+--- request
+GET /hello
+--- more_headers
+Authorization: Bearer eyJraWQiOiJ1c2VyLWtleSIsImFsZyI6ImRpciIsImVuYyI6IkEyNTZHQ00ifQ..MTIzNDU2Nzg5MDEy.6JeRgm0.rNt131nG5wMvUD1KXbwLGA
+X-Consumer-Username: admin
+X-Credential-Identifier: admin-cred
+X-Consumer-Custom-ID: admin-id
+X-Decrypted: forged
+--- response_body eval
+"nil,nil,nil,hello"
+
+
+
+=== TEST 39: key-auth sets the consumer headers and the skipped forward_header is cleared
+--- request
+GET /hello
+--- more_headers
+apikey: auth-one
+X-Consumer-Username: admin
+X-Credential-Identifier: admin-cred
+X-Consumer-Custom-ID: admin-id
+X-Decrypted: forged
+--- response_body eval
+"foo,nil,nil,nil"

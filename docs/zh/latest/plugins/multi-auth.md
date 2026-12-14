@@ -39,7 +39,7 @@ import TabItem from '@theme/TabItem';
 
 `multi-auth` 插件允许使用不同认证方式的消费者共享同一路由或服务。它支持配置多个认证插件，只要请求通过其中任意一种认证方式即可放行。
 
-当某种认证方式通过后，排在其后的插件不会执行。这些插件原本会传给上游的请求头（例如 `jwe-decrypt` 的 `forward_header` 和 `wolf-rbac` 的身份请求头）会被移除，客户端传入的同名请求头不会到达上游。通过认证的插件所设置的请求头（例如 `X-Consumer-Username`）会被保留，即使被跳过的插件使用了相同的名称。
+当某种认证方式通过后，排在其后的插件不会执行。这些插件原本会传给上游的请求头（例如 `jwe-decrypt` 的 `forward_header` 和 `wolf-rbac` 的身份请求头）会被移除，客户端传入的同名请求头不会到达上游。通过认证的插件所设置的请求头（例如 `X-Consumer-Username`）会被保留，即使被跳过的插件使用了相同的名称。如果通过认证的插件没有关联消费者（例如 `jwe-decrypt`），客户端传入的 `X-Consumer-Username`、`X-Credential-Identifier` 和 `X-Consumer-Custom-ID` 请求头也会被移除。
 
 ## 属性
 

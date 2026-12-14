@@ -117,14 +117,17 @@ function _M.rewrite(conf, ctx)
 
     -- the winner already replaced any client copy of the headers it owns
     local keep = {}
-    if ctx.consumer then
-        for _, name in ipairs(consumer.attach_headers) do
-            keep[header_key(name)] = true
-        end
-    end
     if winner and winner.auth_headers then
         for _, name in ipairs(winner.auth_headers(winner_conf)) do
             keep[header_key(name)] = true
+        end
+    end
+    for _, name in ipairs(consumer.attach_headers) do
+        if ctx.consumer then
+            keep[header_key(name)] = true
+        elseif not keep[header_key(name)] then
+            -- no consumer was attached, so any value came from the client
+            core.request.set_header(ctx, name, nil)
         end
     end
 
