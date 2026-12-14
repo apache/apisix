@@ -175,7 +175,7 @@ function _M.set_upstream(session, conf)
     end
 
     local key = tostring(up)
-    core.log.info("set upstream to: ", key, " conf: ", core.json.delay_encode(up, true))
+    core.log.info("set upstream to: ", key)
 
     session._upstream_key = key
     session.upstream_conf = up

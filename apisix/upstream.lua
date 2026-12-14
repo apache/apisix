@@ -247,8 +247,7 @@ local function fill_node_info(up_conf, scheme, is_stream)
         return true
     end
 
-    core.log.debug("fill node info for upstream: ",
-                core.json.delay_encode(up_conf, true))
+    core.log.debug("fill node info for upstream: ", up_conf.resource_key)
 
     -- keep the original nodes for slow path in `compare_upstream_node()`,
     -- can't use `core.table.deepcopy()` for whole `nodes` array here,
@@ -817,7 +816,7 @@ function _M.init_worker()
 
                 filter_upstream(upstream.value, upstream)
 
-                core.log.info("filter upstream: ", core.json.delay_encode(upstream, true))
+                core.log.info("filter upstream: ", upstream.key)
             end,
         })
     if not upstreams then
@@ -850,7 +849,7 @@ function _M.get_by_id(up_id)
         end
     end
 
-    core.log.info("parsed upstream: ", core.json.delay_encode(upstream, true))
+    core.log.info("parsed upstream: ", up_id)
     return upstream.value
 end
 
