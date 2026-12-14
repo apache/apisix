@@ -484,3 +484,83 @@ GET /t
 same object: true
 created: 1
 --- timeout: 5
+
+
+
+=== TEST 14: refresh_stale: a refresh reporting the object gone deletes the item
+--- config
+    location /t {
+        content_by_lua_block {
+            local core = require("apisix.core")
+
+            local lru_get = core.lrucache.new({
+                ttl = 0.2, count = 256, invalid_stale = true, refresh_stale = true,
+            })
+            local created = 0
+            local function create_obj()
+                created = created + 1
+                if ngx.get_phase() == "timer" then
+                    return nil, "object deleted", true
+                end
+                return {gen = created}
+            end
+
+            lru_get("key", "ver", create_obj)
+            ngx.sleep(0.3)
+            ngx.say("stale gen: ", lru_get("key", "ver", create_obj).gen)
+            ngx.sleep(1.5)
+            ngx.say("gen after removal: ", lru_get("key", "ver", create_obj).gen)
+            ngx.sleep(1.5)
+            ngx.say("created: ", created)
+        }
+    }
+--- request
+GET /t
+--- response_body
+stale gen: 1
+gen after removal: 3
+created: 3
+--- error_log
+removed stale obj for key key: object deleted
+--- timeout: 6
+
+
+
+=== TEST 15: refresh_stale: a failed refresh keeps the stale item, retries, and logs once
+--- config
+    location /t {
+        content_by_lua_block {
+            local core = require("apisix.core")
+
+            local lru_get = core.lrucache.new({
+                ttl = 0.2, count = 256, invalid_stale = true, refresh_stale = true,
+            })
+            local created = 0
+            local function create_obj()
+                created = created + 1
+                if ngx.get_phase() == "timer" then
+                    return nil, "upstream unavailable"
+                end
+                return {gen = created}
+            end
+
+            local obj = lru_get("key", "ver", create_obj)
+            ngx.sleep(0.3)
+            lru_get("key", "ver", create_obj)
+            ngx.sleep(3.5)
+            ngx.say("stale item served: ", lru_get("key", "ver", create_obj) == obj)
+            ngx.say("retried: ", created >= 4)
+        }
+    }
+--- request
+GET /t
+--- response_body
+stale item served: true
+retried: true
+--- grep_error_log eval
+qr/failed to refresh stale obj for key key, keep serving it: upstream unavailable/
+--- grep_error_log_out
+failed to refresh stale obj for key key, keep serving it: upstream unavailable
+--- no_error_log
+[error]
+--- timeout: 6

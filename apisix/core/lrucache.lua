@@ -58,6 +58,8 @@ local stale_obj_pool = setmetatable({}, {__mode = "k"})
 -- for the lrucaches created with `inactive`; weak keys for the same reason
 local inactive_lru_pool = setmetatable({}, {__mode = "k"})
 
+local REFRESH_FAILURE_LOG_INTERVAL = 60  -- seconds
+
 local GLOBAL_ITEMS_COUNT = 1024
 local GLOBAL_TTL         = 60 * 60          -- 60 min
 local PLUGIN_TTL         = 5 * 60           -- 5 min
@@ -103,6 +105,10 @@ local function fetch_valid_cache(lru_obj, invalid_stale, refresh_stale, item_ttl
 end
 
 
+-- `refresh_stale`: an expired item is served while `create_obj_fun` runs again
+-- in a background timer. When that run returns `nil, err`, the stale item is
+-- kept and retried; when it returns `nil, err, true`, the object is gone: the
+-- item is deleted so the next lookup creates it synchronously.
 local function new_lru_fun(opts)
     local item_count, item_ttl
     if opts and opts.type == 'plugin' then
@@ -279,7 +285,7 @@ local function refresh_stale_objs()
         end
 
         local ver, ttl = new_obj.ver, new_obj.ttl
-        local obj, err = new_obj.fn(unpack(new_obj.args))
+        local obj, err, gone = new_obj.fn(unpack(new_obj.args))
         if obj ~= nil then
             -- the item may have been purged while refreshing; writing it back
             -- then would resurrect it without an access record
@@ -289,8 +295,27 @@ local function refresh_stale_objs()
                 log.info("successfully refresh stale obj for key ",
                             tostring(key), " to ver ", ver)
             end
+        elseif gone then
+            if keys[key] == new_obj then
+                lru_obj:delete(key)
+                keys[key] = nil
+                local inactive_lru = inactive_lru_pool[lru_obj]
+                if inactive_lru then
+                    inactive_lru.access_times[key] = nil
+                end
+                log.info("removed stale obj for key ", tostring(key), ": ", err)
+            end
         else
-            log.error("failed to refresh stale obj for key ", key, ": ", err)
+            -- the stale object keeps being served and the refresh is retried
+            -- every second: log the failure once per interval, not per retry
+            local now = ngx_now()
+            if not new_obj.failure_logged_at
+               or now - new_obj.failure_logged_at >= REFRESH_FAILURE_LOG_INTERVAL
+            then
+                new_obj.failure_logged_at = now
+                log.warn("failed to refresh stale obj for key ", tostring(key),
+                         ", keep serving it: ", err)
+            end
         end
 
         ::continue::
