@@ -21,8 +21,16 @@ checksum = "c583acf993cf4245c4acb0a2cc2ab1f9cc097de73411bb6d3647ff6af2b1013d"
 name = "apisix-expr"
 version = "0.1.0"
 dependencies = [
+ "apisix-luacompat",
  "regex",
  "serde_json",
+]
+
+[[package]]
+name = "apisix-luacompat"
+version = "0.1.0"
+dependencies = [
+ "regex",
 ]
 
 [[package]]

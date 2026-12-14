@@ -32,7 +32,7 @@
 
 use std::net::{Ipv4Addr, Ipv6Addr};
 
-use super::lua;
+use apisix_luacompat::lua;
 
 /// Why an address is refused, as lua-resty-ipmatcher 0.6.1 refuses it.
 #[derive(Debug, PartialEq, Eq)]

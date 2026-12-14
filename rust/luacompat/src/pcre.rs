@@ -17,10 +17,11 @@
 
 //! Translation of PCRE patterns into patterns of the `regex` library.
 //!
-//! APISIX 3.x matches `~~` and `~*` with `ngx.re.find(subject, pattern,
-//! "jo")`, or `"joi"`: PCRE 8.x without the UTF-8 option, with LF as the
-//! newline and with the character tables of the C locale. A pattern is a C
-//! string, so it ends at its first NUL byte.
+//! APISIX 3.x matches `~~` and `~*` of lua-resty-expr, and the `pattern`,
+//! `patternProperties` and `format` keywords of jsonschema, with
+//! `ngx.re.find(subject, pattern, "jo")`, or `"joi"`: PCRE 8.x without the
+//! UTF-8 option, with LF as the newline and with the character tables of the
+//! C locale. A pattern is a C string, so it ends at its first NUL byte.
 //!
 //! This module parses a pattern the way `pcre_compile()` does and rejects
 //! what PCRE rejects. It then writes an equivalent pattern for
@@ -39,7 +40,7 @@ use regex::bytes::{Regex, RegexBuilder};
 
 /// Why a pattern is not translated.
 #[derive(Debug, PartialEq, Eq)]
-pub(super) enum Error {
+pub enum Error {
     /// PCRE rejects the pattern.
     Invalid(&'static str),
     /// PCRE accepts the pattern, but it cannot be translated.
@@ -54,9 +55,10 @@ const MAX_NAME_SIZE: usize = 32;
 const MAX_REPEAT: u32 = 65535;
 
 /// Compiles `pattern` as `ngx.re.find()` does with the options `"jo"`, or
-/// `"joi"` when `caseless`.
-pub(super) fn compile(pattern: &str, caseless: bool) -> Result<Regex, Error> {
-    let bytes = pattern.as_bytes();
+/// `"joi"` when `caseless`. A pattern is a sequence of bytes, as a Lua
+/// string is: it does not have to be UTF-8.
+pub fn compile(pattern: impl AsRef<[u8]>, caseless: bool) -> Result<Regex, Error> {
+    let bytes = pattern.as_ref();
     let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
     let node = Parser::new(&bytes[..end]).parse(caseless)?;
     let mut out = String::new();
@@ -145,6 +147,115 @@ const HSPACE: ByteSet = ByteSet::byte(0x09)
     .with(ByteSet::byte(b' '))
     .with(ByteSet::byte(0xa0));
 const VSPACE: ByteSet = ByteSet::range(0x0a, 0x0d).with(ByteSet::byte(0x85));
+
+/// The general categories of Unicode that bytes have, read as code points
+/// of Latin-1: without the UTF-8 option, PCRE tests `\p` on the code point
+/// that a byte is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[rustfmt::skip]
+enum Category {
+    Cc, Cf, Ll, Lo, Lu, Nd, No, Pc, Pd, Pe, Pf, Pi, Po, Ps, Sc, Sk, Sm, So, Zs,
+}
+
+use Category::*;
+
+/// The category of each byte, as PCRE 8.45 gives it.
+#[rustfmt::skip]
+const CATEGORIES: [Category; 256] = [
+    Cc, Cc, Cc, Cc, Cc, Cc, Cc, Cc, Cc, Cc, Cc, Cc, Cc, Cc, Cc, Cc,
+    Cc, Cc, Cc, Cc, Cc, Cc, Cc, Cc, Cc, Cc, Cc, Cc, Cc, Cc, Cc, Cc,
+    Zs, Po, Po, Po, Sc, Po, Po, Po, Ps, Pe, Po, Sm, Po, Pd, Po, Po,
+    Nd, Nd, Nd, Nd, Nd, Nd, Nd, Nd, Nd, Nd, Po, Po, Sm, Sm, Sm, Po,
+    Po, Lu, Lu, Lu, Lu, Lu, Lu, Lu, Lu, Lu, Lu, Lu, Lu, Lu, Lu, Lu,
+    Lu, Lu, Lu, Lu, Lu, Lu, Lu, Lu, Lu, Lu, Lu, Ps, Po, Pe, Sk, Pc,
+    Sk, Ll, Ll, Ll, Ll, Ll, Ll, Ll, Ll, Ll, Ll, Ll, Ll, Ll, Ll, Ll,
+    Ll, Ll, Ll, Ll, Ll, Ll, Ll, Ll, Ll, Ll, Ll, Ps, Sm, Pe, Sm, Cc,
+    Cc, Cc, Cc, Cc, Cc, Cc, Cc, Cc, Cc, Cc, Cc, Cc, Cc, Cc, Cc, Cc,
+    Cc, Cc, Cc, Cc, Cc, Cc, Cc, Cc, Cc, Cc, Cc, Cc, Cc, Cc, Cc, Cc,
+    Zs, Po, Sc, Sc, Sc, Sc, So, Po, Sk, So, Lo, Pi, Sm, Cf, So, Sk,
+    So, Sm, No, No, Sk, Ll, Po, Po, Sk, No, Lo, Pf, No, No, No, Po,
+    Lu, Lu, Lu, Lu, Lu, Lu, Lu, Lu, Lu, Lu, Lu, Lu, Lu, Lu, Lu, Lu,
+    Lu, Lu, Lu, Lu, Lu, Lu, Lu, Sm, Lu, Lu, Lu, Lu, Lu, Lu, Lu, Ll,
+    Ll, Ll, Ll, Ll, Ll, Ll, Ll, Ll, Ll, Ll, Ll, Ll, Ll, Ll, Ll, Ll,
+    Ll, Ll, Ll, Ll, Ll, Ll, Ll, Sm, Ll, Ll, Ll, Ll, Ll, Ll, Ll, Ll,
+];
+
+impl Category {
+    fn name(self) -> &'static [u8] {
+        match self {
+            Cc => b"Cc",
+            Cf => b"Cf",
+            Ll => b"Ll",
+            Lo => b"Lo",
+            Lu => b"Lu",
+            Nd => b"Nd",
+            No => b"No",
+            Pc => b"Pc",
+            Pd => b"Pd",
+            Pe => b"Pe",
+            Pf => b"Pf",
+            Pi => b"Pi",
+            Po => b"Po",
+            Ps => b"Ps",
+            Sc => b"Sc",
+            Sk => b"Sk",
+            Sm => b"Sm",
+            So => b"So",
+            Zs => b"Zs",
+        }
+    }
+}
+
+/// The general categories that PCRE knows.
+const CATEGORY_NAMES: [&[u8]; 30] = [
+    b"Cc", b"Cf", b"Cn", b"Co", b"Cs", b"Ll", b"Lm", b"Lo", b"Lt", b"Lu", b"Mc", b"Me", b"Mn",
+    b"Nd", b"Nl", b"No", b"Pc", b"Pd", b"Pe", b"Pf", b"Pi", b"Po", b"Ps", b"Sc", b"Sk", b"Sm",
+    b"So", b"Zl", b"Zp", b"Zs",
+];
+
+/// The bytes of a category, or of a major category, such as `L`.
+fn category(test: impl Fn(&[u8]) -> bool) -> ByteSet {
+    let mut set = ByteSet::default();
+    for b in 0..=255u8 {
+        if test(CATEGORIES[usize::from(b)].name()) {
+            set.insert(b);
+        }
+    }
+    set
+}
+
+/// The bytes with the property `name` of `\p{name}`. `None` is a script
+/// other than Latin and Common, which no byte has, or a name that PCRE does
+/// not know.
+fn property(name: &[u8]) -> Option<ByteSet> {
+    let letters = || category(|c| c[0] == b'L');
+    let alnum = || letters().with(category(|c| c[0] == b'N'));
+    let latin = ByteSet::range(b'A', b'Z')
+        .with(ByteSet::range(b'a', b'z'))
+        .with(ByteSet::byte(0xaa))
+        .with(ByteSet::byte(0xba))
+        .with(ByteSet::range(0xc0, 0xd6))
+        .with(ByteSet::range(0xd8, 0xf6))
+        .with(ByteSet::range(0xf8, 0xff));
+    Some(match name {
+        b"Any" => ANY,
+        b"L&" => category(|c| matches!(c, b"Ll" | b"Lt" | b"Lu")),
+        [major @ (b'C' | b'L' | b'M' | b'N' | b'P' | b'S' | b'Z')] => category(|c| c[0] == *major),
+        _ if CATEGORY_NAMES.contains(&name) => category(|c| c == name),
+        b"Latin" => latin,
+        b"Common" => latin.not(),
+        b"Xan" => alnum(),
+        b"Xwd" => alnum().with(ByteSet::byte(b'_')),
+        // The spaces of Perl and of POSIX are the same in PCRE 8.34 and
+        // later: \h, \v and the separators.
+        b"Xps" | b"Xsp" => HSPACE.with(VSPACE).with(category(|c| c[0] == b'Z')),
+        b"Xuc" => ByteSet::byte(b'$')
+            .with(ByteSet::byte(b'@'))
+            .with(ByteSet::byte(b'`'))
+            .with(ByteSet::range(0xa0, 0xff)),
+        _ => return None,
+    })
+}
 
 /// The POSIX classes of the C locale, by name.
 fn posix_class(name: &[u8]) -> Option<ByteSet> {
@@ -789,18 +900,35 @@ impl<'p> Parser<'p> {
                 repeatable: true,
             },
             b'p' | b'P' => {
-                // A Unicode property: \pL or \p{...}.
-                match self.peek() {
+                // A Unicode property: \pL, \p{Lu} or \p{^Lu}.
+                let mut negated = c == b'P';
+                let name = match self.peek() {
                     None => return Err(Error::Invalid("malformed \\P or \\p sequence")),
-                    Some(b'{') => match self.rest().iter().position(|&b| b == b'}') {
-                        Some(i) => self.pos += i + 1,
-                        None => return Err(Error::Invalid("malformed \\P or \\p sequence")),
+                    Some(b'{') => {
+                        let rest = &self.rest()[1..];
+                        let Some(end) = rest.iter().position(|&b| b == b'}') else {
+                            return Err(Error::Invalid("malformed \\P or \\p sequence"));
+                        };
+                        self.pos += end + 2;
+                        match rest[..end].strip_prefix(b"^") {
+                            Some(name) => {
+                                negated = !negated;
+                                name
+                            }
+                            None => &rest[..end],
+                        }
+                    }
+                    Some(_) => {
+                        self.pos += 1;
+                        &self.pattern[self.pos - 1..self.pos]
+                    }
+                };
+                match property(name) {
+                    Some(set) => Escape::Set(if negated { set.not() } else { set }),
+                    None => Escape::Unsupported {
+                        what: "Unicode scripts other than Latin and Common",
+                        repeatable: true,
                     },
-                    Some(_) => self.pos += 1,
-                }
-                Escape::Unsupported {
-                    what: "Unicode properties",
-                    repeatable: true,
                 }
             }
             b'g' if in_class => Escape::Byte(b'g'),
@@ -1536,9 +1664,9 @@ mod tests {
         assert!(compile("(?P<>b)", false).is_ok());
         assert!(invalid("(?''a)(?P<>b)"));
         assert!(compile("(?J)(?<a>x)(?<a>y)", false).is_ok());
-        assert!(compile(&format!("(?<{}>x)", "a".repeat(32)), false).is_ok());
-        assert!(compile(&format!("{}a{}", "(".repeat(250), ")".repeat(250)), false).is_ok());
-        assert!(compile(&format!("{}a{}", "(?:".repeat(250), ")".repeat(250)), false).is_ok());
+        assert!(compile(format!("(?<{}>x)", "a".repeat(32)), false).is_ok());
+        assert!(compile(format!("{}a{}", "(".repeat(250), ")".repeat(250)), false).is_ok());
+        assert!(compile(format!("{}a{}", "(?:".repeat(250), ")".repeat(250)), false).is_ok());
         for pattern in [
             "(?i",
             "(?q)",
@@ -1589,9 +1717,7 @@ mod tests {
             "a\\Kb",
             "\\R",
             "\\X",
-            "\\pL",
-            "\\p{L}",
-            "[\\pL]",
+            "\\p{Greek}",
             "(?C)",
             "a$b",
             "a$\n",
@@ -1601,6 +1727,81 @@ mod tests {
         ] {
             assert!(unsupported(pattern), "{pattern:?}");
         }
+    }
+
+    /// The categories of the bytes, as PCRE 8.45 of apisix-runtime 2.0.0
+    /// gives them: the category of each byte that `^\p{..}$` matches.
+    const PCRE_CATEGORIES: &str = "\
+        Cc Cc Cc Cc Cc Cc Cc Cc Cc Cc Cc Cc Cc Cc Cc Cc \
+        Cc Cc Cc Cc Cc Cc Cc Cc Cc Cc Cc Cc Cc Cc Cc Cc \
+        Zs Po Po Po Sc Po Po Po Ps Pe Po Sm Po Pd Po Po \
+        Nd Nd Nd Nd Nd Nd Nd Nd Nd Nd Po Po Sm Sm Sm Po \
+        Po Lu Lu Lu Lu Lu Lu Lu Lu Lu Lu Lu Lu Lu Lu Lu \
+        Lu Lu Lu Lu Lu Lu Lu Lu Lu Lu Lu Ps Po Pe Sk Pc \
+        Sk Ll Ll Ll Ll Ll Ll Ll Ll Ll Ll Ll Ll Ll Ll Ll \
+        Ll Ll Ll Ll Ll Ll Ll Ll Ll Ll Ll Ps Sm Pe Sm Cc \
+        Cc Cc Cc Cc Cc Cc Cc Cc Cc Cc Cc Cc Cc Cc Cc Cc \
+        Cc Cc Cc Cc Cc Cc Cc Cc Cc Cc Cc Cc Cc Cc Cc Cc \
+        Zs Po Sc Sc Sc Sc So Po Sk So Lo Pi Sm Cf So Sk \
+        So Sm No No Sk Ll Po Po Sk No Lo Pf No No No Po \
+        Lu Lu Lu Lu Lu Lu Lu Lu Lu Lu Lu Lu Lu Lu Lu Lu \
+        Lu Lu Lu Lu Lu Lu Lu Sm Lu Lu Lu Lu Lu Lu Lu Ll \
+        Ll Ll Ll Ll Ll Ll Ll Ll Ll Ll Ll Ll Ll Ll Ll Ll \
+        Ll Ll Ll Ll Ll Ll Ll Sm Ll Ll Ll Ll Ll Ll Ll Ll";
+
+    fn bytes(set: ByteSet) -> Vec<u8> {
+        (0..=255u8).filter(|&b| set.contains(b)).collect()
+    }
+
+    #[test]
+    fn unicode_properties() {
+        let pcre: Vec<&str> = PCRE_CATEGORIES.split_whitespace().collect();
+        assert_eq!(pcre.len(), 256);
+        for (b, name) in pcre.iter().enumerate() {
+            assert_eq!(CATEGORIES[b].name(), name.as_bytes(), "{b:#04x}");
+            let only = property(name.as_bytes()).unwrap();
+            assert!(only.contains(b as u8), "{name} {b:#04x}");
+        }
+        // The number of bytes that PCRE 8.45 matches with each property.
+        for (name, count) in [
+            ("L", 117),
+            ("L&", 115),
+            ("N", 16),
+            ("Latin", 116),
+            ("Common", 140),
+            ("Xan", 133),
+            ("Xwd", 134),
+            ("Xsp", 8),
+            ("Xps", 8),
+            ("Xuc", 99),
+            ("Any", 256),
+            ("Mn", 0),
+            ("Cn", 0),
+        ] {
+            assert_eq!(
+                bytes(property(name.as_bytes()).unwrap()).len(),
+                count,
+                "{name}"
+            );
+        }
+        assert_eq!(
+            bytes(property(b"Xsp").unwrap()),
+            [0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x20, 0x85, 0xa0]
+        );
+        assert!(property(b"l").is_none() && property(b"Greek").is_none());
+
+        assert!(is_match("^\\p{L}+$", b"Abc\xc3\xaa"));
+        assert!(!is_match("^\\p{L}+$", b"caf\xc3\xa9"));
+        assert!(is_match("^\\PL$", b"1"));
+        assert!(is_match("^\\p{^L}$", b"1"));
+        assert!(is_match("^\\P{^L}$", b"a"));
+        assert!(is_match("^[\\p{Lu}\\d]+$", b"A1"));
+        assert!(!is_match("^[^\\p{Lu}]$", b"A"));
+        // Caseless matching does not change a property.
+        assert!(!is_match("(?i)^\\p{Lu}$", b"a"));
+        assert!(!is_match("(?i)^[\\p{Lu}]$", b"a"));
+        assert!(invalid("\\p"));
+        assert!(invalid("\\p{L"));
     }
 
     #[test]
