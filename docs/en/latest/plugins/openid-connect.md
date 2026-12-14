@@ -404,7 +404,9 @@ Each worker caches up to 1024 lookups and 1024 store errors; `session.revocation
 
 Requests with the same session can refresh an expired access token at once. With refresh token rotation and reuse detection, the identity provider rejects the second use of the refresh token, or revokes the whole token family. The `refresh` shared dictionary makes these requests wait for the first refresh and go on with its tokens. A logout with `revoke_tokens_on_logout` also revokes the tokens that other requests have refreshed from the cookie it presents.
 
-The dictionary is local to an APISIX instance: instances that share a session cookie do not coordinate their refreshes. It holds the refreshed tokens for `session.stale_ttl` seconds. Its size is `nginx_config.http.lua_shared_dict.refresh` in `config.yaml`, `1m` by default.
+A request that cannot wait for the first refresh, or that finds that it failed, did not finish or has an unknown outcome, is sent to the identity provider to log in again, instead of using a refresh token that may be spent.
+
+The dictionary is local to an APISIX instance: instances that share a session cookie do not coordinate their refreshes, so send the requests of a session to the same instance. It holds the refreshed tokens for `session.stale_ttl` seconds. Its size is `nginx_config.http.lua_shared_dict.refresh` in `config.yaml`, `1m` by default.
 
 #### Reused sessions
 

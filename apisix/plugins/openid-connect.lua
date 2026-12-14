@@ -90,7 +90,6 @@ local revocation_store_errors = {
     "unable to read session exchange",
     "unable to check session exchange",
     "unable to destroy exchanged session",
-    "unable to revoke reused session",
 }
 
 local function is_revocation_store_error(err)

@@ -403,7 +403,9 @@ Cookie 会话存储在客户端，APISIX 通常无法单独将其失效。要启
 
 同一会话的多个请求可能同时刷新已过期的访问令牌。启用刷新令牌轮换和重用检测时，身份提供商会拒绝刷新令牌的第二次使用，或吊销整个令牌族。`refresh` 共享字典会让这些请求等待第一次刷新完成，并使用其得到的令牌。启用 `revoke_tokens_on_logout` 的登出，还会吊销其他请求从所提交 Cookie 刷新出的令牌。
 
-该字典仅在单个 APISIX 实例内有效：共享同一会话 Cookie 的多个实例不会协调各自的刷新。字典会将刷新得到的令牌保存 `session.stale_ttl` 秒。其大小由 `config.yaml` 中的 `nginx_config.http.lua_shared_dict.refresh` 设置，默认为 `1m`。
+如果请求无法等待第一次刷新完成，或发现该刷新失败、未完成或结果未知，则会被重定向到身份提供商重新登录，而不会使用可能已被消耗的刷新令牌。
+
+该字典仅在单个 APISIX 实例内有效：共享同一会话 Cookie 的多个实例不会协调各自的刷新，因此请将同一会话的请求发送到同一个实例。字典会将刷新得到的令牌保存 `session.stale_ttl` 秒。其大小由 `config.yaml` 中的 `nginx_config.http.lua_shared_dict.refresh` 设置，默认为 `1m`。
 
 #### 会话复用
 
