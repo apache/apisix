@@ -1573,12 +1573,15 @@ route 2 deleted: rule set freed unless its configuration is alive: true, rule se
             -- mode: when the route syncs, and again for the copy of the route
             -- that the route cache hands to the request.
             local refs = waf.prepared("hold-65")
+            local waiting
             for _ = 1, 200 do
-                if refs.rule_set and refs.rule_set.waiters > 0 then
+                waiting = refs.rule_set and refs.rule_set.waiters > 0
+                if waiting then
                     break
                 end
                 ngx.sleep(0.01)
             end
+            assert(waiting, "/hello1 does not wait for the rule set")
             local max_gap, running = 0, true
             local ticker = ngx.thread.spawn(function()
                 ngx.update_time()
