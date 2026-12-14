@@ -21,7 +21,6 @@ local ipairs = ipairs
 local pairs = pairs
 local type = type
 local plugin = require("apisix.plugin")
-local str_gsub = string.gsub
 local str_lower = string.lower
 
 local schema = {
@@ -72,8 +71,9 @@ function _M.check_schema(conf)
 end
 
 
+-- match set_header: case folds, separators stay distinct
 local function header_key(name)
-    return (str_gsub(str_lower(name), "_", "-"))
+    return str_lower(name)
 end
 
 
