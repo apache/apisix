@@ -690,7 +690,8 @@ x-last: yes
 
             local function show(step)
                 ngx.say(step, ": ", ctx.var.http_x_foo, " ", ctx.var["http_x-foo"],
-                        " ", ctx.var["http_X-Foo"])
+                        " ", ctx.var["http_X-Foo"], " ", ctx.var.HTTP_X_FOO,
+                        " ", ctx.var["Http_X-Foo"])
             end
 
             show("init")
@@ -702,13 +703,16 @@ x-last: yes
             show("clear")
             ctx.var["http_x-foo"] = "written"
             show("write")
+            ctx.var.HTTP_X_FOO = "rewritten"
+            show("rewrite")
         }
     }
 --- more_headers
 X-Foo: old
 --- response_body
-init: old old old
-set: set set set
-add: set, added set, added set, added
-clear: nil nil nil
-write: written written written
+init: old old old old old
+set: set set set set set
+add: set, added set, added set, added set, added set, added
+clear: nil nil nil nil nil
+write: written written written written written
+rewrite: rewritten rewritten rewritten rewritten rewritten
