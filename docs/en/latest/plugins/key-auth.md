@@ -41,6 +41,12 @@ The `key-auth` Plugin supports the use of an authentication key as a mechanism f
 
 To use the Plugin, you would configure authentication keys on [Consumers](../terminology/consumer.md) and enable the Plugin on Routes or Services. The key can be included in the request URL query string or request header. APISIX will then verify the key to determine if a request should be allowed or denied to access Upstream resources.
 
+:::caution
+
+A key sent in the query string is part of the request URL. The default access log records the full request line, so the key is written to `logs/access.log`, and proxies along the way may record it too. `hide_credentials` only removes the key from the request forwarded to the Upstream. Send the key in a header instead. To keep query strings out of the access log, replace `$request` in `nginx_config.http.access_log_format` with `$request_method $uri $server_protocol`.
+
+:::
+
 When a Consumer is successfully authenticated, APISIX adds additional headers, such as `X-Consumer-Username`, `X-Credential-Identifier`, and other Consumer custom headers if configured, to the request, before proxying it to the Upstream service. The Upstream service will be able to differentiate between consumers and implement additional logic as needed. If any of these values is not available, the corresponding header will not be added.
 
 ## Attributes
