@@ -20,7 +20,7 @@
 # ci/runtime.lock and "make rust-module").
 [workspace]
 resolver = "2"
-members = ["module", "expr", "luacompat"]
+members = ["module", "expr", "jsonschema", "luacompat"]
 
 [workspace.package]
 version = "0.1.0"

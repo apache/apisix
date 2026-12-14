@@ -27,6 +27,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "apisix-jsonschema"
+version = "0.1.0"
+dependencies = [
+ "apisix-luacompat",
+ "regex",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "apisix-luacompat"
 version = "0.1.0"
 dependencies = [

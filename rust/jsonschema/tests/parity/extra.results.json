@@ -1,0 +1,132 @@
+[
+{"schema":{"properties":{"rule":{"type":"array","default":[1,2,3]}},"type":"object"},"tests":[
+{"input":{},"valid":true,"output":{"rule":[1,2,3]}}]},
+{"schema":{"properties":{"bar":{"type":"integer"}},"dependencies":{"bar":["foo"]}},"tests":[
+{"input":{},"valid":true,"output":{}},
+{"input":{"foo":1},"valid":true,"output":{"foo":1}},
+{"input":{"foo":1,"bar":2},"valid":true,"output":{"foo":1,"bar":2}},
+{"input":{"bar":2},"valid":false,"err":"property \"foo\" is required when \"bar\" is set","output":{"bar":2}},
+{"input":"foo","valid":true,"output":"foo"}]},
+{"schema":{"properties":{"bar":{"type":"integer"}},"dependencies":{"bar":{"properties":{"foo":{"type":"integer"},"bar":{"type":"integer"}}}}},"tests":[
+{"input":{"foo":1,"bar":2},"valid":true,"output":{"foo":1,"bar":2}},
+{"input":{"foo":"quux"},"valid":true,"output":{"foo":"quux"}},
+{"input":{"foo":"quux","bar":2},"valid":false,"err":"failed to validate dependent schema for \"bar\": property \"foo\" validation failed: wrong type: expected integer, got string","output":{"foo":"quux","bar":2}},
+{"input":{"foo":2,"bar":"quux"},"valid":false,"err":"property \"bar\" validation failed: wrong type: expected integer, got string","output":{"foo":2,"bar":"quux"}},
+{"input":{"foo":"quux","bar":"quux"},"valid":false,"err":"property \"bar\" validation failed: wrong type: expected integer, got string","output":{"foo":"quux","bar":"quux"}}]},
+{"schema":{"type":"array"},"tests":[
+{"input":[],"valid":true,"output":[]},
+{"input":{},"valid":true,"output":{}},
+{"input":["foo","bar"],"valid":true,"output":["foo","bar"]},
+{"input":{"answer":42},"valid":false,"err":"wrong type: expected array, got table","output":{"answer":42}}]},
+{"schema":{"type":"object"},"tests":[
+{"input":[],"valid":true,"output":[]},
+{"input":{},"valid":true,"output":{}},
+{"input":["foo","bar"],"valid":false,"err":"wrong type: expected object, got table","output":["foo","bar"]},
+{"input":{"answer":42},"valid":true,"output":{"answer":42}}]},
+{"schema":{"properties":{"foo":{"type":"integer"}},"required":["foo"]},"tests":[
+{"input":[],"valid":false,"err":"property \"foo\" is required","output":[]},
+{"input":{},"valid":false,"err":"property \"foo\" is required","output":{}}]},
+{"schema":{"format":"email"},"tests":[
+{"input":"foo@bar.com","valid":true,"output":"foo@bar.com"},
+{"input":"foo#bar.com","valid":false,"err":"expect valid email format but got: foo#bar.com","output":"foo#bar.com"}]},
+{"schema":{"format":"ipv4"},"tests":[
+{"input":"127.0.0.1","valid":true,"output":"127.0.0.1"},
+{"input":"127.0.0.-1","valid":false,"err":"expect valid ipv4 format but got: 127.0.0.-1","output":"127.0.0.-1"},
+{"input":"127.0.0.320","valid":false,"err":"expect valid ipv4 format but got: 127.0.0.320","output":"127.0.0.320"},
+{"input":"127.0.0.1.1","valid":false,"err":"expect valid ipv4 format but got: 127.0.0.1.1","output":"127.0.0.1.1"},
+{"input":"127.0.0","valid":false,"err":"expect valid ipv4 format but got: 127.0.0","output":"127.0.0"}]},
+{"schema":{"format":"ipv6"},"tests":[
+{"input":"::1","valid":true,"output":"::1"},
+{"input":"1::","valid":true,"output":"1::"},
+{"input":"1::1","valid":true,"output":"1::1"},
+{"input":"fe80::1","valid":true,"output":"fe80::1"},
+{"input":"fe80::fe80","valid":true,"output":"fe80::fe80"},
+{"input":"fe80:fe80:fe80:fe80:fe80:fe80:fe80:fe80","valid":true,"output":"fe80:fe80:fe80:fe80:fe80:fe80:fe80:fe80"},
+{"input":"fe80:fe80:fe80:fe80:fe80:fe80:fe80:fe80:1","valid":false,"err":"expect valid ipv6 format but got: fe80:fe80:fe80:fe80:fe80:fe80:fe80:fe80:1","output":"fe80:fe80:fe80:fe80:fe80:fe80:fe80:fe80:1"},
+{"input":"g::","valid":false,"err":"expect valid ipv6 format but got: g::","output":"g::"},
+{"input":"","valid":false,"err":"expect valid ipv6 format but got: ","output":""}]},
+{"schema":{"format":"hostname"},"tests":[
+{"input":"local host","valid":false,"err":"expect valid hostname format but got: local host","output":"local host"}]},
+{"schema":{"format":"uuid"},"tests":[
+{"input":"550e8400-e29b-41d4-a716-446655440000","valid":true,"output":"550e8400-e29b-41d4-a716-446655440000"},
+{"input":"550E8400-E29B-41D4-A716-446655440000","valid":true,"output":"550E8400-E29B-41D4-A716-446655440000"},
+{"input":"550e8400e29b41d4a716446655440000","valid":false,"err":"expect valid uuid format but got: 550e8400e29b41d4a716446655440000","output":"550e8400e29b41d4a716446655440000"},
+{"input":"550e8400-e29b-41d4-a716","valid":false,"err":"expect valid uuid format but got: 550e8400-e29b-41d4-a716","output":"550e8400-e29b-41d4-a716"},
+{"input":"550e8400-e29b-41d4-a716-44665544000g","valid":false,"err":"expect valid uuid format but got: 550e8400-e29b-41d4-a716-44665544000g","output":"550e8400-e29b-41d4-a716-44665544000g"},
+{"input":123,"valid":true,"output":123}]},
+{"schema":{"format":"date"},"tests":[
+{"input":"2024-01-15","valid":true,"output":"2024-01-15"},
+{"input":"2024-12-31","valid":true,"output":"2024-12-31"},
+{"input":"2024-13-01","valid":false,"err":"expect valid date format but got: 2024-13-01","output":"2024-13-01"},
+{"input":"2024-01-00","valid":false,"err":"expect valid date format but got: 2024-01-00","output":"2024-01-00"},
+{"input":"2024-01-32","valid":false,"err":"expect valid date format but got: 2024-01-32","output":"2024-01-32"},
+{"input":"01-15-2024","valid":false,"err":"expect valid date format but got: 01-15-2024","output":"01-15-2024"},
+{"input":20240115,"valid":true,"output":20240115}]},
+{"schema":{"format":"date-time"},"tests":[
+{"input":"2024-01-15T10:30:00Z","valid":true,"output":"2024-01-15T10:30:00Z"},
+{"input":"2024-01-15T10:30:00+08:00","valid":true,"output":"2024-01-15T10:30:00+08:00"},
+{"input":"2024-01-15T10:30:00-05:00","valid":true,"output":"2024-01-15T10:30:00-05:00"},
+{"input":"2024-01-15T10:30:00.123Z","valid":true,"output":"2024-01-15T10:30:00.123Z"},
+{"input":"2024-01-15t10:30:00z","valid":true,"output":"2024-01-15t10:30:00z"},
+{"input":"2024-01-15","valid":false,"err":"expect valid date-time format but got: 2024-01-15","output":"2024-01-15"},
+{"input":"2024-01-15T10:30:00","valid":false,"err":"expect valid date-time format but got: 2024-01-15T10:30:00","output":"2024-01-15T10:30:00"},
+{"input":"2024-01-15T25:30:00Z","valid":false,"err":"expect valid date-time format but got: 2024-01-15T25:30:00Z","output":"2024-01-15T25:30:00Z"},
+{"input":123,"valid":true,"output":123}]},
+{"schema":{"format":"uri"},"tests":[
+{"input":"https://example.com","valid":true,"output":"https://example.com"},
+{"input":"https://example.com/path/to/resource","valid":true,"output":"https://example.com/path/to/resource"},
+{"input":"mailto:user@example.com","valid":true,"output":"mailto:user@example.com"},
+{"input":"urn:isbn:0451450523","valid":true,"output":"urn:isbn:0451450523"},
+{"input":"example.com","valid":false,"err":"expect valid uri format but got: example.com","output":"example.com"},
+{"input":"1http://example.com","valid":false,"err":"expect valid uri format but got: 1http://example.com","output":"1http://example.com"},
+{"input":"http","valid":false,"err":"expect valid uri format but got: http","output":"http"},
+{"input":"foo:","valid":true,"output":"foo:"},
+{"input":"http://exa mple.com","valid":false,"err":"expect valid uri format but got: http://exa mple.com","output":"http://exa mple.com"},
+{"input":123,"valid":true,"output":123}]},
+{"schema":{"multipleOf":0.01,"type":"number"},"tests":[
+{"input":1.1299999999999999,"valid":true,"output":1.1299999999999999},
+{"input":0.01,"valid":true,"output":0.01},
+{"input":100.05,"valid":true,"output":100.05},
+{"input":1.1312,"valid":false,"err":"expected 1.1312 to be a multiple of 0.01","output":1.1312},
+{"input":0.014999999999999999,"valid":false,"err":"expected 0.015 to be a multiple of 0.01","output":0.014999999999999999}]},
+{"schema":{"multipleOf":3,"type":"number"},"tests":[
+{"input":9,"valid":true,"output":9},
+{"input":10,"valid":false,"err":"expected 10 to be a multiple of 3","output":10}]},
+{"schema":{"multipleOf":1000000000.5,"type":"number"},"tests":[
+{"input":2000000001,"valid":true,"output":2000000001},
+{"input":1000000000.55,"valid":false,"err":"expected 1000000000.55 to be a multiple of 1000000000.5","output":1000000000.55}]},
+{"schema":{"properties":{"foo/bar":{"type":"integer"},"bar":{"$ref":"#/properties/foo%2fbar"}}},"tests":[
+{"input":{"bar":3},"valid":true,"output":{"bar":3}},
+{"input":{"bar":true},"valid":false,"err":"property \"bar\" validation failed: wrong type: expected integer, got boolean","output":{"bar":true}}]},
+{"schema":{"definitions":{"array_schema":{"items":[{"type":"integer"},{"type":"string"}]}},"items":[{"$ref":"#/definitions/array_schema/items/1"},{"$ref":"#/definitions/array_schema/items/0"}]},"tests":[
+{"input":["foo",2],"valid":true,"output":["foo",2]},
+{"input":[1,"foo"],"valid":false,"err":"failed to validate item 1: wrong type: expected string, got number","output":[1,"foo"]}]},
+{"schema":{},"tests":[
+{"input":1,"valid":true,"output":1},
+{"input":1.1000000000000001,"valid":true,"output":1.1000000000000001},
+{"input":"foo","valid":true,"output":"foo"},
+{"input":{"foo":"bar"},"valid":true,"output":{"foo":"bar"}},
+{"input":[3.1415000000000002],"valid":true,"output":[3.1415000000000002]},
+{"input":false,"valid":true,"output":false},
+{"input":null,"valid":true,"output":null}]},
+{"schema":{"properties":{"foo":{"type":"integer"}},"type":"object"},"tests":[
+{"input":{"foo":42},"valid":true,"output":{"foo":42}},
+{"input":{"foo":"bar"},"valid":false,"err":"property \"foo\" validation failed: wrong type: expected integer, got string","output":{"foo":"bar"}},
+{"input":["foo",42],"valid":false,"err":"wrong type: expected object, got table","output":["foo",42]}]},
+{"schema":{"properties":{"foo":{"type":"integer"},"bar":{"type":"string"}},"required":["foo"]},"tests":[
+{"input":42,"valid":true,"output":42},
+{"input":[],"valid":false,"err":"property \"foo\" is required","output":[]}]},
+{"schema":{"type":"object","additionalProperties":true},"tests":[
+{"input":{"foo":"bar"},"valid":true,"output":{"foo":"bar"}}]},
+{"schema":{"type":"table"},"tests":[
+{"input":{},"valid":true,"output":{}},
+{"input":[],"valid":true,"output":[]},
+{"input":[1,2,3],"valid":true,"output":[1,2,3]},
+{"input":{"foo":"bar"},"valid":true,"output":{"foo":"bar"}},
+{"input":42,"valid":false,"err":"wrong type: expected table, got number","output":42}]},
+{"schema":{"required":["foo"],"type":"table","properties":{"foo":{"type":"integer"}},"additionalProperties":false},"tests":[
+{"input":{"foo":42},"valid":true,"output":{"foo":42}},
+{"input":{"foo":42,"bar":false},"valid":false,"err":"additional properties forbidden, found bar","output":{"foo":42,"bar":false}},
+{"input":{"foo":"bar"},"valid":false,"err":"property \"foo\" validation failed: wrong type: expected integer, got string","output":{"foo":"bar"}},
+{"input":{},"valid":false,"err":"property \"foo\" is required","output":{}}]}
+]
