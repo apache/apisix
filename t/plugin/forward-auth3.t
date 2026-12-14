@@ -303,3 +303,58 @@ GET /variant-omitted
 join("", map { "X-Filler-$_: v\n" } 1 .. 120) . "X_User_ID: injected-value\n"
 --- response_body_unlike eval
 qr/x.user.id/i
+
+
+
+=== TEST 10: setup route with two spellings of one header in upstream_headers
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+            local code, body = t("/apisix/admin/routes/6", ngx.HTTP_PUT, {
+                plugins = {
+                    ["forward-auth"] = {
+                        uri = "http://127.0.0.1:1984/auth-with-id",
+                        upstream_headers = {"X-User-ID", "X_User_ID"}
+                    },
+                    ["serverless-pre-function"] = {
+                        phase = "rewrite",
+                        functions = {
+                            [[return function(conf, ctx)
+                                local _ = ctx.var.http_x_user_id
+                            end]]
+                        }
+                    },
+                    ["serverless-post-function"] = {
+                        phase = "access",
+                        functions = {
+                            [[return function(conf, ctx)
+                                require("apisix.core").response.exit(200, {
+                                    headers = ngx.req.get_headers(0),
+                                    var = ctx.var.http_x_user_id,
+                                })
+                            end]]
+                        }
+                    }
+                },
+                upstream_id = "u1",
+                uri = "/variant-both"
+            })
+            ngx.say(body)
+        }
+    }
+--- response_body
+passed
+
+
+
+=== TEST 11: the auth response value is kept and the cached variable is refreshed
+--- request
+GET /variant-both
+--- more_headers
+X-User-ID: injected-value
+X_User_ID: injected-value
+--- response_body_like eval
+qr/"x-user-id":"verified-id".*"var":"verified-id"|"var":"verified-id".*"x-user-id":"verified-id"/
+--- response_body_unlike eval
+qr/injected-value|x_user_id/
