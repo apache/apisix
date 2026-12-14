@@ -882,3 +882,69 @@ X-Wolf-Nickname: administrator
 GET /t
 --- response_body eval
 "nil,nil,nil,foo"
+
+
+
+=== TEST 29: configure key-auth before Wolf on a route echoing every header
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+            local code, body = t('/apisix/admin/routes/1',
+                ngx.HTTP_PUT,
+                [[{
+                    "plugins": {
+                        "multi-auth": {
+                            "auth_plugins": [
+                                {
+                                    "key-auth": {}
+                                },
+                                {
+                                    "wolf-rbac": {
+                                        "header_prefix": "X-Wolf-"
+                                    }
+                                }
+                            ]
+                        },
+                        "serverless-post-function": {
+                            "phase": "access",
+                            "functions": [
+                                "return function() require(\"apisix.core\").response.exit(200, ngx.req.get_headers(0)); end"
+                            ]
+                        }
+                    },
+                    "upstream": {
+                        "nodes": {
+                            "127.0.0.1:1980": 1
+                        },
+                        "type": "roundrobin"
+                    },
+                    "uri": "/hello"
+                }]]
+            )
+
+            if code >= 300 then
+                ngx.status = code
+            end
+            ngx.say(body)
+        }
+    }
+--- request
+GET /t
+--- response_body
+passed
+
+
+
+=== TEST 30: underscore spellings of Wolf headers are cleared when key-auth succeeds first
+--- request
+GET /hello
+--- more_headers
+apikey: auth-one
+X_Wolf_UserId: forged
+x_wolf_USERNAME: forged
+X-Wolf_Nickname: forged
+--- response_body_like eval
+qr/"x-consumer-username":"foo"/
+--- response_body_unlike eval
+qr/forged/
