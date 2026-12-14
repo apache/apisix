@@ -1554,6 +1554,17 @@ route 2 deleted: rule set freed unless its configuration is alive: true, rule se
 
             -- the build runs, its result is only collected after the release
             waf.hold_builds("hold-65")
+            -- the build starts on the worker, which must not wait for it
+            local coraza = require("resty.coraza")
+            local build_start, longest_start = coraza.build_start, 0
+            coraza.build_start = function(...)
+                ngx.update_time()
+                local start = ngx.now()
+                local job, err = build_start(...)
+                ngx.update_time()
+                longest_start = math.max(longest_start, ngx.now() - start)
+                return job, err
+            end
             rules[#rules + 1] = waf.marker_rule("hold-65", 10065)
             waf.etcd_route(2, {directives = waf.crs(unpack(rules))}, {uri = "/hello1"})
             for _ = 1, 200 do
@@ -1604,6 +1615,7 @@ route 2 deleted: rule set freed unless its configuration is alive: true, rule se
             ngx.say("/hello1 ", res1.status, " ", res1.headers["X-WAF-status"])
             running = false
             ngx.thread.wait(ticker)
+            ngx.say("build started under 0.2 s: ", longest_start < 0.2)
             ngx.say("longest stall under 0.2 s: ", max_gap < 0.2)
             require("lib.test_admin").test("/apisix/admin/routes/2", ngx.HTTP_DELETE)
         }
@@ -1611,6 +1623,7 @@ route 2 deleted: rule set freed unless its configuration is alive: true, rule se
 --- response_body
 /hello 200 detected, /hello1 still waiting: true
 /hello1 200 detected
+build started under 0.2 s: true
 longest stall under 0.2 s: true
 
 
