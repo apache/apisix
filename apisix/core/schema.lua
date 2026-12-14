@@ -19,12 +19,11 @@
 --
 -- @module core.schema
 
-local jsonschema = require('jsonschema')
+local jsonschema = require("apisix.native.jsonschema")
 local lrucache = require("apisix.core.lrucache")
 local schema_def = require("apisix.schema_def")
 local cached_validator = lrucache.new({count = 1000, ttl = 0})
 local pcall = pcall
-local require = require
 local error = error
 
 local _M = {
@@ -35,15 +34,13 @@ local _M = {
 }
 
 
+-- Secret references, `$secret://` and `$env://`, are resolved after the
+-- configuration is validated, so the checks of a string field that holds
+-- one are skipped.
+local validator_opts = {secret_refs = true}
+
 local function create_validator(schema)
-    -- local code = jsonschema.generate_validator_code(schema, opts)
-    -- local file2=io.output("/tmp/2.txt")
-    -- file2:write(code)
-    -- file2:close()
-    local secret = require("apisix.secret")
-    local ok, res = pcall(jsonschema.generate_validator, schema, {
-        skip_validation = secret.is_secret_ref,
-    })
+    local ok, res = pcall(jsonschema.generate_validator, schema, validator_opts)
     if ok then
         return res
     end

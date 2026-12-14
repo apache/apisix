@@ -49,12 +49,14 @@ local tag_schema = {
     minLength = 1,
     maxLength = 200,
     -- Tags must follow the Datadog tag format:
-    --   - `^[\p{L}]`: Must start with any kind of Unicode letter.
+    --   - `^\p{L}`: Must start with any kind of Unicode letter.
     --   - `[\p{L}\p{N}_.:/-]*`: Followed by Unicode letters (\p{L}), numbers (\p{N}),
     --     or the allowed special characters (underscore, hyphen, colon,
     --     period, and slash).
-    --   - `(?<!:)$`: Must not end with a colon.
-    pattern = [[^[\p{L}][\p{L}\p{N}_.:/-]*(?<!:)$]]
+    --   - `[\p{L}\p{N}_./-]`: Must not end with a colon. The pattern has no
+    --     lookbehind assertion, which the linear-time regex engine of
+    --     apisix-jsonschema does not support.
+    pattern = [[^\p{L}(?:[\p{L}\p{N}_.:/-]*[\p{L}\p{N}_./-])?$]]
 }
 
 local schema = {
