@@ -508,7 +508,10 @@ created: 1
             lru_get("key", "ver", create_obj)
             ngx.sleep(0.3)
             ngx.say("stale gen: ", lru_get("key", "ver", create_obj).gen)
-            ngx.sleep(1.5)
+            local deadline = ngx.now() + 5
+            repeat
+                ngx.sleep(0.1)
+            until created >= 2 or ngx.now() > deadline
             ngx.say("gen after removal: ", lru_get("key", "ver", create_obj).gen)
             ngx.sleep(1.5)
             ngx.say("created: ", created)
@@ -522,7 +525,7 @@ gen after removal: 3
 created: 3
 --- error_log
 removed stale obj for key key: object deleted
---- timeout: 6
+--- timeout: 10
 
 
 
@@ -547,7 +550,10 @@ removed stale obj for key key: object deleted
             local obj = lru_get("key", "ver", create_obj)
             ngx.sleep(0.3)
             lru_get("key", "ver", create_obj)
-            ngx.sleep(3.5)
+            local deadline = ngx.now() + 8
+            repeat
+                ngx.sleep(0.1)
+            until created >= 4 or ngx.now() > deadline
             ngx.say("stale item served: ", lru_get("key", "ver", create_obj) == obj)
             ngx.say("retried: ", created >= 4)
         }
@@ -563,7 +569,7 @@ qr/failed to refresh stale obj for key key, keep serving it: upstream unavailabl
 failed to refresh stale obj for key key, keep serving it: upstream unavailable
 --- no_error_log
 [error]
---- timeout: 6
+--- timeout: 12
 
 
 
@@ -594,7 +600,27 @@ failed to refresh stale obj for key key, keep serving it: upstream unavailable
             lru_get("key", "v1", create_obj, "v1")
             -- replaced synchronously before the refresh runs
             local obj = lru_get("key", "v2", create_obj, "v2")
-            ngx.sleep(1.5)
+
+            -- a stale item queued now is refreshed in the same pass as the
+            -- v1 refresh, had it still been pending
+            local probe = core.lrucache.new({
+                ttl = 0.1, count = 8, invalid_stale = true, refresh_stale = true,
+            })
+            local probe_refreshed = false
+            local function create_probe()
+                if ngx.get_phase() == "timer" then
+                    probe_refreshed = true
+                end
+                return {}
+            end
+            probe("probe", nil, create_probe)
+            ngx.sleep(0.15)
+            probe("probe", nil, create_probe)
+            local deadline = ngx.now() + 5
+            repeat
+                ngx.sleep(0.1)
+            until probe_refreshed or ngx.now() > deadline
+            ngx.say("refresh timer ran: ", probe_refreshed)
             ngx.say("created: ", created)
             -- v2 has expired by now: this lookup queues a refresh of v2, which
             -- only fails and so cannot remove anything
@@ -604,8 +630,9 @@ failed to refresh stale obj for key key, keep serving it: upstream unavailable
 --- request
 GET /t
 --- response_body
+refresh timer ran: true
 created: 2
 replacement kept: true
 --- no_error_log
 removed stale obj
---- timeout: 5
+--- timeout: 10
