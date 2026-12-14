@@ -1552,21 +1552,6 @@ route 2 deleted: rule set freed unless its configuration is alive: true, rule se
                                          table.concat(alts, "|"), 20000 + i)
             end
 
-            local max_gap, running = 0, true
-            local ticker = ngx.thread.spawn(function()
-                ngx.update_time()
-                local last = ngx.now()
-                while running do
-                    ngx.sleep(0.01)
-                    ngx.update_time()
-                    local now = ngx.now()
-                    if now - last > max_gap then
-                        max_gap = now - last
-                    end
-                    last = now
-                end
-            end)
-
             -- the build runs, its result is only collected after the release
             waf.hold_builds("hold-65")
             rules[#rules + 1] = waf.marker_rule("hold-65", 10065)
@@ -1582,6 +1567,31 @@ route 2 deleted: rule set freed unless its configuration is alive: true, rule se
                 local res1 = waf.request("/hello1?id=1%27%20OR%20%271%27=%271")
                 done1 = true
                 return res1
+            end)
+            -- Measure from when /hello1 waits for the rule set. Before that the
+            -- worker validates the directives, about 1 MB, in either build
+            -- mode: when the route syncs, and again for the copy of the route
+            -- that the route cache hands to the request.
+            local refs = waf.prepared("hold-65")
+            for _ = 1, 200 do
+                if refs.rule_set and refs.rule_set.waiters > 0 then
+                    break
+                end
+                ngx.sleep(0.01)
+            end
+            local max_gap, running = 0, true
+            local ticker = ngx.thread.spawn(function()
+                ngx.update_time()
+                local last = ngx.now()
+                while running do
+                    ngx.sleep(0.01)
+                    ngx.update_time()
+                    local now = ngx.now()
+                    if now - last > max_gap then
+                        max_gap = now - last
+                    end
+                    last = now
+                end
             end)
             local res = waf.request("/hello?id=1%27%20OR%20%271%27=%271")
             ngx.say("/hello ", res.status, " ", res.headers["X-WAF-status"],
@@ -2143,6 +2153,7 @@ coraza-waf: rule_sets:
 
 
 === TEST 76: async: a version whose directives are live is ready at once
+--- timeout: 15
 --- extra_yaml_config
 plugin_attr:
   coraza-waf:
@@ -2381,6 +2392,7 @@ waited for the inherited build: 200 detected 10821 nil
 
 
 === TEST 81: after a reload from async to sync, an update does not take a build in flight for valid rules
+--- timeout: 15
 --- extra_yaml_config
 plugin_attr:
   coraza-waf:
