@@ -74,6 +74,26 @@ local count = 1
 ngx.say(count)
 ```
 
+### Return an Early Response
+
+The Lua chunk returns a function when the plugin loads it. When that function runs during `rewrite`, `access`, or `before_proxy`, it can return an HTTP status code and a response body to end the request before proxying. If the function returns no values, the plugin runs the next function in the list.
+
+For example, apply this `serverless-pre-function` configuration to a route that accepts both `GET` and `POST`.
+
+```json
+{
+  "phase": "access",
+  "functions": [
+    "return function() if ngx.var.request_method == \"POST\" then return 403, \"POST is disabled\" end end",
+    "return function() ngx.log(ngx.WARN, \"continued request\") end"
+  ]
+}
+```
+
+A `POST` request receives `403` with the body `POST is disabled`. The second function never runs. A `GET` request logs `continued request` and continues through the remaining plugins.
+
+In `header_filter`, `body_filter`, and `log`, returning a status and body stops later functions in the same list but does not send a new HTTP response.
+
 ## Examples
 
 :::note

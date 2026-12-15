@@ -74,6 +74,26 @@ local count = 1
 ngx.say(count)
 ```
 
+### 提前返回响应
+
+插件加载 Lua 代码块时，代码块需要返回一个函数。在 `rewrite`、`access` 或 `before_proxy` 阶段执行该函数时，可以返回 HTTP 状态码和响应体，在请求转发到上游之前结束请求。如果函数没有返回值，插件会继续执行列表中的下一个函数。
+
+例如，在同时允许 `GET` 和 `POST` 请求的路由上，为 `serverless-pre-function` 插件添加以下配置。
+
+```json
+{
+  "phase": "access",
+  "functions": [
+    "return function() if ngx.var.request_method == \"POST\" then return 403, \"POST is disabled\" end end",
+    "return function() ngx.log(ngx.WARN, \"continued request\") end"
+  ]
+}
+```
+
+对于 `POST` 请求，网关返回状态码 `403` 和响应体 `POST is disabled`，并跳过第二个函数。对于 `GET` 请求，第二个函数会记录 `continued request`，网关随后继续执行其余插件。
+
+在 `header_filter`、`body_filter` 和 `log` 阶段，返回状态码和响应体会跳过同一列表中的后续函数，但不会发送新的 HTTP 响应。
+
 ## 示例
 
 :::note
