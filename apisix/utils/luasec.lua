@@ -29,12 +29,21 @@ local _M = {}
 
 
 -- Match a certificate against a server name the way nginx ngx_ssl_check_host
--- does for the cosocket sslhandshake: an IP literal only against the IP
--- address SANs, any other name against the DNS SANs (or the CN without them).
+-- does for the cosocket sslhandshake: an IPv4 literal or a bracketed IPv6
+-- literal only against the IP address SANs, any other name against the DNS
+-- SANs (or the CN without them).
 function _M.check_host(cert, server_name)
+    local ip
+    local ipv6 = server_name:match("^%[(.+)%]$")
+    if ipv6 then
+        ip = ipmatcher.parse_ipv6(ipv6) and ipv6
+    else
+        ip = ipmatcher.parse_ipv4(server_name) and server_name
+    end
+
     local ok
-    if ipmatcher.parse_ipv4(server_name) or ipmatcher.parse_ipv6(server_name) then
-        ok = C.X509_check_ip_asc(cert.ctx, server_name, 0)
+    if ip then
+        ok = C.X509_check_ip_asc(cert.ctx, ip, 0)
     else
         ok = C.X509_check_host(cert.ctx, server_name, #server_name, 0, nil)
     end

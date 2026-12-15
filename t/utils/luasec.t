@@ -28,6 +28,7 @@ __DATA__
 --- http_config
     server {
         listen 127.0.0.1:6443 ssl;
+        listen [::1]:6443 ssl;
         ssl_certificate ../../certs/mtls_server_ip_san.crt;
         ssl_certificate_key ../../certs/mtls_server_ip_san.key;
         return 200;
@@ -55,6 +56,8 @@ __DATA__
 
             local cases = {
                 {6443, "mtls_server_ip_san.crt", "127.0.0.1"},
+                {6443, "mtls_server_ip_san.crt", "[::1]"},
+                {6443, "mtls_server_ip_san.crt", "::1"},
                 {6444, "mtls_server_ip_cn.crt", "127.0.0.1"},
                 {6445, "mtls_server.crt", "admin.apisix.dev"},
                 {6445, "mtls_server.crt", "127.0.0.1"},
@@ -64,7 +67,8 @@ __DATA__
                 local port, file, name = case[1], case[2], case[3]
 
                 local sock = ngx.socket.tcp()
-                assert(sock:connect("127.0.0.1", port))
+                local addr = name:find(":", 1, true) and "[::1]" or "127.0.0.1"
+                assert(sock:connect(addr, port))
                 local sess, err = sock:sslhandshake(nil, name, true)
                 sock:close()
 
@@ -82,6 +86,8 @@ __DATA__
 GET /t
 --- response_body
 mtls_server_ip_san.crt 127.0.0.1: cosocket ok, check_host ok
+mtls_server_ip_san.crt [::1]: cosocket ok, check_host ok
+mtls_server_ip_san.crt ::1: cosocket certificate host mismatch, check_host certificate host mismatch
 mtls_server_ip_cn.crt 127.0.0.1: cosocket certificate host mismatch, check_host certificate host mismatch
 mtls_server.crt admin.apisix.dev: cosocket ok, check_host ok
 mtls_server.crt 127.0.0.1: cosocket certificate host mismatch, check_host certificate host mismatch
