@@ -119,6 +119,35 @@ function _M.etcd_route(id, waf_conf, opts)
 end
 
 
+-- Waits until no rule set of the configurations in this worker is being
+-- built, as an async build finishes a while after its configuration reaches
+-- the worker. Raises an error after timeout seconds, by default 1.5: with
+-- wait_config_sync() of lib.test_admin, inside the 5s a test block gets by
+-- default.
+function _M.wait_builds(timeout)
+    ngx.update_time()
+    local deadline = ngx.now() + (timeout or 1.5)
+    local prepared = package.loaded["apisix.plugins.coraza-waf.state"].prepared
+    while true do
+        local building
+        for _, p in pairs(prepared) do
+            if p.rule_set and p.rule_set.state == "building" then
+                building = true
+                break
+            end
+        end
+        if not building then
+            return
+        end
+        ngx.update_time()
+        if ngx.now() >= deadline then
+            error("the rule sets of this worker were not built")
+        end
+        ngx.sleep(0.01)
+    end
+end
+
+
 -- the coraza-waf stats of the Control API, from the worker of this test
 function _M.stats()
     local http = require("resty.http")
@@ -196,6 +225,19 @@ function _M.prepared(pattern)
         end
     end
     return refs
+end
+
+
+-- Whether a configuration table whose directives contain pattern is alive,
+-- from the state of the plugin. A route can have more than one such table
+-- (prepared() returns one of them), and each keeps the rule set alive.
+function _M.conf_alive(pattern)
+    for _, p in pairs(package.loaded["apisix.plugins.coraza-waf.state"].prepared) do
+        if p.directives and p.directives:find(pattern, 1, true) then
+            return true
+        end
+    end
+    return false
 end
 
 
