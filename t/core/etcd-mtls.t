@@ -303,7 +303,6 @@ deployment:
 --- init_by_lua_block
     local apisix = require("apisix")
     apisix.http_init()
-    local etcd = require("apisix.core.etcd")
 --- config
     location /t {
         return 200;
