@@ -30,11 +30,16 @@ local next           = next
 local setmetatable   = setmetatable
 local rawget         = rawget
 local rawset         = rawset
+local pcall          = pcall
+local ngx_now        = ngx.now
+local ngx_timer_at   = ngx.timer.at
 local consumers
 
 
 local _M = {
     version = 0.3,
+    -- seconds from an attempt to resolve a consumer secret ref to its next fetch
+    SECRET_REFRESH_INTERVAL = 300,
 }
 
 local function remove_etcd_prefix(key)
@@ -95,6 +100,10 @@ end
 -- Applying changes never yields, so no lookup sees a half-applied index. An
 -- auth conf holding a secret ref is left out of the key map and queued; the
 -- queue of a plugin is resolved by a lookup that misses in its map.
+-- SECRET_REFRESH_INTERVAL after each attempt to resolve it, a secret ref is
+-- fetched again in a background timer started by the next lookup: a value
+-- rotated in the backend is picked up, a failed resolution is retried, and a
+-- failed refresh keeps the previous value.
 local sync_index
 local mark_dirty
 local plugin_count
@@ -117,6 +126,8 @@ do
     local owners = {}
     local pending = {}       -- plugin name -> { eid -> true }, secret refs not resolved yet
     local secret_eids = {}   -- eid -> true, entries holding a secret ref in a keyed auth_conf
+    local next_refresh       -- earliest due time of a secret ref, may be early
+    local refreshing = false
     local dirty, dirty_n, dirty_overflow = {}, 0, false  -- eid -> item last passed to the filter
     local seen_values, seen_version, seen_secret_ver
 
@@ -229,9 +240,23 @@ do
     end
 
 
+    local function schedule_refresh(entry, name)
+        local due = ngx_now() + _M.SECRET_REFRESH_INTERVAL
+        entry.due[name] = due
+        if not next_refresh or due < next_refresh then
+            next_refresh = due
+        end
+    end
+
+
     -- auth_conf is either the entry's own conf, free of secret refs, or a
     -- resolved copy of it
     local function commit_key(eid, entry, name, auth_conf)
+        local fetched = auth_conf ~= entry.item.value.plugins[name]
+        if fetched then
+            schedule_refresh(entry, name)
+        end
+
         local key_attr = key_attrs[name]
         local key_value = auth_conf[key_attr]
         -- fail closed: skip if the credential is unset or an unresolved secret ref,
@@ -241,7 +266,7 @@ do
                            "', skipping consumer: ", entry.name)
             return
         end
-        if auth_conf ~= entry.item.value.plugins[name] then
+        if fetched then
             if secret.has_secret_ref(auth_conf) then
                 core.log.error("failed to resolve secret reference in consumer auth ",
                                "credential, skipping consumer: ", entry.name)
@@ -320,6 +345,7 @@ do
         end
         entry.keys = {}
         entry.resolved = {}
+        entry.due = {}
         secret_eids[eid] = nil
     end
 
@@ -358,7 +384,7 @@ do
             return
         end
 
-        local entry = {item = item, keys = {}, resolved = {}}
+        local entry = {item = item, keys = {}, resolved = {}, due = {}}
         if is_credential_etcd_key(eid) then
             entry.name = get_consumer_name_from_credential_etcd_key(eid)
             entry.cred_id = get_credential_id_from_etcd_key(eid)
@@ -448,6 +474,7 @@ do
 
 
     local resolve_pending
+    local start_refresh
 
     local function build_kv(name, key_attr)
         key_attrs[name] = key_attr
@@ -467,6 +494,7 @@ do
             local entry = entries[eid]
             entry.keys[name] = nil
             entry.resolved[name] = nil
+            entry.due[name] = nil
             index_key(eid, entry, name)
         end
     end
@@ -508,6 +536,10 @@ do
         if name and key_attrs[name] ~= key_attr then
             build_kv(name, key_attr)
         end
+
+        if next_refresh and not refreshing and ngx_now() >= next_refresh then
+            start_refresh()
+        end
     end
 
 
@@ -545,6 +577,84 @@ do
             end
         end
         return true
+    end
+
+
+    -- Fetches again the secret refs that are due. Like a miss, it keeps a
+    -- result only if the entry, its consumer and the secrets config are
+    -- unchanged; unlike a config change, a failure keeps the old value.
+    local function refresh_due()
+        sync_index()
+        local now = ngx_now()
+        local jobs, n = {}, 0
+        for eid in pairs(secret_eids) do
+            local entry = entries[eid]
+            for name, due in pairs(entry.due) do
+                if due <= now then
+                    n = n + 1
+                    jobs[n] = {eid = eid, entry = entry, parent = entry.parent, name = name,
+                               due = due, resolved = entry.resolved[name]}
+                end
+            end
+        end
+
+        for i = 1, n do
+            local job = jobs[i]
+            local eid, entry, name = job.eid, job.entry, job.name
+            local secret_ver = secret_version()
+            -- may yield on a secret backend
+            local auth_conf = secret.fetch_secrets(entry.item.value.plugins[name], false)
+            sync_index()
+            if entries[eid] == entry and entry.parent == job.parent
+               and entry.due[name] == job.due and entry.resolved[name] == job.resolved
+               and secret_version() == secret_ver
+            then
+                local key = entry.keys[name]
+                if key ~= nil and (auth_conf[key_attrs[name]] == nil
+                                   or secret.has_secret_ref(auth_conf))
+                then
+                    core.log.error("failed to refresh secret reference in consumer auth ",
+                                   "credential, keeping the previous value: ", entry.name)
+                    schedule_refresh(entry, name)
+                else
+                    if key ~= nil then
+                        remove_owner(name, key, eid)
+                    end
+                    -- indexes an entry whose earlier resolution failed
+                    commit_key(eid, entry, name, auth_conf)
+                end
+            end
+        end
+
+        next_refresh = nil
+        for eid in pairs(secret_eids) do
+            for _, due in pairs(entries[eid].due) do
+                if not next_refresh or due < next_refresh then
+                    next_refresh = due
+                end
+            end
+        end
+    end
+
+
+    local function refresh(premature)
+        if not premature then
+            local ok, err = pcall(refresh_due)
+            if not ok then
+                core.log.error("failed to refresh consumer secret references: ", err)
+            end
+        end
+        refreshing = false
+    end
+
+
+    function start_refresh()
+        refreshing = true
+        local ok, err = ngx_timer_at(0, refresh)
+        if not ok then
+            refreshing = false
+            core.log.error("failed to start the consumer secret refresh: ", err)
+        end
     end
 
 

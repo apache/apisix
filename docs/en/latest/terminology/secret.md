@@ -50,7 +50,7 @@ Secret references (`$secret://...`, `$env://...`, `$ENV://...`) can be used in t
 
 - **Plugin configurations**: Any string field in any plugin configuration. Secret references are automatically resolved at runtime in `plugin.filter()` before the plugin executes.
 - **SSL certificates**: The `cert`, `key`, `certs`, and `keys` fields in SSL resources. Secret references are resolved during TLS handshake, including stream (L4) TLS mode.
-- **Consumer auth configurations**: Any string field in consumer authentication plugin configurations (e.g., `key-auth`, `jwt-auth`). Secret references are resolved when a request first looks up the consumer, and again after the consumer, its credential or the Secret configuration changes. Until a reference resolves, the consumer cannot authenticate with it.
+- **Consumer auth configurations**: Any string field in consumer authentication plugin configurations (e.g., `key-auth`, `jwt-auth`). Secret references are resolved when a request first looks up the consumer, and again after the consumer, its credential or the Secret configuration changes. Until a reference resolves, the consumer cannot authenticate with it. 300 seconds after each attempt to resolve a reference, the next lookup of a consumer also fetches it again in the background: a value rotated in the secret manager takes effect, a reference that failed to resolve is retried, and if fetching an already resolved value fails, the previous value keeps working until the next attempt.
 
 :::tip
 
