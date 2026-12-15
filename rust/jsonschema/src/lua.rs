@@ -35,17 +35,6 @@ pub(crate) fn literal(n: f64) -> Option<f64> {
     lua::tonumber(number(n).as_bytes()).filter(|n| n.is_finite())
 }
 
-/// `string.format("%d", n)` of LuaJIT on x86-64: the number truncated
-/// towards zero, or the smallest 64-bit integer when it does not fit.
-pub(crate) fn integer(n: f64) -> i64 {
-    const LIMIT: f64 = 9_223_372_036_854_775_808.0;
-    if (-LIMIT..LIMIT).contains(&n) {
-        n as i64
-    } else {
-        i64::MIN
-    }
-}
-
 /// `string.format("%q", s)` of LuaJIT 2.1: a double-quoted string, with
 /// `"`, `\` and newlines escaped by a backslash, and the other control
 /// characters as decimal escapes, of three digits when a digit follows.
@@ -261,17 +250,6 @@ mod tests {
         assert_eq!(q(b"\x80\xff"), "\"\u{fffd}\u{fffd}\"");
         assert_eq!(q(b""), "\"\"");
         assert_eq!(q(b"\x1f0"), "\"\\0310\"");
-    }
-
-    #[test]
-    fn integer_is_luajit_percent_d() {
-        assert_eq!(integer(1.5), 1);
-        assert_eq!(integer(-1.5), -1);
-        assert_eq!(integer(-0.0), 0);
-        assert_eq!(integer(1e20), i64::MIN);
-        assert_eq!(integer(f64::NAN), i64::MIN);
-        assert_eq!(integer(f64::INFINITY), i64::MIN);
-        assert_eq!(integer(-9_223_372_036_854_775_808.0), i64::MIN);
     }
 
     #[test]

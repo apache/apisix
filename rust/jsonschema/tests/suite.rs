@@ -17,134 +17,295 @@
 
 //! The test cases of jsonschema 0.9.13: drafts 4, 6 and 7 of the official
 //! JSON Schema Test Suite, optional tests included, at the revision that it
-//! pins, and its own cases (tests/suite/import.py). Each case must give the
-//! result of jsonschema 0.9.13 (tests/parity/generate.lua): the same
-//! validity, the same message and the same defaults, except where this
-//! library differs on purpose.
+//! pins, and its own cases (tests/suite/import.py). Each case must be valid,
+//! or not, as its test says, except where APISIX keeps what jsonschema
+//! 0.9.13 does (`EXCEPTIONS`). Where jsonschema 0.9.13 gives the same
+//! validity, the message and the defaults must be its own, as
+//! tests/parity/generate.lua records them.
 
 mod common;
 
 use apisix_jsonschema::{Json, Options};
-use common::{cases, run, Case, Outcome};
+use common::{cases, run, run_with, Case, Outcome};
 
 const SUITE: &str = include_str!("suite/suite.json");
 const SUITE_RESULTS: &str = include_str!("parity/suite.results.json");
+const REMOTES: &str = include_str!("suite/remotes.json");
 const EXTRA: &str = include_str!("suite/extra.json");
 const EXTRA_RESULTS: &str = include_str!("parity/extra.results.json");
 
-/// What this library gives where it differs from jsonschema 0.9.13 on
-/// purpose.
-enum Differs {
-    /// The `valid` of the official suite: jsonschema 0.9.13 raises a Lua
-    /// error, while validating or while compiling.
-    Official,
-    /// This validity, where jsonschema 0.9.13 raises a Lua error.
-    Valid(bool),
-    /// This message: the result of jsonschema depends on the order of an
-    /// internal table, which is random in each LuaJIT process.
+/// What a case of `EXCEPTIONS` gives.
+enum Except {
+    /// What jsonschema 0.9.13 gives, and not what the test says.
+    Lua,
+    /// The schema does not compile, with this message.
+    Compile(&'static str),
+    /// What the test says, and this message: that of jsonschema depends on
+    /// the order of an internal table, which is random in each LuaJIT
+    /// process.
     Message(&'static str),
 }
 
-const DIFFERENCES: &[(&str, &str, &str, Differs)] = &[
-    // jsonschema compares the number with the boolean exclusiveMinimum or
-    // exclusiveMaximum of draft 4.
+/// The cases, by file, group and test (all the tests of the group when
+/// `None`), that `Except` checks.
+const EXCEPTIONS: &[(&str, &str, Option<&str>, Except)] = &[
+    // An empty Lua table is both an empty object and an empty array, as in
+    // jsonschema: APISIX cannot tell `{}` from `[]` in a schema written in
+    // Lua, nor in a value that does not come from lua-cjson.
     (
-        "minimum.json",
-        "exclusiveMinimum validation",
-        "above the minimum is still valid",
-        Differs::Official,
+        "type.json",
+        "object type matches objects",
+        Some("an array is not an object"),
+        Except::Lua,
     ),
     (
-        "minimum.json",
-        "exclusiveMinimum validation",
-        "boundary point is invalid",
-        Differs::Official,
+        "type.json",
+        "array type matches arrays",
+        Some("an object is not an array"),
+        Except::Lua,
     ),
     (
-        "maximum.json",
-        "exclusiveMaximum validation",
-        "below the maximum is still valid",
-        Differs::Official,
+        "minProperties.json",
+        "minProperties validation",
+        Some("ignores arrays"),
+        Except::Lua,
     ),
     (
-        "maximum.json",
-        "exclusiveMaximum validation",
-        "boundary point is invalid",
-        Differs::Official,
-    ),
-    // The same, where the maximum keeps 14 significant digits, as all the
-    // bounds of jsonschema do, and so is above the value.
-    (
-        "optional/bignum.json",
-        "float comparison with high precision",
-        "comparison works for high numbers",
-        Differs::Valid(true),
+        "required.json",
+        "required validation",
+        Some("ignores arrays"),
+        Except::Lua,
     ),
     (
-        "optional/bignum.json",
-        "float comparison with high precision on negative numbers",
-        "comparison works for very negative numbers",
-        Differs::Valid(true),
+        "contains.json",
+        "contains keyword validation",
+        Some("not array is valid"),
+        Except::Lua,
     ),
-    // jsonschema indexes the string of an `id` of draft 4 that is a fragment.
+    // Lua has one type of number: 1.0 is 1.
     (
-        "ref.json",
-        "Location-independent identifier",
-        "match",
-        Differs::Official,
+        "optional/zeroTerminatedFloats.json",
+        "some languages do not distinguish between different types of numeric value",
+        None,
+        Except::Lua,
+    ),
+    // jsonschema does not check property names against a schema of
+    // propertyNames, and this change keeps it.
+    (
+        "propertyNames.json",
+        "propertyNames validation",
+        Some("some property names invalid"),
+        Except::Lua,
+    ),
+    // Patterns are those of PCRE, as ngx.re.find() matches them, not those
+    // of ECMA 262.
+    (
+        "optional/ecmascript-regex.json",
+        "ECMA 262 regex non-compliance",
+        None,
+        Except::Lua,
     ),
     (
-        "ref.json",
-        "Location-independent identifier",
-        "mismatch",
-        Differs::Official,
+        "optional/ecmascript-regex.json",
+        "ECMA 262 regex $ does not match trailing newline",
+        None,
+        Except::Lua,
+    ),
+    (
+        "optional/ecmascript-regex.json",
+        "ECMA 262 \\D matches everything but ascii digits",
+        None,
+        Except::Lua,
+    ),
+    (
+        "optional/ecmascript-regex.json",
+        "ECMA 262 \\w matches everything but ascii letters",
+        None,
+        Except::Lua,
+    ),
+    (
+        "optional/ecmascript-regex.json",
+        "ECMA 262 \\S matches everything but ascii whitespace",
+        None,
+        Except::Lua,
+    ),
+    // Optional: formats are checked as jsonschema checks them, and
+    // contentMediaType and contentEncoding are not checked.
+    (
+        "optional/format.json",
+        "validation of host names",
+        None,
+        Except::Lua,
+    ),
+    (
+        "optional/format.json",
+        "validation of URI References",
+        None,
+        Except::Lua,
+    ),
+    (
+        "optional/format.json",
+        "format: uri-template",
+        None,
+        Except::Lua,
+    ),
+    (
+        "optional/format.json",
+        "validation of JSON-pointers (JSON String Representation)",
+        None,
+        Except::Lua,
+    ),
+    (
+        "optional/format/hostname.json",
+        "validation of host names",
+        None,
+        Except::Lua,
+    ),
+    (
+        "optional/format/idn-email.json",
+        "validation of an internationalized e-mail addresses",
+        None,
+        Except::Lua,
+    ),
+    (
+        "optional/format/idn-hostname.json",
+        "validation of internationalized host names",
+        None,
+        Except::Lua,
+    ),
+    (
+        "optional/format/iri-reference.json",
+        "validation of IRI References",
+        None,
+        Except::Lua,
+    ),
+    (
+        "optional/format/iri.json",
+        "validation of IRIs",
+        None,
+        Except::Lua,
+    ),
+    (
+        "optional/format/json-pointer.json",
+        "validation of JSON-pointers (JSON String Representation)",
+        None,
+        Except::Lua,
+    ),
+    (
+        "optional/format/regex.json",
+        "validation of regular expressions",
+        None,
+        Except::Lua,
+    ),
+    (
+        "optional/format/relative-json-pointer.json",
+        "validation of Relative JSON Pointers (RJP)",
+        None,
+        Except::Lua,
+    ),
+    (
+        "optional/format/time.json",
+        "validation of time strings",
+        None,
+        Except::Lua,
+    ),
+    (
+        "optional/format/uri-reference.json",
+        "validation of URI References",
+        None,
+        Except::Lua,
+    ),
+    (
+        "optional/format/uri-template.json",
+        "format: uri-template",
+        None,
+        Except::Lua,
+    ),
+    (
+        "optional/content.json",
+        "validation of string-encoded content based on media type",
+        None,
+        Except::Lua,
+    ),
+    (
+        "optional/content.json",
+        "validation of binary string-encoding",
+        None,
+        Except::Lua,
+    ),
+    (
+        "optional/content.json",
+        "validation of binary-encoded media type documents",
+        None,
+        Except::Lua,
     ),
     // Several required properties that are not in `properties` are missing.
     (
         "required.json",
         "required with escaped characters",
-        "object with some properties missing is invalid",
-        Differs::Message("property \"foo\\bar\" is required"),
+        Some("object with some properties missing is invalid"),
+        Except::Message("property \"foo\\bar\" is required"),
+    ),
+    // The metaschemas are external schemas, which are not fetched.
+    (
+        "definitions.json",
+        "valid definition",
+        None,
+        Except::Compile(METASCHEMA),
+    ),
+    (
+        "definitions.json",
+        "invalid definition",
+        None,
+        Except::Compile(METASCHEMA),
+    ),
+    (
+        "ref.json",
+        "remote ref, containing refs itself",
+        None,
+        Except::Compile(METASCHEMA),
     ),
 ];
 
-fn check(groups: &str, results: &str) -> usize {
+const METASCHEMA: &str =
+    "invalid schema: an external resolver is required to fetch http://json-schema.org/draft-0";
+
+fn check(groups: &str, results: &str, remotes: Option<&Json>) -> usize {
     let groups = Json::parse(groups).unwrap();
     let results = Json::parse(results).unwrap();
     let mut failures = Vec::new();
+    let mut used = vec![false; EXCEPTIONS.len()];
     let all = cases(&groups, &results);
     for case in &all {
-        let (got, same_output) = run(case, Options::default());
-        // A group of draft 4 can have the description of one of drafts 6
-        // and 7 that jsonschema validates.
-        let raises = !matches!(case.lua(), Some(Outcome::Validated { .. }));
-        let differs = DIFFERENCES.iter().find(|(file, group, test, differs)| {
-            (*file, *group, *test) == (case.file, case.group, case.test)
-                && (raises || matches!(differs, Differs::Message(_)))
+        let (got, same_output) = run_with(case, Options::default(), remotes);
+        let except = EXCEPTIONS.iter().position(|(file, group, test, _)| {
+            (*file, *group) == (case.file, case.group) && test.is_none_or(|t| t == case.test)
         });
-        let checked = match differs {
-            None => compare(case, &got, same_output),
-            Some((.., Differs::Official)) => match &got {
-                Outcome::Validated { valid, .. } if Some(*valid) == case.official => Ok(()),
-                _ => Err(format!(
-                    "got {got:?}, the official suite {:?}",
-                    case.official
-                )),
+        let checked = match except.map(|i| {
+            used[i] = true;
+            &EXCEPTIONS[i].3
+        }) {
+            Some(Except::Lua) => compare(case, &got, same_output),
+            Some(Except::Compile(message)) => match &got {
+                Outcome::Compile(err) if err.starts_with(message) => Ok(()),
+                _ => Err(format!("got {got:?}, expected {message:?}")),
             },
-            Some((.., Differs::Valid(expected))) => match &got {
-                Outcome::Validated { valid, .. } if valid == expected => Ok(()),
-                _ => Err(format!("got {got:?}, expected valid {expected}")),
-            },
-            Some((.., Differs::Message(message))) => match &got {
+            Some(Except::Message(message)) => match &got {
                 Outcome::Validated {
                     valid: false,
                     err: Some(err),
-                } if err == message => Ok(()),
+                } if case.official == Some(false) && err == message => Ok(()),
                 _ => Err(format!("got {got:?}, expected {message:?}")),
             },
+            None => follow(case, &got, same_output),
         };
         if let Err(why) = checked {
             failures.push(format!("{}: {why}", case.name()));
+        }
+    }
+    for (i, (file, group, test, _)) in EXCEPTIONS.iter().enumerate() {
+        if remotes.is_some() && !used[i] {
+            failures.push(format!("{file} / {group} / {test:?}: no such case"));
         }
     }
     assert!(
@@ -156,6 +317,23 @@ fn check(groups: &str, results: &str) -> usize {
     all.len()
 }
 
+/// A case is valid, or not, as its test says; with the message and the
+/// defaults of jsonschema 0.9.13 where it gives the same validity.
+fn follow(case: &Case<'_>, got: &Outcome, same_output: bool) -> Result<(), String> {
+    let Some(official) = case.official else {
+        return Err("no validity in the test".into());
+    };
+    match (got, case.lua()) {
+        (Outcome::Validated { valid, .. }, Some(Outcome::Validated { valid: lua, .. }))
+            if *valid == official && lua == official =>
+        {
+            compare(case, got, same_output)
+        }
+        (Outcome::Validated { valid, .. }, _) if *valid == official => Ok(()),
+        _ => Err(format!("got {got:?}, the test says valid {official}")),
+    }
+}
+
 fn compare(case: &Case<'_>, got: &Outcome, same_output: bool) -> Result<(), String> {
     let Some(lua) = case.lua() else {
         return Err(format!(
@@ -164,7 +342,7 @@ fn compare(case: &Case<'_>, got: &Outcome, same_output: bool) -> Result<(), Stri
         ));
     };
     match (&lua, got) {
-        (Outcome::Compile, Outcome::Compile) => Ok(()),
+        (Outcome::Compile(_), Outcome::Compile(_)) => Ok(()),
         (Outcome::Validated { valid: v1, err: e1 }, Outcome::Validated { valid: v2, err: e2 }) => {
             if v1 != v2 {
                 return Err(format!("valid {v2}, jsonschema {v1} ({e1:?} / {e2:?})"));
@@ -185,12 +363,13 @@ fn compare(case: &Case<'_>, got: &Outcome, same_output: bool) -> Result<(), Stri
 
 #[test]
 fn official_suite() {
-    assert_eq!(check(SUITE, SUITE_RESULTS), 948);
+    let remotes = Json::parse(REMOTES).unwrap();
+    assert_eq!(check(SUITE, SUITE_RESULTS, Some(&remotes)), 948);
 }
 
 #[test]
 fn jsonschema_cases() {
-    assert_eq!(check(EXTRA, EXTRA_RESULTS), 105);
+    assert_eq!(check(EXTRA, EXTRA_RESULTS, None), 105);
 }
 
 /// The test runners of jsonschema 0.9.13, t/draft4.lua, t/draft6.lua and

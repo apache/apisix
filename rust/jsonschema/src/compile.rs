@@ -22,7 +22,6 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use apisix_luacompat::lua as luacompat;
 use apisix_luacompat::pcre;
 use regex::bytes::Regex;
 
@@ -111,10 +110,11 @@ pub(crate) enum Additional {
     Schema(NodeId),
 }
 
-/// A bound that jsonschema compares as an integer, `%d`, and writes in a
-/// message as `%s` or `%d`.
+/// The value of `minLength`, `maxLength`, `minItems`, `maxItems`,
+/// `minProperties` or `maxProperties`: a non-negative integer, and how
+/// messages write it.
 pub(crate) struct Count {
-    pub(crate) limit: i64,
+    pub(crate) limit: u64,
     pub(crate) text: String,
 }
 
@@ -155,17 +155,19 @@ pub(crate) struct StringChecks {
     pub(crate) pattern: Option<(Regex, Vec<u8>)>,
 }
 
-/// A number of the schema as it reads back from the generated code, and as
-/// `tostring()` writes it. `None` is `inf` or `nan`, which read back as
-/// `nil`.
+/// The value of `minimum`, `maximum`, `exclusiveMinimum` or
+/// `exclusiveMaximum`, which a number is compared with exactly, and how
+/// messages write it.
 pub(crate) struct Bound {
-    pub(crate) value: Option<f64>,
+    pub(crate) value: f64,
     pub(crate) text: String,
 }
 
-pub(crate) enum MultipleOf {
-    Integer { modulus: f64, text: String },
-    Float { divisor: Option<f64>, text: String },
+/// The value of `multipleOf`: a finite number greater than 0, and how
+/// messages write it.
+pub(crate) struct MultipleOf {
+    pub(crate) divisor: f64,
+    pub(crate) text: String,
 }
 
 #[derive(Default)]
@@ -182,8 +184,6 @@ pub(crate) struct NumberChecks {
 
 pub(crate) enum EnumValue {
     Number(f64),
-    /// `inf` or `nan`, which never compare equal.
-    Never,
     Bool(bool),
     String(Box<[u8]>),
     Table(ConstValue),
@@ -281,7 +281,11 @@ fn text(s: &[u8]) -> String {
     String::from_utf8_lossy(s).into_owned()
 }
 
-pub(crate) fn compile<'a>(doc: &Doc<'a>, schema: Value<'a>) -> Result<Compiled, CompileError> {
+pub(crate) fn compile<'a>(
+    doc: &Doc<'a>,
+    schema: Value<'a>,
+    resources: &[(&[u8], Value<'a>)],
+) -> Result<Compiled, CompileError> {
     // jsonschema wraps a root that is not a table as {_org_val = schema}:
     // a boolean is that schema, nil and strings are schemas without
     // keywords, and indexing anything else is an error.
@@ -293,7 +297,7 @@ pub(crate) fn compile<'a>(doc: &Doc<'a>, schema: Value<'a>) -> Result<Compiled, 
     }
     let mut c = Compiler {
         doc,
-        store: Store::new(doc, schema)?,
+        store: Store::new(doc, schema, resources),
         nodes: Vec::new(),
         by_table: HashMap::new(),
         valid: None,
@@ -460,7 +464,7 @@ impl<'d, 'a> Compiler<'d, 'a> {
             let mut list = Vec::new();
             for value in self.ipairs(values, "enum")? {
                 list.push(match value {
-                    Value::Number(n) => lua::literal(n).map_or(EnumValue::Never, EnumValue::Number),
+                    Value::Number(n) => EnumValue::Number(n),
                     Value::Bool(b) => EnumValue::Bool(b),
                     Value::String(s) => EnumValue::String(s.into()),
                     Value::Table(_) => EnumValue::Table(self.constant(value, 0)?),
@@ -601,30 +605,28 @@ impl<'d, 'a> Compiler<'d, 'a> {
         }
     }
 
-    /// A count, which jsonschema writes into its code with `%d`, and into a
-    /// message with `%d`, when `d_text`, or `%s`. `%d` reads a string as
-    /// `tonumber()` does, and `%s` writes it as it is.
+    /// A count, which must be a non-negative integer. Messages write it as
+    /// jsonschema does: `%d` when `d_text`, or `%.14g`.
     fn count(&self, value: Value<'a>, keyword: &str, d_text: bool) -> Result<Count, CompileError> {
-        let (n, written) = match value {
-            Value::Number(n) => (n, None),
-            // A line break would end the string of the message.
-            Value::String(s) if d_text || !s.iter().any(|&b| b == b'\n' || b == b'\r') => {
-                match luacompat::tonumber(s) {
-                    Some(n) => (n, Some(s)),
-                    None => return Err(err(format!("{keyword} must be a number"))),
-                }
-            }
-            _ => return Err(err(format!("{keyword} must be a number"))),
-        };
-        let limit = lua::integer(n);
-        Ok(Count {
-            limit,
-            text: match written {
-                _ if d_text => limit.to_string(),
-                Some(s) => String::from_utf8_lossy(s).into_owned(),
-                None => lua::number(n),
-            },
-        })
+        match value {
+            Value::Number(n) if n >= 0.0 && n.fract() == 0.0 => Ok(Count {
+                // A count above u64::MAX is u64::MAX: no count reaches it.
+                limit: n as u64,
+                text: if d_text {
+                    (n as u64).to_string()
+                } else {
+                    lua::number(n)
+                },
+            }),
+            Value::Number(n) => Err(err(format!(
+                "{keyword} must be a non-negative integer, got {}",
+                lua::number(n)
+            ))),
+            other => Err(err(format!(
+                "{keyword} must be a non-negative integer, got {}",
+                other.type_name()
+            ))),
+        }
     }
 
     fn name(&self, key: Value<'a>, keyword: &str) -> Result<Box<[u8]>, CompileError> {
@@ -849,19 +851,15 @@ impl<'d, 'a> Compiler<'d, 'a> {
         }))
     }
 
-    /// A bound, which jsonschema writes into its code and its message: a
-    /// number with `%.14g`, and a string as it is, so that only a number
-    /// literal of Lua compiles.
+    /// A bound, which must be a number. Messages write it with `%.14g`, as
+    /// jsonschema does, and values are compared with the number itself.
     fn bound(&self, value: Value<'a>, keyword: &str) -> Result<Bound, CompileError> {
         match value {
-            Value::Number(n) => Ok(Bound {
-                value: lua::literal(n),
+            Value::Number(n) if !n.is_nan() => Ok(Bound {
+                value: n,
                 text: lua::number(n),
             }),
-            Value::String(s) if code_number(s).is_some() => Ok(Bound {
-                value: code_number(s),
-                text: String::from_utf8_lossy(s).into_owned(),
-            }),
+            Value::Number(_) => Err(err(format!("{keyword} must be a number, got nan"))),
             other => Err(err(format!(
                 "{keyword} must be a number, got {}",
                 other.type_name()
@@ -870,11 +868,11 @@ impl<'d, 'a> Compiler<'d, 'a> {
     }
 
     fn number_checks(&mut self, t: TableId) -> Result<Option<NumberChecks>, CompileError> {
-        let minimum = self.truthy(t, "minimum");
-        let maximum = self.truthy(t, "maximum");
-        let multiple_of = self.truthy(t, "multipleOf");
-        let exclusive_minimum = self.truthy(t, "exclusiveMinimum");
-        let exclusive_maximum = self.truthy(t, "exclusiveMaximum");
+        let minimum = self.get(t, "minimum");
+        let maximum = self.get(t, "maximum");
+        let multiple_of = self.get(t, "multipleOf");
+        let exclusive_minimum = self.get(t, "exclusiveMinimum");
+        let exclusive_maximum = self.get(t, "exclusiveMaximum");
         if minimum.is_none()
             && maximum.is_none()
             && multiple_of.is_none()
@@ -888,38 +886,34 @@ impl<'d, 'a> Compiler<'d, 'a> {
             maximum: maximum.map(|v| self.bound(v, "maximum")).transpose()?,
             ..NumberChecks::default()
         };
-        // A boolean of draft 4 makes `minimum` or `maximum` exclusive.
-        // jsonschema 0.9.13 compares the number with the boolean, which
-        // raises a Lua error.
+        // A boolean, of draft 4, makes `minimum` or `maximum` exclusive; a
+        // number, of drafts 6 and 7, is a bound of its own. Schemas without
+        // `$schema` can have either, as jsonschema allows.
         match exclusive_minimum {
-            Some(Value::Bool(true)) => number.minimum_exclusive = true,
+            Some(Value::Bool(b)) => number.minimum_exclusive = b,
             Some(v) => number.exclusive_minimum = Some(self.bound(v, "exclusiveMinimum")?),
             None => {}
         }
         match exclusive_maximum {
-            Some(Value::Bool(true)) => number.maximum_exclusive = true,
+            Some(Value::Bool(b)) => number.maximum_exclusive = b,
             Some(v) => number.exclusive_maximum = Some(self.bound(v, "exclusiveMaximum")?),
             None => {}
         }
         if let Some(value) = multiple_of {
             number.multiple_of = Some(match value {
-                Value::Number(m) if m.trunc() == m || m.is_infinite() => MultipleOf::Integer {
-                    modulus: lua::integer(m) as f64,
+                Value::Number(m) if m > 0.0 && m.is_finite() => MultipleOf {
+                    divisor: m,
                     text: lua::number(m),
                 },
-                Value::Number(m) => MultipleOf::Float {
-                    divisor: lua::literal(m),
-                    text: lua::number(m),
-                },
-                // A string is never equal to the number that math.modf()
-                // reads from it, so jsonschema divides by it, as written.
-                Value::String(s) if code_number(s).is_some() => MultipleOf::Float {
-                    divisor: code_number(s),
-                    text: String::from_utf8_lossy(s).into_owned(),
-                },
+                Value::Number(m) => {
+                    return Err(err(format!(
+                        "multipleOf must be a number greater than 0, got {}",
+                        lua::number(m)
+                    )))
+                }
                 other => {
                     return Err(err(format!(
-                        "multipleOf must be a number, got {}",
+                        "multipleOf must be a number greater than 0, got {}",
                         other.type_name()
                     )))
                 }
@@ -1005,31 +999,6 @@ impl<'d, 'a> Compiler<'d, 'a> {
             .count();
         Ok(DefaultValue::Table { entries, border })
     }
-}
-
-/// The number of a string that jsonschema writes into its code, where
-/// only a number literal of Lua, maybe negative and with spaces around it,
-/// compiles. A line break would end the string of the message.
-fn code_number(s: &[u8]) -> Option<f64> {
-    if s.iter().any(|&b| b == b'\n' || b == b'\r') {
-        return None;
-    }
-    let s = s.trim_ascii();
-    let (negative, literal) = match s.strip_prefix(b"-") {
-        Some(rest) => (true, rest),
-        None => (false, s),
-    };
-    // A literal starts with a digit, or with a dot and a digit: not with a
-    // sign or a space, and it is not "inf" or "nan", which tonumber() reads.
-    let starts = match literal {
-        [d, ..] if d.is_ascii_digit() => true,
-        [b'.', d, ..] => d.is_ascii_digit(),
-        _ => false,
-    };
-    if !starts {
-        return None;
-    }
-    luacompat::tonumber(literal).map(|n| if negative { -n } else { n })
 }
 
 /// A pattern, as `ngx.re.find(subject, pattern, "jo")` compiles it.

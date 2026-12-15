@@ -24,8 +24,8 @@ use std::collections::hash_map::Entry;
 use std::collections::HashMap;
 
 use crate::compile::{
-    Additional, Checks, Compiled, ConstValue, Contains, Count, DefaultValue, Dependency, EnumValue,
-    Items, JsonType, MultipleOf, Node, NodeId, NumberChecks, ObjectChecks,
+    Additional, Bound, Checks, Compiled, ConstValue, Contains, Count, DefaultValue, Dependency,
+    EnumValue, Items, JsonType, Node, NodeId, NumberChecks, ObjectChecks,
 };
 use crate::lua;
 use crate::value::{Doc, Insert, Key, TableId, Value};
@@ -152,7 +152,7 @@ impl<'a> Validator<'_, 'a> {
 
         if let (Some(string), Value::String(s)) = (&checks.string, value) {
             if string.min_length.is_some() || string.max_length.is_some() {
-                let c = lua::utf8_len(s) as i64;
+                let c = lua::utf8_len(s) as u64;
                 if let Some(min) = &string.min_length {
                     if c < min.limit {
                         let m =
@@ -411,13 +411,13 @@ impl<'a> Validator<'_, 'a> {
             properties = self.doc.table(t).len();
         }
         if let Some(min) = &object.min_properties {
-            if (properties as i64) < min.limit {
+            if (properties as u64) < min.limit {
                 let m = format!("expect object to have at least {} properties", min.text);
                 return Err(m.into_bytes());
             }
         }
         if let Some(max) = &object.max_properties {
-            if (properties as i64) > max.limit {
+            if (properties as u64) > max.limit {
                 let m = format!("expect object to have at most {} properties", max.text);
                 return Err(m.into_bytes());
             }
@@ -452,7 +452,7 @@ impl<'a> Validator<'_, 'a> {
     fn array(&mut self, array: &'a crate::compile::ArrayChecks, t: TableId) -> Result {
         let count = |limit: &Count| limit.limit;
         if array.min_items.is_some() || array.max_items.is_some() {
-            let items = self.doc.table(t).border() as i64;
+            let items = self.doc.table(t).border() as u64;
             if let Some(min) = &array.min_items {
                 if items < count(min) {
                     let m = format!("expect array to have at least {} items", min.text);
@@ -553,7 +553,6 @@ impl<'a> Validator<'_, 'a> {
     fn enum_equal(&self, value: Value<'a>, candidate: &EnumValue) -> bool {
         match candidate {
             EnumValue::Number(n) => value.raw_equal(&Value::Number(*n)),
-            EnumValue::Never => false,
             EnumValue::Bool(b) => matches!(value, Value::Bool(v) if v == *b),
             EnumValue::String(s) => matches!(value, Value::String(v) if v == &**s),
             EnumValue::Table(c) => deep_equal_const(self.doc, value, c, &mut Vec::new()),
@@ -667,21 +666,13 @@ fn type_matches(ty: JsonType, value: Value<'_>, kind: Option<u8>) -> bool {
 }
 
 fn number_checks(number: &NumberChecks, n: f64) -> Result {
-    let range =
-        |bound: &Option<crate::compile::Bound>, fails: fn(f64, f64) -> bool, words: &str| {
-            let Some(bound) = bound else {
-                return Ok(());
-            };
-            let Some(limit) = bound.value else {
-                // The bound reads back as nil in the generated code.
-                return fail(b"attempt to compare number with nil");
-            };
-            if fails(n, limit) {
-                let m = format!("expected {} to be {words} {}", lua::number(n), bound.text);
-                return Err(m.into_bytes());
-            }
-            Ok(())
-        };
+    let range = |bound: &Option<Bound>, fails: fn(f64, f64) -> bool, words: &str| match bound {
+        Some(bound) if fails(n, bound.value) => {
+            let m = format!("expected {} to be {words} {}", lua::number(n), bound.text);
+            Err(m.into_bytes())
+        }
+        _ => Ok(()),
+    };
     if number.minimum_exclusive {
         range(&number.minimum, |n, l| n <= l, "greater than")?;
     } else {
@@ -695,24 +686,70 @@ fn number_checks(number: &NumberChecks, n: f64) -> Result {
     }
     range(&number.exclusive_maximum, |n, l| n >= l, "smaller than")?;
     if let Some(multiple) = &number.multiple_of {
-        let (fails, text) = match multiple {
-            MultipleOf::Integer { modulus, text } => (lua_mod(n, *modulus) != 0.0, text),
-            MultipleOf::Float { divisor, text } => {
-                let Some(divisor) = divisor else {
-                    return fail(b"attempt to perform arithmetic on a nil value");
-                };
-                let quotient = n / divisor;
-                let rounded = (quotient + 0.5).floor();
-                let tolerance = 1e-12 * if rounded == 0.0 { 1.0 } else { rounded.abs() };
-                ((quotient - rounded).abs() > tolerance, text)
-            }
-        };
-        if fails {
-            let m = format!("expected {} to be a multiple of {text}", lua::number(n));
+        if !is_multiple(n, multiple.divisor) {
+            let m = format!(
+                "expected {} to be a multiple of {}",
+                lua::number(n),
+                multiple.text
+            );
             return Err(m.into_bytes());
         }
     }
     Ok(())
+}
+
+/// The digits and the exponent of the shortest decimal number that reads
+/// back as `x`, a finite number greater than 0: `x` is `digits * 10^exp`.
+fn decimal(x: f64) -> (u64, i32) {
+    let written = format!("{x:e}");
+    let (mantissa, exp) = written.split_once('e').unwrap_or((&written, "0"));
+    let exp: i32 = exp.parse().unwrap_or(0);
+    let (int, frac) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    // At most 17 significant digits: a u64 holds them.
+    let digits = format!("{int}{frac}").parse().unwrap_or(0);
+    (digits, exp - frac.len() as i32)
+}
+
+/// Whether `n` is a multiple of `m`, a finite number greater than 0, as
+/// JSON Schema defines it: `n / m` is an integer. JSON numbers are decimal,
+/// so a number that is not an integer is the shortest decimal number that
+/// reads back as it: 0.3 is a multiple of 0.1, though `0.3 / 0.1` gives
+/// 2.9999999999999996.
+pub(crate) fn is_multiple(n: f64, m: f64) -> bool {
+    if n == 0.0 {
+        return true;
+    }
+    if !n.is_finite() {
+        return false;
+    }
+    if n.fract() == 0.0 && m.fract() == 0.0 {
+        // The remainder of two integers is exact.
+        return n % m == 0.0;
+    }
+    let (a, p) = decimal(n.abs());
+    let (b, q) = decimal(m);
+    let (a, b) = (u128::from(a), u128::from(b));
+    if p >= q {
+        // n / m = a * 10^(p - q) / b: b divides a * 10^(p - q). Both are
+        // below 10^17, so the products below stay under 10^34.
+        let (mut rest, mut power, mut exp) = (a % b, 10 % b, p - q);
+        while exp > 0 {
+            if exp & 1 == 1 {
+                rest = rest * power % b;
+            }
+            power = power * power % b;
+            exp >>= 1;
+        }
+        rest == 0
+    } else {
+        // n / m = a / (b * 10^(q - p)): a, below 10^17, is a multiple of
+        // b * 10^(q - p).
+        u32::try_from(q - p)
+            .ok()
+            .and_then(|e| 10u128.checked_pow(e))
+            .and_then(|power| b.checked_mul(power))
+            .is_some_and(|d| a % d == 0)
+    }
 }
 
 /// `deepeq()` of two values of a document. `seen` pairs the tables already
@@ -793,5 +830,38 @@ pub(crate) fn deep_equal_const(
         // Functions, userdata and threads of the schema are not those of the
         // value.
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn multiples_are_decimal() {
+        for (n, m, multiple) in [
+            (10.0, 2.0, true),
+            (7.0, 2.0, false),
+            (-10.0, 2.0, true),
+            (0.0, 0.3, true),
+            (4.5, 1.5, true),
+            (35.0, 1.5, false),
+            (0.0075, 0.0001, true),
+            (0.00751, 0.0001, false),
+            (0.3, 0.1, true),
+            (0.30000000000000004, 0.1, false),
+            (19.99, 0.01, true),
+            (1e308, 0.5, true),
+            (1e308, 0.123456789, false),
+            (12391239123.0, 1e-8, true),
+            (2.5, 2.0, false),
+            (1e-300, 1e300, false),
+            (1e300, 1e-300, true),
+            (9007199254740993.0, 3.0, false),
+            (f64::INFINITY, 2.0, false),
+            (f64::NAN, 2.0, false),
+        ] {
+            assert_eq!(is_multiple(n, m), multiple, "{n} / {m}");
+        }
     }
 }

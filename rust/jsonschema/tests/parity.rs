@@ -38,48 +38,77 @@ enum Differs {
     Compile,
 }
 
-const DIFFERENCES: &[(&str, &str, Differs)] = &[
+/// The cases, by group and test (all the tests of the group when `None`),
+/// where this library differs from jsonschema 0.9.13.
+const DIFFERENCES: &[(&str, Option<&str>, Differs)] = &[
     // jsonschema reads a property name that looks like a number, or that
     // holds %XX or ~0 and ~1, as a path into the schema, and fails to find
     // it.
     (
         "property names that look like numbers",
-        "numeric name",
+        Some("numeric name"),
         Differs::Valid(Some(
             r#"property "1" validation failed: wrong type: expected string, got number"#,
         )),
     ),
     (
         "property names that look like numbers",
-        "status",
+        Some("status"),
         Differs::Valid(Some(
             r#"property "200" validation failed: wrong type: expected integer, got string"#,
         )),
     ),
     (
         "property names with escapes",
-        "percent",
+        Some("percent"),
         Differs::Valid(Some(
             r#"property "a%41" validation failed: wrong type: expected string, got number"#,
         )),
     ),
     (
         "property names with escapes",
-        "tilde",
+        Some("tilde"),
         Differs::Valid(Some(
             r#"property "b~1c" validation failed: wrong type: expected string, got number"#,
         )),
     ),
     // jsonschema calls ipairs() on a value that is not a table.
-    ("contains schema", "number", Differs::Valid(None)),
-    ("contains schema", "string", Differs::Valid(None)),
+    ("contains schema", Some("number"), Differs::Valid(None)),
+    ("contains schema", Some("string"), Differs::Valid(None)),
     // A pattern that PCRE rejects never matches in jsonschema.
-    ("invalid pattern", "compile", Differs::Compile),
-    // jsonschema writes a string bound into its code, as code: a string that
-    // is not a number literal compiles, and raises an error when it
-    // validates.
-    ("minimum string", "compile", Differs::Compile),
-    ("bound inf string", "compile", Differs::Compile),
+    ("invalid pattern", Some("compile"), Differs::Compile),
+    // JSON Schema: the values of minimum, maximum, exclusiveMinimum,
+    // exclusiveMaximum and multipleOf are numbers, and multipleOf is greater
+    // than 0; those of minLength, maxLength, minItems, maxItems,
+    // minProperties and maxProperties are non-negative integers. jsonschema
+    // writes them into the code that it generates, which reads strings and
+    // fractions too.
+    ("numbers given as strings", None, Differs::Compile),
+    ("minimum string", None, Differs::Compile),
+    ("bound inf string", None, Differs::Compile),
+    ("multipleOf zero string", None, Differs::Compile),
+    ("multipleOf zero", None, Differs::Compile),
+    ("multipleOf negative", None, Differs::Compile),
+    ("fractional min properties", None, Differs::Compile),
+    ("fractional lengths", None, Differs::Compile),
+    // JSON Schema compares numbers as they are; jsonschema keeps 14
+    // significant digits of the numbers of the schema.
+    (
+        "number formats in messages",
+        Some("c rounded bound"),
+        Differs::Valid(Some(
+            r#"property "c" validation failed: expected 0.33333333333333 to be at least 0.33333333333333"#,
+        )),
+    ),
+    ("enum rounds numbers", Some("exact"), Differs::Valid(None)),
+    (
+        "enum rounds numbers",
+        Some("rounded"),
+        Differs::Valid(Some("matches none of the enum values")),
+    ),
+    // An $id with a URI is a base URI, and names the schema; jsonschema
+    // supports a fragment only.
+    ("absolute $id", None, Differs::Valid(None)),
 ];
 
 fn options(case: &Case<'_>, groups: &Json) -> Options {
@@ -106,14 +135,14 @@ fn parity_with_jsonschema() {
     let mut used = vec![false; DIFFERENCES.len()];
     for case in &all {
         let (got, same_output) = run(case, options(case, &groups));
-        let differs = DIFFERENCES
-            .iter()
-            .position(|(group, test, _)| (*group, *test) == (case.group, case.test));
+        let differs = DIFFERENCES.iter().position(|(group, test, _)| {
+            *group == case.group && test.is_none_or(|t| t == case.test)
+        });
         let checked = match differs {
             Some(i) => {
                 used[i] = true;
                 match (&DIFFERENCES[i].2, &got) {
-                    (Differs::Compile, Outcome::Compile) => Ok(()),
+                    (Differs::Compile, Outcome::Compile(_)) => Ok(()),
                     (Differs::Valid(None), Outcome::Validated { valid: true, .. }) => Ok(()),
                     (
                         Differs::Valid(Some(m)),
@@ -133,7 +162,7 @@ fn parity_with_jsonschema() {
     }
     for (i, (group, test, _)) in DIFFERENCES.iter().enumerate() {
         if !used[i] {
-            failures.push(format!("{group} / {test}: no such case"));
+            failures.push(format!("{group} / {test:?}: no such case"));
         }
     }
     assert!(
@@ -153,7 +182,7 @@ fn compare(case: &Case<'_>, got: &Outcome, same_output: bool) -> Result<(), Stri
         ));
     };
     match (&lua, got) {
-        (Outcome::Compile, Outcome::Compile) => Ok(()),
+        (Outcome::Compile(_), Outcome::Compile(_)) => Ok(()),
         (Outcome::Validated { valid: v1, err: e1 }, Outcome::Validated { valid: v2, err: e2 }) => {
             if v1 != v2 {
                 return Err(format!("valid {v2}, jsonschema {v1} ({e1:?} / {e2:?})"));

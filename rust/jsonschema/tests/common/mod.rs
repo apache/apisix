@@ -28,8 +28,8 @@ pub const DECODE: JsonOptions = JsonOptions { array_mt: true };
 /// What a test gives.
 #[derive(Debug, PartialEq)]
 pub enum Outcome {
-    /// The schema does not compile.
-    Compile,
+    /// The schema does not compile, with this message.
+    Compile(String),
     /// The value is valid, or not, with the message.
     Validated { valid: bool, err: Option<String> },
 }
@@ -65,8 +65,8 @@ impl Case<'_> {
     /// What jsonschema 0.9.13 gives, or `None` when it raises a Lua error
     /// while validating.
     pub fn lua(&self) -> Option<Outcome> {
-        if self.result.get("compile").is_some() {
-            return Some(Outcome::Compile);
+        if let Some(message) = self.result.get("compile") {
+            return Some(Outcome::Compile(text(message)));
         }
         if self.result.get("raise").is_some() {
             return None;
@@ -123,11 +123,23 @@ pub fn cases<'j>(groups: &'j Json, results: &'j Json) -> Vec<Case<'j>> {
 /// What apisix-jsonschema gives, and whether its value after validation is
 /// the `output` of jsonschema.
 pub fn run(case: &Case<'_>, options: Options) -> (Outcome, bool) {
+    run_with(case, options, None)
+}
+
+/// [`run`], where `$ref` can also refer to `remotes`, the schemas of
+/// tests/suite/remotes.json by their URI.
+pub fn run_with(case: &Case<'_>, options: Options, remotes: Option<&Json>) -> (Outcome, bool) {
     let mut schema_doc = Doc::new();
     let schema_value = schema_doc.add_json(case.schema, DECODE);
-    let schema = match Schema::compile(&schema_doc, schema_value, options) {
+    let mut resources = Vec::new();
+    for remote in remotes.and_then(Json::as_array).unwrap_or_default() {
+        let uri = remote.get("uri").and_then(Json::as_str).unwrap();
+        let value = schema_doc.add_json(remote.get("schema").unwrap(), DECODE);
+        resources.push((uri.as_bytes(), value));
+    }
+    let schema = match Schema::compile_with(&schema_doc, schema_value, options, &resources) {
         Ok(schema) => schema,
-        Err(_) => return (Outcome::Compile, false),
+        Err(e) => return (Outcome::Compile(e.to_string()), false),
     };
     let mut doc = Doc::new();
     let value = doc.add_json(case.data, DECODE);

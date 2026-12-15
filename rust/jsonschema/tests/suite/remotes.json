@@ -1,0 +1,7 @@
+[
+{"uri":"http://localhost:1234/folder/folderInteger.json","schema":{"type":"integer"}},
+{"uri":"http://localhost:1234/integer.json","schema":{"type":"integer"}},
+{"uri":"http://localhost:1234/name-defs.json","schema":{"$defs":{"orNull":{"anyOf":[{"type":"null"},{"$ref":"#"}]}},"type":"string"}},
+{"uri":"http://localhost:1234/name.json","schema":{"definitions":{"orNull":{"anyOf":[{"type":"null"},{"$ref":"#"}]}},"type":"string"}},
+{"uri":"http://localhost:1234/subSchemas.json","schema":{"integer":{"type":"integer"},"refToInteger":{"$ref":"#/integer"}}}
+]

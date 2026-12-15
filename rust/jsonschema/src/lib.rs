@@ -55,7 +55,8 @@
 //! # Compatibility
 //!
 //! Validation gives the results and the messages of jsonschema 0.9.13, the
-//! Lua library of APISIX 3.21.0, and inserts the same defaults:
+//! Lua library of APISIX 3.21.0, and inserts the same defaults, except where
+//! it follows JSON Schema and jsonschema does not (see [below](#json-schema)):
 //!
 //! - The keywords of drafts 4, 6 and 7 are read the same way in every
 //!   schema; `$schema` is ignored. The keywords are checked in the order of
@@ -73,20 +74,56 @@
 //!   schema, when it is a number, a string, a boolean or a table, as soon as
 //!   the property is checked: defaults are inserted by every subschema that
 //!   jsonschema checks, including the branches of `anyOf`, `oneOf` and
-//!   `if` that do not match, and those of a value that then fails. Numbers
-//!   of the schema keep the 14 significant digits with which jsonschema
-//!   writes them into the code that it generates.
+//!   `if` that do not match, and those of a value that then fails. A
+//!   number keeps the 14 significant digits with which jsonschema writes a
+//!   default into the code that it generates.
 //! - `items`, `propertyNames` and `contains` that are `true` or `false`
 //!   end the checks of their schema, and `propertyNames` that is a schema
 //!   is ignored. `format` checks `email`, `ipv4`, `ipv6`, `hostname`,
 //!   `uuid`, `date`, `date-time` and `uri`, as jsonschema does, and no
 //!   other format.
-//! - `$ref` refers to a part of the same schema, by a JSON pointer or a
-//!   location-independent identifier. External schemas are not fetched.
 //! - [`Options::secret_refs`] skips the checks of a string that is a secret
 //!   reference of APISIX, `$secret://` or `$env://`, where the schema has no
 //!   `type` or the type `string`, as `core.schema` of APISIX 3.21.0 does
 //!   with the `skip_validation` hook of jsonschema.
+//!
+//! # JSON Schema
+//!
+//! The numeric keywords and `$ref` follow JSON Schema, drafts 4, 6 and 7,
+//! and JSON Pointer (RFC 6901), where jsonschema does not:
+//!
+//! - `minimum`, `maximum`, `exclusiveMinimum` and `exclusiveMaximum` are
+//!   numbers, which values are compared with exactly; jsonschema compares
+//!   with 14 significant digits of them. A boolean `exclusiveMinimum` or
+//!   `exclusiveMaximum`, of draft 4, makes `minimum` or `maximum`
+//!   exclusive, where jsonschema raises a Lua error.
+//! - `multipleOf` is a number greater than 0. A number is a multiple of it
+//!   when their quotient is an integer, as the decimal numbers that they
+//!   write: 0.3 is a multiple of 0.1, though `0.3 / 0.1` is not 3 in
+//!   binary floating point.
+//! - `minLength`, `maxLength`, `minItems`, `maxItems`, `minProperties` and
+//!   `maxProperties` are non-negative integers.
+//! - Any other value of a numeric keyword makes the schema invalid.
+//!   jsonschema writes the values into the Lua code that it generates, so
+//!   there a number given as a string or a fraction works, and another
+//!   value makes the code fail to compile, raise an error, or do what the
+//!   string says.
+//! - `enum` compares numbers exactly; jsonschema keeps 14 significant
+//!   digits of them.
+//! - `$ref` is resolved against the base URI of its schema, as RFC 3986
+//!   resolves a reference. `$id`, or `id` of draft 4, sets the base URI of
+//!   a schema and its subschemas, and makes the schema a resource of that
+//!   URI; a plain-name fragment, `#name`, names the schema. Other keywords
+//!   next to `$ref` are ignored, an identifier too. The fragment of a
+//!   reference is such a name or a JSON pointer, in which an array takes
+//!   the index of an item and an object the name of a member. A reference
+//!   leads into the schema or into a resource given to
+//!   [`Schema::compile_with`]: external schemas, the metaschemas included,
+//!   are not fetched. jsonschema supports a location-independent identifier
+//!   only, and reads a reference token that looks like a number as an
+//!   index, whatever the table.
+//!
+//! # Differences
 //!
 //! This library differs from APISIX 3.21.0 where 3.21.0 depends on
 //! backtracking, on memory addresses or on errors at run time:
@@ -97,21 +134,13 @@
 //!   such as a lookaround assertion or a back reference, makes the schema
 //!   invalid; 3.21.0 accepts the schema, and the pattern never matches.
 //! - Where jsonschema raises a Lua error while it validates, the result is
-//!   that of JSON Schema: a boolean `exclusiveMinimum` or
-//!   `exclusiveMaximum` of draft 4 makes `minimum` or `maximum` exclusive,
-//!   and `contains` does not apply to a value that is not a table. Where
-//!   JSON Schema has no answer, the value fails, with a message.
+//!   that of JSON Schema: `contains` does not apply to a value that is not
+//!   a table. Where JSON Schema has no answer, the value fails, with a
+//!   message.
 //! - Where jsonschema raises a Lua error while it compiles a schema, because
 //!   of a property name that looks like a number or holds `%`, a draft 4
 //!   `id` that is a fragment, a pattern with `]]`, or a cyclic table, the
 //!   schema compiles here.
-//! - jsonschema writes the numbers of keywords into the Lua code that it
-//!   generates, so a number given as a string works there: a count, such
-//!   as `minLength`, read as `tonumber()` reads it, and a bound or
-//!   `multipleOf`, read as a number literal of Lua. Such strings work here
-//!   too. Any other value of the wrong type makes the schema invalid, where
-//!   jsonschema writes it into its code as code: the code then fails to
-//!   compile, raises an error, or does what the string says.
 //! - When several required properties that are not in `properties` are
 //!   missing, the first one of `required` is reported; 3.21.0 reports the
 //!   first in the order of an internal table.
@@ -164,8 +193,21 @@ impl Schema {
         schema: Value<'a>,
         options: Options,
     ) -> Result<Self, CompileError> {
+        Self::compile_with(doc, schema, options, &[])
+    }
+
+    /// Compiles the schema `schema` of `doc`, where `$ref` can also refer to
+    /// `resources`, schemas of `doc` by their URI. External schemas are not
+    /// fetched: APISIX gives none, and the tests give the remote schemas of
+    /// the JSON Schema Test Suite.
+    pub fn compile_with<'a>(
+        doc: &Doc<'a>,
+        schema: Value<'a>,
+        options: Options,
+        resources: &[(&[u8], Value<'a>)],
+    ) -> Result<Self, CompileError> {
         Ok(Self {
-            compiled: compile::compile(doc, schema)?,
+            compiled: compile::compile(doc, schema, resources)?,
             options,
         })
     }

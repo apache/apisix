@@ -15,28 +15,33 @@
 // limitations under the License.
 //
 
-//! `$ref` and the identifiers of a schema, as `jsonschema.store` of
-//! jsonschema 0.9.13 resolves them.
+//! `$ref` and the identifiers of a schema, as JSON Schema drafts 4, 6 and 7
+//! define them, with fragments that are JSON pointers (RFC 6901).
 //!
-//! The root of a schema has the URI of its `id`, or `root:`. A subschema
-//! whose `id` (draft 4) is a URL starts a new root, with that URL resolved
-//! against the URI of its root. `$id` (drafts 6 and 7) must have a
-//! fragment, which is an alias of its schema, as an `id` that is only a
-//! fragment is. A `$ref` is resolved against the URI of the root of the
-//! schema that holds it; the fragment is an alias of that root, or a JSON
-//! pointer into the schema of the URI. External schemas are not fetched.
+//! A schema in a place where a keyword takes a schema can have an
+//! identifier, `$id`, or `id` of draft 4. One with a URI makes the schema a
+//! resource of that URI, resolved against the base URI (RFC 3986), and the
+//! base URI of its subschemas; one with a plain-name fragment, `#name`,
+//! names the schema in its resource. The base URI of the root is `root:`,
+//! unless the root has an identifier. A `$ref` is resolved against the base
+//! URI of its schema, whose other keywords, an identifier included, are
+//! ignored. Its target is a resource of the schema, or one given with it:
+//! external schemas are not fetched. Its fragment is a plain name, or a
+//! JSON pointer into the resource, where an array takes the index of an
+//! item and an object the name of a member.
 
-use std::collections::{HashMap, HashSet};
-
-use apisix_luacompat::lua as luajit;
+use std::collections::HashMap;
 
 use crate::error::CompileError;
 use crate::lua;
-use crate::value::{Doc, TableId, Value};
+use crate::value::{Doc, Table, TableId, Value};
 
-/// The deepest nesting of tables that the walk enters, and the longest
+/// The deepest nesting of schemas that the walk enters, and the longest
 /// chain of references.
 const MAX_DEPTH: usize = 200;
+
+/// The base URI of a schema without an identifier.
+const ROOT: &[u8] = b"root:";
 
 fn err(message: impl Into<String>) -> CompileError {
     CompileError::new(message)
@@ -173,201 +178,192 @@ fn split_fragment(uri: &[u8]) -> (&[u8], Option<&[u8]>) {
     }
 }
 
-/// `urlunescape()` of the store: `%XX`, then `~0` and `~1`.
-fn unescape(part: &[u8]) -> Vec<u8> {
+/// Decodes the `%XX` of a URI (RFC 3986).
+fn percent_decode(s: &[u8]) -> Vec<u8> {
     let hex = |b: u8| char::from(b).to_digit(16).map(|d| d as u8);
-    let mut decoded = Vec::with_capacity(part.len());
+    let mut out = Vec::with_capacity(s.len());
     let mut i = 0;
-    while i < part.len() {
-        if let (b'%', Some(&a), Some(&b)) = (part[i], part.get(i + 1), part.get(i + 2)) {
+    while i < s.len() {
+        if let (b'%', Some(&a), Some(&b)) = (s[i], s.get(i + 1), s.get(i + 2)) {
             if let (Some(a), Some(b)) = (hex(a), hex(b)) {
-                decoded.push(a << 4 | b);
+                out.push(a << 4 | b);
                 i += 3;
                 continue;
             }
         }
-        decoded.push(part[i]);
+        out.push(s[i]);
         i += 1;
-    }
-    let mut out = Vec::with_capacity(decoded.len());
-    let mut i = 0;
-    while i < decoded.len() {
-        match (decoded[i], decoded.get(i + 1)) {
-            (b'~', Some(b'0')) => {
-                out.push(b'~');
-                i += 2;
-            }
-            (b'~', Some(b'1')) => {
-                out.push(b'/');
-                i += 2;
-            }
-            (c, _) => {
-                out.push(c);
-                i += 1;
-            }
-        }
     }
     out
 }
 
-/// A step of the path to a table, for `is_schema()` of the store.
-#[derive(Clone, Copy)]
-enum Step<'a> {
-    Key(&'a [u8]),
-    Index,
+/// A reference token of a JSON pointer (RFC 6901, section 4): `~1` is `/`
+/// and `~0` is `~`. Any other `~` makes the pointer invalid.
+fn unescape_token(token: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(token.len());
+    let mut i = 0;
+    while i < token.len() {
+        if token[i] == b'~' {
+            match token.get(i + 1) {
+                Some(b'0') => out.push(b'~'),
+                Some(b'1') => out.push(b'/'),
+                _ => return None,
+            }
+            i += 2;
+        } else {
+            out.push(token[i]);
+            i += 1;
+        }
+    }
+    Some(out)
 }
 
-/// Whether a table at this path is a schema, where an `id` counts.
-fn is_schema(path: &[Step<'_>]) -> bool {
-    let key = |step: Option<&Step<'_>>, names: &[&[u8]]| matches!(step, Some(Step::Key(k)) if names.contains(k));
-    let n = path.len();
-    let parent = n.checked_sub(1).and_then(|i| path.get(i));
-    let grandparent = n.checked_sub(2).and_then(|i| path.get(i));
-    n == 0
-        || key(
-            parent,
-            &[
-                b"additionalItems",
-                b"additionalProperties",
-                b"items",
-                b"not",
-            ],
-        )
-        || (matches!(parent, Some(Step::Index))
-            && key(grandparent, &[b"items", b"allOf", b"anyOf", b"oneOf"]))
-        || key(
-            grandparent,
-            &[
-                b"properties",
-                b"patternProperties",
-                b"definitions",
-                b"dependencies",
-            ],
-        )
+/// The index of an array that a reference token gives: `0`, or digits
+/// without a leading zero (RFC 6901, section 4).
+fn array_index(token: &[u8]) -> Option<usize> {
+    if token.is_empty()
+        || (token.len() > 1 && token[0] == b'0')
+        || !token.iter().all(u8::is_ascii_digit)
+    {
+        return None;
+    }
+    std::str::from_utf8(token).ok()?.parse().ok()
 }
+
+/// Whether a table is a JSON array: lua-cjson gave it `cjson.array_mt`, or
+/// its keys are 1, 2, ... n.
+fn is_array(table: &Table<'_>) -> bool {
+    table.array_mt() || (table.border() > 0 && table.len() == table.border())
+}
+
+/// The keywords that take a schema; `items` can take an array of schemas.
+const SCHEMA_KEYWORDS: &[&[u8]] = &[
+    b"additionalItems",
+    b"additionalProperties",
+    b"not",
+    b"contains",
+    b"propertyNames",
+    b"if",
+    b"then",
+    b"else",
+    b"items",
+];
+/// The keywords that take an object whose members are schemas.
+const SCHEMA_MAP_KEYWORDS: &[&[u8]] = &[
+    b"properties",
+    b"patternProperties",
+    b"definitions",
+    b"dependencies",
+];
+/// The keywords that take an array of schemas.
+const SCHEMA_ARRAY_KEYWORDS: &[&[u8]] = &[b"allOf", b"anyOf", b"oneOf"];
 
 pub(crate) struct Store<'d, 'a> {
     doc: &'d Doc<'a>,
-    /// The main root: the schema that is compiled.
-    main: Option<TableId>,
-    /// The roots by their URI.
-    roots: HashMap<Vec<u8>, TableId>,
-    /// The URI of each root.
-    uris: HashMap<TableId, Vec<u8>>,
-    /// The root of each table that the walk entered.
-    base: HashMap<TableId, TableId>,
-    /// The aliases of each root.
-    aliases: HashMap<TableId, HashMap<Vec<u8>, TableId>>,
+    /// The resources by their URI, without a fragment.
+    resources: HashMap<Vec<u8>, Value<'a>>,
+    /// The schemas with a plain-name fragment, by their URI and name.
+    anchors: HashMap<Vec<u8>, Value<'a>>,
+    /// The base URI of each schema that the walk entered, as an index into
+    /// `uris`.
+    base: HashMap<TableId, usize>,
+    uris: Vec<Vec<u8>>,
 }
 
 impl<'d, 'a> Store<'d, 'a> {
-    /// `store.new()`: walks the schema for its identifiers.
-    pub(crate) fn new(doc: &'d Doc<'a>, schema: Value<'a>) -> Result<Self, CompileError> {
+    /// Walks the schema, and the resources given with it by their URI, for
+    /// their identifiers.
+    pub(crate) fn new(
+        doc: &'d Doc<'a>,
+        schema: Value<'a>,
+        resources: &[(&[u8], Value<'a>)],
+    ) -> Self {
         let mut store = Store {
             doc,
-            main: None,
-            roots: HashMap::new(),
-            uris: HashMap::new(),
+            resources: HashMap::new(),
+            anchors: HashMap::new(),
             base: HashMap::new(),
-            aliases: HashMap::new(),
+            uris: Vec::new(),
         };
-        if let Value::Table(root) = schema {
-            store.main = Some(root);
-            let id = match doc.table(root).get_str(b"id") {
-                Some(Value::String(id)) => resolve_uri(b"", id),
-                _ => b"root:".to_vec(),
-            };
-            store.insert(root, id, &mut HashSet::new())?;
+        for &(uri, resource) in resources {
+            let uri = resolve_uri(b"", split_fragment(uri).0);
+            store.resources.insert(uri.clone(), resource);
+            store.walk(resource, uri, 0, true);
         }
-        Ok(store)
+        store.resources.insert(ROOT.to_vec(), schema);
+        store.walk(schema, ROOT.to_vec(), 0, true);
+        store
     }
 
-    fn insert(
-        &mut self,
-        root: TableId,
-        uri: Vec<u8>,
-        visited: &mut HashSet<TableId>,
-    ) -> Result<(), CompileError> {
-        if split_fragment(&uri).1.is_some_and(|f| !f.is_empty()) {
-            return Err(err("schema ids should not have fragments"));
-        }
-        self.roots.insert(uri.clone(), root);
-        self.uris.insert(root, uri);
-        self.aliases.entry(root).or_default();
-        self.walk(root, root, &mut Vec::new(), visited)
-    }
-
-    fn walk(
-        &mut self,
-        root: TableId,
-        t: TableId,
-        path: &mut Vec<Step<'a>>,
-        visited: &mut HashSet<TableId>,
-    ) -> Result<(), CompileError> {
-        if !visited.insert(t) || path.len() > MAX_DEPTH {
-            return Ok(());
+    /// Records the base URI of a schema and of its subschemas, and, when
+    /// `register`, the resources and the names that their identifiers give.
+    fn walk(&mut self, schema: Value<'a>, mut base: Vec<u8>, depth: usize, register: bool) {
+        let Value::Table(t) = schema else {
+            return;
+        };
+        if depth > MAX_DEPTH || self.base.contains_key(&t) {
+            return;
         }
         let doc = self.doc;
         let table = doc.table(t);
-        if let Some(Value::String(id)) = table.get_str(b"$id") {
-            match split_fragment(id).1 {
-                Some(fragment) => {
-                    self.aliases
-                        .entry(root)
-                        .or_default()
-                        .insert(fragment.to_vec(), t);
+        // A schema with $ref ignores its other keywords, its identifier too.
+        if !matches!(table.get_str(b"$ref"), Some(Value::String(_))) {
+            let id = match table.get_str(b"$id") {
+                Some(Value::String(id)) => Some(id),
+                _ => match table.get_str(b"id") {
+                    Some(Value::String(id)) => Some(id),
+                    _ => None,
+                },
+            };
+            if let Some(id) = id {
+                let (uri, fragment) = split_fragment(id);
+                if !uri.is_empty() {
+                    base = resolve_uri(&base, uri);
+                    if register {
+                        self.resources.entry(base.clone()).or_insert(schema);
+                    }
                 }
-                None => {
-                    return Err(err(format!(
-                        "Only location independent id is supported. Unsupported $id: {}",
-                        text(id)
-                    )))
+                match fragment {
+                    Some(name) if register && !name.is_empty() && !name.starts_with(b"/") => {
+                        let anchor = [&base[..], b"#", &percent_decode(name)].concat();
+                        self.anchors.entry(anchor).or_insert(schema);
+                    }
+                    _ => {}
                 }
             }
         }
-        if t != root && is_schema(path) {
-            if let Some(Value::String(id)) = table.get_str(b"id") {
-                match id.strip_prefix(b"#") {
-                    // An alias. jsonschema 0.9.13 raises a Lua error here,
-                    // indexing the string as a URL.
-                    Some(fragment) => {
-                        self.aliases
-                            .entry(root)
-                            .or_default()
-                            .insert(fragment.to_vec(), t);
-                    }
-                    // A new root, which the walk of this root does not
-                    // enter.
-                    None => {
-                        let base = self.uris[&root].clone();
-                        let uri = resolve_uri(&base, id);
-                        return self.insert(t, uri, visited);
-                    }
+        self.base.insert(t, self.uris.len());
+        self.uris.push(base.clone());
+
+        let each = |value: Value<'a>| -> Vec<Value<'a>> {
+            match value {
+                Value::Table(t) => doc.table(t).entries().iter().map(|(_, v)| *v).collect(),
+                _ => Vec::new(),
+            }
+        };
+        let mut children = Vec::new();
+        for keyword in SCHEMA_KEYWORDS {
+            match table.get_str(keyword) {
+                Some(Value::Table(items)) if *keyword == b"items" && is_array(doc.table(items)) => {
+                    children.extend(each(Value::Table(items)));
                 }
+                Some(sub) => children.push(sub),
+                None => {}
             }
         }
-        self.base.insert(t, root);
-        for (k, v) in table.entries() {
-            let Value::Table(child) = v else {
-                continue;
-            };
-            let step = match k {
-                Value::Number(_) => Step::Index,
-                Value::String(name) if *name != b"enum" && !name.starts_with(b"_") => {
-                    Step::Key(name)
-                }
-                _ => continue,
-            };
-            path.push(step);
-            self.walk(root, *child, path, visited)?;
-            path.pop();
+        for keyword in SCHEMA_MAP_KEYWORDS.iter().chain(SCHEMA_ARRAY_KEYWORDS) {
+            if let Some(map) = table.get_str(keyword) {
+                children.extend(each(map));
+            }
         }
-        Ok(())
+        for child in children {
+            self.walk(child, base.clone(), depth + 1, register);
+        }
     }
 
-    /// `resolve()` of the store: follows `$ref`, ignoring the other keywords
-    /// of a schema that has one.
-    pub(crate) fn resolve(&self, mut schema: Value<'a>) -> Result<Value<'a>, CompileError> {
+    /// Follows the `$ref` of a schema, and of the schema that it refers to,
+    /// ignoring the other keywords of a schema that has one.
+    pub(crate) fn resolve(&mut self, mut schema: Value<'a>) -> Result<Value<'a>, CompileError> {
         for _ in 0..=MAX_DEPTH {
             let Value::Table(t) = schema else {
                 return Ok(schema);
@@ -377,50 +373,88 @@ impl<'d, 'a> Store<'d, 'a> {
                 Some(Value::String(r)) => r,
                 Some(other) => return Err(err(format!("invalid $ref: a {}", other.type_name()))),
             };
-            let Some(main) = self.main else {
-                return Ok(schema);
-            };
-            let base = self.base.get(&t).copied().unwrap_or(main);
+            let base = self.base.get(&t).map_or(ROOT, |&i| &self.uris[i]);
             let (target, fragment) = split_fragment(reference);
-            let uri = resolve_uri(&self.uris[&base], target);
-            let Some(&root) = self.roots.get(&uri) else {
+            let uri = resolve_uri(base, target);
+            let Some(&resource) = self.resources.get(&uri) else {
                 return Err(err(format!(
                     "an external resolver is required to fetch {}",
                     text(&uri)
                 )));
             };
-            let Some(fragment) = fragment else {
-                return Ok(Value::Table(root));
+            let fragment = fragment.unwrap_or_default();
+            schema = if fragment.is_empty() {
+                resource
+            } else if fragment.starts_with(b"/") {
+                let (target, base) = self.pointer(resource, &uri, fragment)?;
+                // A pointer can lead where no keyword takes a schema, such as
+                // into an unknown keyword: the target and its subschemas
+                // have the base URI of the schema that holds them, and their
+                // identifiers name nothing.
+                if let Value::Table(t) = target {
+                    if !self.base.contains_key(&t) {
+                        self.walk(target, base, 0, false);
+                    }
+                }
+                target
+            } else {
+                let anchor = [&uri[..], b"#", &percent_decode(fragment)].concat();
+                *self
+                    .anchors
+                    .get(&anchor)
+                    .ok_or_else(|| err(format!("reference not found: {}", text(&anchor))))?
             };
-            if let Some(&alias) = self.aliases.get(&base).and_then(|a| a.get(fragment)) {
-                schema = Value::Table(alias);
-                continue;
-            }
-            schema = Value::Table(root);
-            for part in fragment.split(|&b| b == b'/').filter(|p| !p.is_empty()) {
-                let Value::Table(t) = schema else {
-                    return Err(err(format!(
-                        "attempt to index a {} value",
-                        schema.type_name()
-                    )));
-                };
-                let found = match luajit::tonumber(part) {
-                    Some(n) => self.doc.table(t).get(Value::Number(n + 1.0)),
-                    None => self.doc.table(t).get_str(&unescape(part)),
-                };
-                schema = found.ok_or_else(|| {
-                    let mut quoted = Vec::new();
-                    lua::quote(&unescape(part), &mut quoted);
-                    err(format!(
-                        "reference not found: {}#{} (at {})",
-                        text(&uri),
-                        text(fragment),
-                        text(&quoted)
-                    ))
-                })?;
-            }
         }
         Err(err("too many nested references"))
+    }
+
+    /// The value that a JSON pointer, the fragment of a URI, gives in a
+    /// resource. The pointer is split at each `/` before its `%XX` are
+    /// decoded, as RFC 3986 (section 2.4) has it: `%2F` is a `/` in a
+    /// reference token.
+    ///
+    /// Gives the value, and the base URI of the deepest schema on the way.
+    fn pointer(
+        &self,
+        resource: Value<'a>,
+        uri: &[u8],
+        pointer: &[u8],
+    ) -> Result<(Value<'a>, Vec<u8>), CompileError> {
+        let mut current = resource;
+        let mut base = uri;
+        for raw in pointer[1..].split(|&b| b == b'/') {
+            let not_found = || {
+                let mut quoted = Vec::new();
+                lua::quote(raw, &mut quoted);
+                err(format!(
+                    "reference not found: {}#{} (at {})",
+                    text(uri),
+                    text(pointer),
+                    text(&quoted)
+                ))
+            };
+            let token = unescape_token(&percent_decode(raw))
+                .ok_or_else(|| err(format!("invalid JSON pointer: {}", text(pointer))))?;
+            let Value::Table(t) = current else {
+                return Err(not_found());
+            };
+            if let Some(&i) = self.base.get(&t) {
+                base = &self.uris[i];
+            }
+            let table = self.doc.table(t);
+            let found = if is_array(table) {
+                array_index(&token).and_then(|i| table.get_int(i + 1))
+            } else {
+                table.get_str(&token)
+            };
+            current = found.ok_or_else(not_found)?;
+        }
+        if let Value::Table(t) = current {
+            if let Some(&i) = self.base.get(&t) {
+                base = &self.uris[i];
+            }
+        }
+        Ok((current, base.to_vec()))
     }
 }
 
@@ -453,7 +487,16 @@ mod tests {
     }
 
     #[test]
-    fn unescapes_pointers() {
-        assert_eq!(unescape(b"a~1b~0c%25d%2"), b"a/b~c%d%2");
+    fn reads_json_pointers() {
+        assert_eq!(percent_decode(b"a%25b%2"), b"a%b%2");
+        assert_eq!(unescape_token(b"a~1b~0c").unwrap(), b"a/b~c");
+        assert_eq!(unescape_token(b"~01").unwrap(), b"~1");
+        assert_eq!(unescape_token(b"a~2"), None);
+        assert_eq!(unescape_token(b"a~"), None);
+        assert_eq!(array_index(b"0"), Some(0));
+        assert_eq!(array_index(b"12"), Some(12));
+        assert_eq!(array_index(b"01"), None);
+        assert_eq!(array_index(b"-1"), None);
+        assert_eq!(array_index(b""), None);
     }
 }

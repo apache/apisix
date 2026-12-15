@@ -22,6 +22,8 @@
   included, at the revision that jsonschema 0.9.13 pins as a submodule. A
   group that several drafts share is written once, with the list of drafts.
   Its license, MIT, is copied to LICENSE-JSON-Schema-Test-Suite.
+- remotes.json: the schemas that the cases of the suite refer to, by their
+  URI: each file of its remotes directory, as http://localhost:1234/<path>.
 - extra.json: the JSON cases of jsonschema 0.9.13 itself, spec/extra/*.json.
   Some of them come from ljsonschema, which jsonschema forked, under the MIT
   license in LICENSE-ljsonschema.
@@ -88,6 +90,14 @@ def main():
                     index[key] = entry
                     groups.append(entry)
     dump(groups, dest / "suite.json")
+    remotes = suite_root / "remotes"
+    dump(
+        [
+            {"uri": "http://localhost:1234/" + str(path.relative_to(remotes)), "schema": load(path)}
+            for path in sorted(remotes.rglob("*.json"))
+        ],
+        dest / "remotes.json",
+    )
     # The cases are under the MIT license of JSON-Schema-Test-Suite.
     shutil.copyfile(suite_root / "LICENSE", dest / "LICENSE-JSON-Schema-Test-Suite")
 

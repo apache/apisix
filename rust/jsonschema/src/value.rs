@@ -304,7 +304,7 @@ pub struct Insert<'a> {
     pub table: TableId,
     /// The key: the name of the property.
     pub key: &'a [u8],
-    /// The default, as [`crate::Schema::default_value`] numbers them.
+    /// The default, as [`crate::Schema::defaults`] numbers them.
     pub default: usize,
 }
 
