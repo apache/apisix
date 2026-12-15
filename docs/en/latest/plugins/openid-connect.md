@@ -396,7 +396,7 @@ Cookie sessions are stored by the client and cannot normally be invalidated indi
 
 Each refresh saves the session under a new ID and sends a new cookie. With revocation, a session can be saved only once: the old cookie is readable for `session.stale_ttl` seconds, so concurrent requests keep working, and rejected afterwards. Logout revokes the presented cookie and every cookie saved from it.
 
-A logout takes effect at once on the worker that handled it, and on the others when their cached entry expires, so `revocation_cache_ttl` bounds how long a revoked session can still be accepted. Routes with the same `session.redis` settings share their cache.
+A logout takes effect at once on the worker that handled it, and on the others when their cached entry expires, so `revocation_cache_ttl` bounds how long a revoked session can still be accepted. To check Redis on every request, set both `revocation_cache_ttl` and `revocation_error_cache_ttl` to `0`. Routes with the same `session.redis` settings share their cache.
 
 Each worker caches up to 1024 lookups and 1024 store errors; `session.revocation_cache_size` sets both.
 
@@ -406,7 +406,11 @@ Requests with the same session can refresh an expired access token at once. With
 
 A request that cannot wait for the first refresh, or that finds that it failed, did not finish or has an unknown outcome, is sent to the identity provider to log in again, instead of using a refresh token that may be spent.
 
-The dictionary is local to an APISIX instance: instances that share a session cookie do not coordinate their refreshes, so send the requests of a session to the same instance. It holds the refreshed tokens for `session.stale_ttl` seconds. Its size is `nginx_config.http.lua_shared_dict.refresh` in `config.yaml`, `1m` by default.
+The dictionary holds the refreshed tokens for `session.stale_ttl` seconds. Its size is `nginx_config.http.lua_shared_dict.refresh` in `config.yaml`, `1m` by default.
+
+**Limit with several instances.** The dictionary is local to an APISIX instance, so instances that share a session cookie do not coordinate their refreshes. If two requests of a session reach different instances at once, both use the same refresh token. An identity provider that rotates refresh tokens with reuse detection then rejects the second use, or revokes the whole token family, and the user has to log in again.
+
+To reduce this, allow a short reuse (grace) period for refresh tokens at the identity provider. A few seconds cover requests that arrive together. For example, Keycloak has `Refresh Token Max Reuse` (a number of reuses, not a time) in the realm token settings once `Revoke Refresh Token` is on, and Okta, Auth0 and Amazon Cognito have a grace period or leeway for refresh token rotation. A request that uses a stale cookie long afterwards is not covered. If the identity provider has no such setting, the other option is to turn off refresh token rotation.
 
 #### Reused sessions
 

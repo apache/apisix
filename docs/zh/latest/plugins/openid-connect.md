@@ -395,7 +395,7 @@ Cookie 会话存储在客户端，APISIX 通常无法单独将其失效。要启
 
 每次刷新都会以新的会话 ID 保存会话，并发送新的 Cookie。启用吊销后，会话只能被保存一次：旧的 Cookie 在 `session.stale_ttl` 秒内仍可读取，因此并发请求可以继续工作，之后将被拒绝。登出会吊销当前提交的 Cookie，以及由它保存出的所有 Cookie。
 
-登出在处理该请求的 worker 上立即生效，在其他 worker 上则在缓存条目过期后生效，因此 `revocation_cache_ttl` 限定了已吊销的会话仍可能被接受的最长时间。使用相同 `session.redis` 配置的路由共享同一份缓存。
+登出在处理该请求的 worker 上立即生效，在其他 worker 上则在缓存条目过期后生效，因此 `revocation_cache_ttl` 限定了已吊销的会话仍可能被接受的最长时间。若要在每个请求中都检查 Redis，请将 `revocation_cache_ttl` 和 `revocation_error_cache_ttl` 都设置为 `0`。使用相同 `session.redis` 配置的路由共享同一份缓存。
 
 每个 worker 最多缓存 1024 条查询结果和 1024 条存储错误；`session.revocation_cache_size` 同时作用于两者。
 
@@ -405,7 +405,11 @@ Cookie 会话存储在客户端，APISIX 通常无法单独将其失效。要启
 
 如果请求无法等待第一次刷新完成，或发现该刷新失败、未完成或结果未知，则会被重定向到身份提供商重新登录，而不会使用可能已被消耗的刷新令牌。
 
-该字典仅在单个 APISIX 实例内有效：共享同一会话 Cookie 的多个实例不会协调各自的刷新，因此请将同一会话的请求发送到同一个实例。字典会将刷新得到的令牌保存 `session.stale_ttl` 秒。其大小由 `config.yaml` 中的 `nginx_config.http.lua_shared_dict.refresh` 设置，默认为 `1m`。
+该字典会将刷新得到的令牌保存 `session.stale_ttl` 秒。其大小由 `config.yaml` 中的 `nginx_config.http.lua_shared_dict.refresh` 设置，默认为 `1m`。
+
+**多实例的限制。** 该字典仅在单个 APISIX 实例内有效，因此共享同一会话 Cookie 的多个实例不会协调各自的刷新。如果同一会话的两个请求同时到达不同实例，两者会使用同一个刷新令牌。对于启用刷新令牌轮换和重用检测的身份提供商，第二次使用会被拒绝，或整个令牌族被吊销，用户需要重新登录。
+
+要减轻这一问题，请在身份提供商上为刷新令牌配置较短的重用（宽限）时间，几秒即可覆盖同时到达的请求。例如，Keycloak 在启用 `Revoke Refresh Token` 后，领域令牌设置中有 `Refresh Token Max Reuse`（允许重用的次数，而非时间），Okta、Auth0 和 Amazon Cognito 则为刷新令牌轮换提供宽限时间或容差。很久之后才使用过期 Cookie 的请求不在此范围内。如果身份提供商没有此类设置，另一种做法是关闭刷新令牌轮换。
 
 #### 会话复用
 
