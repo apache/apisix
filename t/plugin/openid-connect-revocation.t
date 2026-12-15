@@ -877,7 +877,7 @@ OIDC session revocation store unavailable
 
 
 
-=== TEST 13: a refresh that cannot write to the revocation store is rejected in open fail mode too
+=== TEST 13: a refresh that cannot write to the revocation store is skipped in open fail mode
 --- timeout: 60
 --- config
     location /t {
@@ -906,12 +906,10 @@ OIDC session revocation store unavailable
             local failed = res.status
             local cookie_replaced = res.headers["Set-Cookie"] ~= nil
 
-            -- the browser kept its cookie, and the store works again
-            ngx.say("failed=", failed, " cookie_replaced=", tostring(cookie_replaced),
+            -- the request went through and the browser kept its cookie, and the store works again
+            ngx.say("status=", failed, " cookie_replaced=", tostring(cookie_replaced),
                     " retried=", oidc.status(httpc, "/uri", cookie))
         }
     }
 --- response_body
-failed=503 cookie_replaced=false retried=200
---- error_log
-OIDC session revocation store unavailable
+status=200 cookie_replaced=false retried=200

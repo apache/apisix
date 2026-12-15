@@ -391,13 +391,43 @@ Cookie 会话存储在客户端，APISIX 通常无法单独将其失效。要启
 }
 ```
 
-`revocation_fail_mode` 默认为 `open`：接受无法检查的会话。`closed` 则拒绝这些会话，并拒绝会话的刷新。无论哪种模式，写入失败都会返回 `503`，因此登录和会话刷新都需要存储可用。无法写入的登出在 `closed` 模式下返回 `503` 并保留 Cookie；在 `open` 模式下记录警告、清除 Cookie 并继续。每个 worker 将查询结果缓存 `revocation_cache_ttl` 秒、存储错误缓存 `revocation_error_cache_ttl` 秒；将两者设为 `0` 即可让每个请求都查询 Redis。省略 `revocation` 即不启用吊销。
+`revocation_fail_mode` 默认为 `open`：接受无法检查的会话。`closed` 则拒绝这些会话，并拒绝会话的刷新。无论哪种模式，登录都需要存储可写（否则返回 `503`）。在 `closed` 模式下，会话刷新也是如此；在 `open` 模式下，无法写入的刷新会被跳过并保留旧 Cookie。各模式的行为请参见[选择会话模式](#选择会话模式)。每个 worker 将查询结果缓存 `revocation_cache_ttl` 秒、存储错误缓存 `revocation_error_cache_ttl` 秒；将两者设为 `0` 即可让每个请求都查询 Redis。省略 `revocation` 即不启用吊销。
 
 每次刷新都会以新的会话 ID 保存会话，并发送新的 Cookie。启用吊销后，会话只能被保存一次：旧的 Cookie 在 `session.stale_ttl` 秒内仍可读取，因此并发请求可以继续工作，之后将被拒绝。登出会吊销当前提交的 Cookie，以及由它保存出的所有 Cookie。
 
 登出在处理该请求的 worker 上立即生效，在其他 worker 上则在缓存条目过期后生效，因此 `revocation_cache_ttl` 限定了已吊销的会话仍可能被接受的最长时间。若要在每个请求中都检查 Redis，请将 `revocation_cache_ttl` 和 `revocation_error_cache_ttl` 都设置为 `0`。使用相同 `session.redis` 配置的路由共享同一份缓存。缓存以 Cookie 名称和会话 ID 为键，因此使用不同 `session.redis` 配置的路由应使用不同的 `session.cookie_name`，否则两个路由都接受的 Cookie 可能在最多 `revocation_cache_ttl` 秒内由另一个路由的缓存给出结果。
 
 每个 worker 最多缓存 1024 条查询结果和 1024 条存储错误；`session.revocation_cache_size` 同时作用于两者。
+
+#### 选择会话模式
+
+默认情况下，Cookie 会话只保存在 Cookie 中，不需要 Redis，登出只会清除 Cookie，因此被复制的 Cookie 在超时之前仍然有效。要吊销会话，可以让会话保留在 Cookie 中并启用 `session.revocation`（无状态），由 `revocation_fail_mode` 决定无法读取 Redis 时的行为；也可以将 `session.storage` 设为 `redis`（有状态），把会话保存在 Redis 中。下表对这三种方式做了比较。
+
+**请求**
+
+| | 无状态，`open` | 无状态，`closed` | 有状态（`session.storage: redis`） |
+|---|---|---|---|
+| Redis 不可用时，带有效会话的请求 | 被接受，日志中有警告 | 返回 `503` 并拒绝 | 被拒绝 |
+| Redis 不可用时，不带 Cookie 的请求 | 发送到登录 | 发送到登录，而不是 `503` | 发送到登录 |
+| 只带 Bearer 令牌的请求（`bearer_only`） | 不受影响 | 不受影响 | 不受影响 |
+| Redis 不可用或无法写入时的登录 | `503` | `503` | 失败 |
+| Redis 无法写入时的会话 Cookie 刷新（滚动超时） | 请求通过；跳过刷新并保留旧 Cookie | `503`，保留旧 Cookie | 请求通过；跳过刷新 |
+| 登出前被复制、登出后使用的 Cookie | 被拒绝；其他 worker 最多可能在 `revocation_cache_ttl` 秒内仍接受 | 被拒绝；其他 worker 最多可能在 `revocation_cache_ttl` 秒内仍接受 | 被拒绝 |
+| Redis 从错误中恢复后 | worker 最多在 `revocation_error_cache_ttl` 秒内记住该错误 | worker 最多在 `revocation_error_cache_ttl` 秒内记住该错误 | |
+| 多个实例对同一会话并发刷新令牌 | 每个实例各自协调，见下文 | 每个实例各自协调 | 每个实例各自协调 |
+
+**登出、数据和开销**
+
+| | 无状态，`open` | 无状态，`closed` | 有状态（`session.storage: redis`） |
+|---|---|---|---|
+| 会话数据和令牌 | 在加密的 Cookie 中 | 在加密的 Cookie 中 | 在 Redis 中，Cookie 只保存 ID |
+| Redis 保存的内容 | 吊销记录和交换记录 | 吊销记录和交换记录 | 整个会话 |
+| 无法写入的登出 | 清除 Cookie，记录警告并继续；被复制的 Cookie 在超时之前仍然有效 | 返回 `503` 并保留 Cookie，浏览器可以重试，重试会完成吊销 | 清除 Cookie 并继续；会话记录保留到过期 |
+| Redis 丢失数据 | 已吊销的 Cookie 会再次被接受 | 已吊销的 Cookie 会再次被接受 | 所有用户被登出 |
+| Redis 查询 | 每个请求一次，worker 缓存可减少查询 | 每个请求一次，worker 缓存可减少查询 | 每个请求至少一次 |
+| Redis 内存 | 每次登录几条很小的记录 | 每次登录几条很小的记录 | 会话在其生命周期内占用 |
+
+`open` 优先保证可用性：请求无需 Redis 即可通过。`closed` 拒绝无法检查的会话，因此与有状态会话一样每个请求都需要 Redis，但会话数据仍在 Cookie 中，Redis 故障不会丢失任何数据。如果令牌不应到达浏览器，或登出必须在服务器上删除会话，请使用有状态会话。失败登出的细节请参见[登出行为与限制](#登出行为与限制)。
 
 #### 并发刷新
 

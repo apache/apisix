@@ -392,13 +392,43 @@ Cookie sessions are stored by the client and cannot normally be invalidated indi
 }
 ```
 
-`revocation_fail_mode` defaults to `open`: a session that cannot be checked is accepted. `closed` rejects it, and the refresh of a session. Writes fail with `503` in either mode, so a login and a refresh of a session need the store. A logout that cannot write returns `503` and keeps the cookie in `closed` mode; in `open` mode it logs a warning, clears the cookie and goes on. Each worker caches lookups for `revocation_cache_ttl` seconds and store errors for `revocation_error_cache_ttl` seconds; set both to `0` to check Redis on every request. Omit `revocation` to disable revocation.
+`revocation_fail_mode` defaults to `open`: a session that cannot be checked is accepted. `closed` rejects it, and the refresh of a session. A login needs the store to be writable in either mode (`503`). In `closed` mode so does the refresh of a session; in `open` mode a refresh that cannot write is skipped and the old cookie is kept. See [Choosing a session mode](#choosing-a-session-mode) for what each mode does. Each worker caches lookups for `revocation_cache_ttl` seconds and store errors for `revocation_error_cache_ttl` seconds; set both to `0` to check Redis on every request. Omit `revocation` to disable revocation.
 
 Each refresh saves the session under a new ID and sends a new cookie. With revocation, a session can be saved only once: the old cookie is readable for `session.stale_ttl` seconds, so concurrent requests keep working, and rejected afterwards. Logout revokes the presented cookie and every cookie saved from it.
 
 A logout takes effect at once on the worker that handled it, and on the others when their cached entry expires, so `revocation_cache_ttl` bounds how long a revoked session can still be accepted. To check Redis on every request, set both `revocation_cache_ttl` and `revocation_error_cache_ttl` to `0`. Routes with the same `session.redis` settings share their cache. The cache is keyed by the cookie name and the session ID, so routes that use different `session.redis` settings should use different `session.cookie_name` values, or a cookie that both accept can be answered from the cache of the other route for up to `revocation_cache_ttl` seconds.
 
 Each worker caches up to 1024 lookups and 1024 store errors; `session.revocation_cache_size` sets both.
+
+#### Choosing a session mode
+
+By default a cookie session lives only in the cookie and needs no Redis, and a logout only clears the cookie, so a copied cookie stays valid until it times out. To revoke sessions, either keep the session in the cookie and add `session.revocation` (stateless), where `revocation_fail_mode` decides what happens when Redis cannot be read, or set `session.storage` to `redis` (stateful), which keeps the session in Redis. The tables below compare the three.
+
+**Requests**
+
+| | Stateless, `open` | Stateless, `closed` | Stateful (`session.storage: redis`) |
+|---|---|---|---|
+| Request with a valid session, Redis down | Accepted, with a warning in the log | Rejected with `503` | Rejected |
+| Request without a cookie, Redis down | Sent to login | Sent to login, not `503` | Sent to login |
+| Request with a bearer token only (`bearer_only`) | Unaffected | Unaffected | Unaffected |
+| Login, Redis down or unwritable | `503` | `503` | Fails |
+| Refresh of the session cookie (rolling timeout), Redis unwritable | The request goes through; the refresh is skipped and the old cookie is kept | `503`, the old cookie is kept | The request goes through; the refresh is skipped |
+| Cookie copied before a logout, used after it | Rejected; other workers may accept it for up to `revocation_cache_ttl` seconds | Rejected; other workers may accept it for up to `revocation_cache_ttl` seconds | Rejected |
+| After Redis recovers from an error | The worker remembers the error for up to `revocation_error_cache_ttl` seconds | The worker remembers the error for up to `revocation_error_cache_ttl` seconds | |
+| Concurrent token refreshes of one session across instances | Per instance, see below | Per instance | Per instance |
+
+**Logout, data and cost**
+
+| | Stateless, `open` | Stateless, `closed` | Stateful (`session.storage: redis`) |
+|---|---|---|---|
+| Session data and tokens | In the encrypted cookie | In the encrypted cookie | In Redis; the cookie holds an ID |
+| Redis holds | Revocation and exchange records | Revocation and exchange records | The whole session |
+| Logout that cannot write | Clears the cookie, logs a warning and goes on; a copied cookie stays valid until it times out | `503`, keeps the cookie so the browser can retry; the retry finishes the revocation | Clears the cookie and goes on; the session record stays until it expires |
+| Redis loses its data | Revoked cookies are accepted again | Revoked cookies are accepted again | All users are logged out |
+| Redis lookups | One per request, softened by the worker cache | One per request, softened by the worker cache | At least one per request |
+| Redis memory | A few small records per login | A few small records per login | The session, for its lifetime |
+
+`open` favors availability: requests go through without Redis. `closed` refuses what it cannot check, so Redis is needed for every request as with stateful sessions, but the session data still lives in the cookie and an outage loses nothing. Use stateful sessions when the tokens must not reach the browser, or when a logout must delete the session on the server. See [Logout behavior and limitations](#logout-behavior-and-limitations) for the details of a failed logout.
 
 #### Concurrent refreshes
 
