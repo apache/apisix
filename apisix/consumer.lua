@@ -129,7 +129,7 @@ do
     local next_refresh       -- earliest due time of a secret ref, may be early
     local refreshing = false
     local dirty, dirty_n, dirty_overflow = {}, 0, false  -- eid -> item last passed to the filter
-    local seen_values, seen_version, seen_secret_ver
+    local seen_values, seen_version, seen_secret_ver, seen_load_times
 
 
     -- keeps the item the provider just applied: the last one for an eid is
@@ -467,6 +467,16 @@ do
     end
 
 
+    -- a plugin reload changes which plugins are auth plugins, so everything
+    -- is derived again from scratch
+    local function reset()
+        entries, consumer_eid, creds_of = {}, {}, {}
+        plugin_eids, counts, key_attrs = {}, {}, {}
+        kvs, owners, pending, secret_eids = {}, {}, {}, {}
+        next_refresh = nil
+    end
+
+
     local function secret_version()
         local _, ver = secret.secrets()
         return ver or ""
@@ -487,7 +497,9 @@ do
                     return nil
                 end
                 sync_index()
-                return rawget(kvs[name], key)
+                -- a plugin reload while resolving drops the map until the next lookup
+                local kv = kvs[name]
+                return kv and rawget(kv, key)
             end
         })
         for eid in pairs(plugin_eids[name] or EMPTY) do
@@ -506,13 +518,17 @@ do
         local values = consumers and consumers.values
         local version = consumers and consumers.conf_version
         local secret_ver = secret_version()
+        local load_times = plugin.load_times
         if values ~= seen_values or version ~= seen_version
-           or secret_ver ~= seen_secret_ver
+           or secret_ver ~= seen_secret_ver or load_times ~= seen_load_times
         then
             local dirty_items, overflow = dirty, dirty_overflow
             dirty, dirty_n, dirty_overflow = {}, 0, false
 
-            if overflow or values ~= seen_values then
+            if load_times ~= seen_load_times then
+                reset()
+                reconcile(values or EMPTY)
+            elseif overflow or values ~= seen_values then
                 reconcile(values or EMPTY)
             elseif version ~= seen_version then
                 process_dirty(dirty_items)
@@ -531,6 +547,7 @@ do
             end
 
             seen_values, seen_version, seen_secret_ver = values, version, secret_ver
+            seen_load_times = load_times
         end
 
         if name and key_attrs[name] ~= key_attr then

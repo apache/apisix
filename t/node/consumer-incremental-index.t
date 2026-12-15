@@ -565,3 +565,50 @@ lit: lit/
 dirty bounded: true, overflow: true
 lit: 401, lit-2: lit/
 diff=none
+
+
+
+=== TEST 13: a consumer of an auth plugin enabled by a plugin reload authenticates unchanged
+--- yaml_config
+apisix:
+  node_listen: 1984
+  enable_admin: false
+--- config
+    location /t {
+        content_by_lua_block {
+            local etcd = require("apisix.core.etcd")
+            local ci = require("lib.consumer_index")
+            local consumer = require("apisix.consumer")
+            local names = require("apisix.core.config_local").local_conf().plugins
+            local function reload(without)
+                local list = {}
+                for _, name in ipairs(names) do
+                    if name ~= without then
+                        list[#list + 1] = {name = name}
+                    end
+                end
+                assert(etcd.set("/plugins", list))
+                ngx.sleep(0.5)
+            end
+
+            -- lets the first sync of the plugin list land
+            ngx.sleep(1)
+            reload("key-auth")
+            -- a data plane that syncs its plugin list from etcd, as written by a control plane
+            assert(etcd.set("/consumers/reload_jack", {username = "reload_jack",
+                            plugins = {["key-auth"] = {key = "reload-key"}}}))
+            ngx.sleep(0.3)
+            ngx.say("key-auth loaded: ", require("apisix.plugin").get("key-auth") ~= nil,
+                    ", consumers: ", consumer.plugin("key-auth") and "some" or "none")
+
+            reload()
+            ngx.say("key-auth reloaded: ", ci.who("reload-key"))
+
+            assert(etcd.delete("/consumers/reload_jack"))
+            assert(etcd.delete("/plugins"))
+        }
+    }
+--- response_body
+key-auth loaded: false, consumers: none
+key-auth reloaded: reload_jack/
+--- timeout: 10
