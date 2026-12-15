@@ -121,6 +121,7 @@ cred-2: 401, jack-2: jack/
 delete jack: diff=none
 jack-2: 401
 plugin conf: nil
+--- timeout: 10
 
 
 
@@ -177,6 +178,7 @@ rose comes back: dup=rose/ diff=none
 delete rose: dup=jack/c1 diff=none
 delete jack: dup=amy/ diff=none
 delete amy: dup=401 diff=none
+--- timeout: 10
 
 
 
