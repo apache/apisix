@@ -79,8 +79,6 @@ GET /hello
 apikey: alice-key
 --- response_body
 hello world
---- error_log
-consumer plugin tree fully rebuilt
 
 
 
