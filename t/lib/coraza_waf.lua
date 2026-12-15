@@ -119,6 +119,35 @@ function _M.etcd_route(id, waf_conf, opts)
 end
 
 
+-- Waits until the routes of this worker are those in etcd: a write reaches
+-- the worker through its etcd watch, a while later on a slow machine.
+function _M.wait_routes()
+    local res = assert(core.etcd.get("/routes", true))
+    local want, n = {}, 0
+    for _, item in ipairs(res.body.list or {}) do
+        want[item.key] = item.modifiedIndex
+        n = n + 1
+    end
+    local routes = core.config.fetch_created_obj("/routes")
+    for _ = 1, 1000 do
+        local have, synced = 0, true
+        -- a deleted route leaves false in values
+        for i = 1, #routes.values do
+            local route = routes.values[i]
+            if route then
+                have = have + 1
+                synced = synced and want[route.key] == route.modifiedIndex
+            end
+        end
+        if synced and have == n then
+            return
+        end
+        ngx.sleep(0.01)
+    end
+    error("the routes of this worker did not reach those in etcd")
+end
+
+
 -- the coraza-waf stats of the Control API, from the worker of this test
 function _M.stats()
     local http = require("resty.http")

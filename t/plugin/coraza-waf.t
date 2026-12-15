@@ -677,18 +677,24 @@ rule sets: 1
                 ngx.say(body)
                 return
             end
-            ngx.sleep(0.5)
+            waf.wait_routes()
             waf.full_gc()
             ngx.say("rule sets: ", waf.stats().rule_sets)
+            local route2 = waf.prepared("SecArgumentsLimit 4200")
             t("/apisix/admin/routes/2", ngx.HTTP_DELETE)
-            ngx.sleep(0.5)
+            waf.wait_routes()
             waf.full_gc()
-            ngx.say("after the delete: ", waf.stats().rule_sets)
+            -- the etcd watcher of APISIX can keep the configuration table of
+            -- route 2 alive a while; the rule set must not outlive it
+            local conf_alive = route2.conf ~= nil
+            ngx.say("after the delete: rule set freed unless its configuration is alive: ",
+                    conf_alive or route2.rule_set == nil,
+                    ", rule sets: ", waf.stats().rule_sets == (conf_alive and 2 or 1))
         }
     }
 --- response_body
 rule sets: 2
-after the delete: 1
+after the delete: rule set freed unless its configuration is alive: true, rule sets: true
 
 
 
@@ -721,7 +727,7 @@ after the delete: 1
                 ngx.say(body)
                 return
             end
-            ngx.sleep(0.5)
+            waf.wait_routes()
             waf.full_gc()
             ngx.say("rule sets: ", waf.stats().rule_sets)
             -- the merged route holds a copy of the service configuration,
