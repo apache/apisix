@@ -255,6 +255,11 @@ local config_schema = {
                                     enable_http3 = {
                                         type = "boolean",
                                     },
+                                    backlog = {
+                                        type = "integer",
+                                        minimum = 1,
+                                        maximum = 2147483647,
+                                    },
                                 }
                             }
                         },
@@ -317,7 +322,22 @@ local config_schema = {
                         -- config source; reject early with a clear error
                         pattern = [[\A[^\x00-\x1f]*\z]],
                     }
-                }
+                },
+                http = {
+                    type = "object",
+                    properties = {
+                        access_log_if = {
+                            type = "string",
+                            minLength = 1,
+                            -- disallow control chars, whitespace, and nginx
+                            -- directive delimiters so the unquoted `if=`
+                            -- parameter cannot split or inject directives;
+                            -- require a `$` variable so a bare literal cannot
+                            -- silently disable or bypass conditional logging
+                            pattern = [[\A[^\x00-\x20\x7f;#"']*\$[^\x00-\x20\x7f;#"']*\z]],
+                        },
+                    },
+                },
             },
         },
         http = {

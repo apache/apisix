@@ -352,31 +352,55 @@ if ! grep '127.0.0.1 UDP test_stream_access_log_format' output.log; then
     cat output.log
     exit 1
 fi
+make stop
 echo "passed: logs are being dumped for stream proxy"
 
-# check access_log if condition
+# check access_log if condition end-to-end
 
 git checkout conf/config.yaml
 
 echo '
 nginx_config:
+  http_configuration_snippet: |
+    map $uri $loggable {
+        /healthz 0;
+        default 1;
+    }
   http:
+    access_log: logs/access_if.log
     access_log_if: $loggable
-    http_configuration_snippet: |
-      map $status $loggable {
-          default 1;
-      }
 ' > conf/config.yaml
 
+rm -f logs/access_if.log
 make init
 
-count_log_if=$(grep "access_log logs/access.log main buffer=16384 flush=3" conf/nginx.conf | grep -cF 'if=$loggable;' || true)
+count_log_if=$(grep "access_log logs/access_if.log main buffer=16384 flush=3" conf/nginx.conf | grep -cF 'if=$loggable;' || true)
 if [ "$count_log_if" -ne 1 ]; then
     echo "failed: access_log if condition is not rendered"
     exit 1
 fi
 
-echo "passed: access_log if condition is ok"
+make run
+wait_for_tcp 127.0.0.1 9080
+curl -sS -o /dev/null http://127.0.0.1:9080/healthz
+curl -sS -o /dev/null http://127.0.0.1:9080/should-be-logged
+sleep 4
+make stop
+
+if grep -q "/healthz" logs/access_if.log; then
+    echo "failed: /healthz should not be logged when access_log_if evaluates to 0"
+    cat logs/access_if.log
+    exit 1
+fi
+
+if ! grep -q "/should-be-logged" logs/access_if.log; then
+    echo "failed: /should-be-logged should be logged when access_log_if evaluates to 1"
+    cat logs/access_if.log
+    exit 1
+fi
+
+rm -f logs/access_if.log
+echo "passed: access_log if condition works end-to-end"
 
 # check access_log if condition is not rendered by default
 
@@ -391,3 +415,17 @@ if [ "$count_no_log_if" -ne 0 ]; then
 fi
 
 echo "passed: access_log if condition is not rendered when it is not configured"
+
+# check invalid access_log_if values
+
+for bad_val in '""' 'loggable' '"$loggable; access_log off"' '"$a $b"'; do
+    printf 'nginx_config:\n  http:\n    access_log_if: %s\n' "$bad_val" > conf/config.yaml
+
+    out=$(make init 2>&1 || true)
+    if ! echo "$out" | grep 'property "access_log_if" validation failed'; then
+        echo "failed: failed to reject invalid access_log_if (${bad_val})"
+        exit 1
+    fi
+done
+
+echo "passed: invalid access_log_if values are rejected"
