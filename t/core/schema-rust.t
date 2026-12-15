@@ -705,3 +705,60 @@ error occurred while validating request
 GET /hello1?id=bob
 --- response_body
 hello1 world
+
+
+
+=== TEST 20: numeric keywords and $ref follow JSON Schema
+--- config
+    location /t {
+        content_by_lua_block {
+            local core = require("apisix.core")
+            local jsonschema = require("apisix.native.jsonschema")
+            -- 0.1 + 0.2 is above 0.3: values are compared with the numbers of
+            -- the schema exactly, not with 14 significant digits of them
+            ngx.say(core.schema.check({maximum = 0.3}, 0.1 + 0.2))
+            ngx.say(core.schema.check({enum = {0.1 + 0.2}}, 0.3))
+            -- 0.3 is a multiple of 0.1, as decimal numbers
+            ngx.say(core.schema.check({multipleOf = 0.1}, 0.3))
+            ngx.say(core.schema.check({multipleOf = 0.1}, 0.35))
+            for _, schema in ipairs({
+                {minimum = "5"},
+                {minLength = 2.5},
+                {multipleOf = 0},
+                {["$ref"] = "#/definitions/list/01", definitions = {list = {{}}}},
+            }) do
+                local ok, err = pcall(jsonschema.generate_validator, schema)
+                ngx.say(ok, " ", err)
+            end
+            local schema = {
+                ["$id"] = "http://example.com/root.json",
+                definitions = {
+                    list = {{type = "integer"}, {type = "string"}},
+                    ["a/b"] = {type = "boolean"},
+                    port = {["$id"] = "port.json", type = "integer", maximum = 65535},
+                },
+                properties = {
+                    item = {["$ref"] = "#/definitions/list/1"},
+                    flag = {["$ref"] = "#/definitions/a~1b"},
+                    port = {["$ref"] = "port.json"},
+                },
+            }
+            ngx.say(core.schema.check(schema, {item = "x", flag = true, port = 80}))
+            ngx.say(core.schema.check(schema, {item = 1}))
+            ngx.say(core.schema.check(schema, {flag = "x"}))
+            ngx.say(core.schema.check(schema, {port = 65536}))
+        }
+    }
+--- response_body
+falseexpected 0.3 to be at most 0.3
+falsematches none of the enum values
+true
+falseexpected 0.35 to be a multiple of 0.1
+false invalid schema: minimum must be a number, got string
+false invalid schema: minLength must be a non-negative integer, got 2.5
+false invalid schema: multipleOf must be a number greater than 0, got 0
+false invalid schema: reference not found: root:#/definitions/list/01 (at "01")
+true
+falseproperty "item" validation failed: wrong type: expected string, got number
+falseproperty "flag" validation failed: wrong type: expected boolean, got string
+falseproperty "port" validation failed: expected 65536 to be at most 65535
