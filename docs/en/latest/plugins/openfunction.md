@@ -117,7 +117,7 @@ hello, test!
 
 ### Configure Path Transforming
 
-The `OpenFunction` Plugin also supports transforming the URL path while proxying requests to the OpenFunction API endpoints. Extensions to the base request path get appended to the `function_uri` specified in the Plugin configuration. The extension is percent-encoded before it is appended, so characters the client sent encoded reach the function encoded.
+The `OpenFunction` Plugin also supports transforming the URL path while proxying requests to the OpenFunction API endpoints. Extensions to the base request path get appended to the `function_uri` specified in the Plugin configuration. The extension is percent-encoded before it is appended, so characters the client sent encoded reach the function encoded. An encoded slash (`%2F`) is sent as a plain `/` unless `match_uri_encoded_slash` is enabled.
 
 :::info IMPORTANT
 

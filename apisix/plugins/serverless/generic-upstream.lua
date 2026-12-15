@@ -18,6 +18,66 @@ local ngx  = ngx
 local require = require
 local type = type
 local string = string
+local tonumber = tonumber
+local concat = table.concat
+local str_byte = string.byte
+local str_char = string.char
+local str_sub = string.sub
+local str_find = string.find
+
+
+local function is_hex(b)
+    return b and ((b >= 48 and b <= 57) or (b >= 65 and b <= 70) or (b >= 97 and b <= 102))
+end
+
+
+-- :ext as the client sent it, when the router matched with %2F kept encoded.
+-- Only a real %2F stays a slash this way; a client's %252F stays %252F.
+-- Returns nil when the raw path does not spell :ext.
+local function raw_ext(request_uri, ext)
+    local path = request_uri
+    local args_pos = str_find(path, "?", 1, true)
+    if args_pos then
+        path = str_sub(path, 1, args_pos - 1)
+    end
+
+    -- decode each token the way the router did: %2F stays, other %XX is one byte
+    local starts, decoded = {}, {}
+    local i, n = 1, #path
+    while i <= n do
+        starts[#starts + 1] = i
+        local b1, b2 = str_byte(path, i + 1, i + 2)
+        if str_byte(path, i) == 37 and is_hex(b1) and is_hex(b2) then
+            local hex = str_sub(path, i + 1, i + 2)
+            if hex == "2f" or hex == "2F" then
+                decoded[#decoded + 1] = "%2F"
+            else
+                decoded[#decoded + 1] = str_char(tonumber(hex, 16))
+            end
+            i = i + 3
+        else
+            decoded[#decoded + 1] = str_sub(path, i, i)
+            i = i + 1
+        end
+    end
+
+    -- walk back from the end until the tokens spell :ext
+    local len = 0
+    for k = #decoded, 1, -1 do
+        len = len + #decoded[k]
+        if len == #ext then
+            if concat(decoded, "", k) == ext then
+                return str_sub(path, starts[k])
+            end
+            return nil
+        end
+        if len > #ext then
+            return nil
+        end
+    end
+    return nil
+end
+
 
 return function(plugin_name, version, priority, request_processor, authz_schema, metadata_schema)
     local core = require("apisix.core")
@@ -89,8 +149,14 @@ return function(plugin_name, version, priority, request_processor, authz_schema,
         end
 
         if ctx.curr_req_matched and ctx.curr_req_matched[":ext"] then
+            local ext = ctx.curr_req_matched[":ext"]
+            local end_path
+            -- with match_uri_encoded_slash, forward the raw form to keep real %2F
+            if ctx.encoded_slash_uri then
+                end_path = raw_ext(ctx.var.real_request_uri, ext)
+            end
             -- :ext is matched on the decoded uri, so encode it again
-            local end_path = core.utils.uri_safe_encode(ctx.curr_req_matched[":ext"])
+            end_path = end_path or core.utils.uri_safe_encode(ext)
 
             if path:byte(-1) == string.byte("/") or end_path:byte(1) == string.byte("/") then
                 path = path .. end_path

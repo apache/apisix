@@ -543,3 +543,35 @@ GET /azure/%252e%252e/%252e%252e/admin/host/systemkeys/_master
 GET /azure/a%20b/c%3Fd%23e
 --- response_body
 /echo/a%20b/c%3Fd%23e?
+
+
+
+=== TEST 18: encoded slash is forwarded as a plain slash by default
+--- request
+GET /azure/team%2Fnotes?rev=1
+--- response_body
+/echo/team/notes?rev=1
+
+
+
+=== TEST 19: match_uri_encoded_slash keeps the encoded slash
+--- yaml_config
+apisix:
+    node_listen: 1984
+    match_uri_encoded_slash: true
+--- request
+GET /azure/team%2Fnotes?rev=1
+--- response_body
+/echo/team%2Fnotes?rev=1
+
+
+
+=== TEST 20: match_uri_encoded_slash keeps a double encoded slash encoded
+--- yaml_config
+apisix:
+    node_listen: 1984
+    match_uri_encoded_slash: true
+--- request
+GET /azure/x%2Fy/..%252F..%252Fadmin/host/systemkeys/_master?rev=1
+--- response_body
+/echo/x%2Fy/..%252F..%252Fadmin/host/systemkeys/_master?rev=1
