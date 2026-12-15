@@ -90,12 +90,74 @@ start to hot reload plugins
             local code = t('/v1/plugins/reload', ngx.HTTP_PUT)
             -- long enough for the reconciliation timer to run twice
             ngx.sleep(2.5)
-            ngx.say(code)
+
+            -- A timer tick between the version bump and the broadcast reloads
+            -- before the control handler does, which is a valid reconciliation.
+            -- A timer reload after the control one in the same process is the
+            -- duplicate.
+            local seen, duplicate = {}, nil
+            for line in io.lines(ngx.config.prefix() .. "logs/error.log") do
+                local pid, file = line:match("^%S+ %S+ %[%a+%] (%d+)#%d+: .-%[lua%] "
+                                             .. "(%w+)%.lua:%d+: .-start to hot reload plugins")
+                if file == "router" then
+                    seen[pid] = true
+                elseif file and seen[pid] then
+                    duplicate = line
+                end
+            end
+            ngx.say(code, " ", next(seen) and "reloaded" or "not reloaded")
+            ngx.say(duplicate or "no duplicate")
         }
     }
 --- response_body
+200 reloaded
+no duplicate
+
+
+
+=== TEST 4: a control-API reload that fails is retried by the reconciliation timer
+--- yaml_config
+apisix:
+  node_listen: 1984
+plugins:
+  - example-plugin
+plugin_attr:
+  example-plugin:
+    val: 1
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin")
+            ngx.sleep(1)
+
+            t.set_config_yaml("plugins: [")
+            local code = t.test('/v1/plugins/reload', ngx.HTTP_PUT)
+            ngx.sleep(1.5)
+
+            t.set_config_yaml([[
+deployment:
+  role: traditional
+  role_traditional:
+    config_provider: etcd
+  admin:
+    admin_key: null
+apisix:
+  node_listen: 1984
+plugins:
+  - example-plugin
+plugin_attr:
+  example-plugin:
+    val: 2
+]])
+            ngx.sleep(2.5)
+            ngx.say(code)
+        }
+    }
+--- timeout: 10
+--- response_body
 200
---- error_log eval
-qr/router\.lua:\d+: start to hot reload plugins/
---- no_error_log eval
-[qr/\binit\.lua:\d+: .*start to hot reload plugins/, qr/\[error\]/]
+--- error_log
+event callback failed; source=control-api-plugin-reload
+example-plugin get plugin attr val: 2
+--- no_error_log
+[alert]
