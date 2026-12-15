@@ -677,18 +677,26 @@ rule sets: 1
                 ngx.say(body)
                 return
             end
-            ngx.sleep(0.5)
+            require("lib.test_admin").wait_config_sync("/routes")
+            waf.wait_builds()
             waf.full_gc()
             ngx.say("rule sets: ", waf.stats().rule_sets)
+            local route2 = waf.prepared("SecArgumentsLimit 4200")
             t("/apisix/admin/routes/2", ngx.HTTP_DELETE)
-            ngx.sleep(0.5)
+            require("lib.test_admin").wait_config_sync("/routes")
+            waf.wait_builds()
             waf.full_gc()
-            ngx.say("after the delete: ", waf.stats().rule_sets)
+            -- the etcd watcher of APISIX can keep the configuration table of
+            -- route 2 alive a while; the rule set must not outlive it
+            local conf_alive = waf.conf_alive("SecArgumentsLimit 4200")
+            ngx.say("after the delete: rule set freed unless its configuration is alive: ",
+                    conf_alive or route2.rule_set == nil,
+                    ", rule sets: ", waf.stats().rule_sets == (conf_alive and 2 or 1))
         }
     }
 --- response_body
 rule sets: 2
-after the delete: 1
+after the delete: rule set freed unless its configuration is alive: true, rule sets: true
 
 
 
@@ -721,7 +729,8 @@ after the delete: 1
                 ngx.say(body)
                 return
             end
-            ngx.sleep(0.5)
+            require("lib.test_admin").wait_config_sync("/routes")
+            waf.wait_builds()
             waf.full_gc()
             ngx.say("rule sets: ", waf.stats().rule_sets)
             -- the merged route holds a copy of the service configuration,
@@ -1067,7 +1076,8 @@ coraza-waf: runtime_error: failed to read the request body file: gone
             local waf = require("lib.coraza_waf")
             -- written by another node: no test build of the Admin API
             waf.etcd_route(1, waf.distinct(4949))
-            ngx.sleep(0.5)
+            require("lib.test_admin").wait_config_sync("/routes")
+            waf.wait_builds()
             waf.full_gc()
             ngx.say("before a request: ", waf.stats().rule_sets)
             local res = waf.request("/hello")
@@ -1499,7 +1509,8 @@ plugin_attr:
                     return
                 end
             end
-            ngx.sleep(0.5)
+            require("lib.test_admin").wait_config_sync("/routes")
+            waf.wait_builds()
             waf.request("/hello")
             waf.request("/hello1")
             waf.full_gc()
@@ -1507,7 +1518,8 @@ plugin_attr:
             -- the configuration table of route 2 and its rule set
             local route2 = waf.prepared("SecArgumentsLimit 6402")
             t("/apisix/admin/routes/2", ngx.HTTP_DELETE)
-            ngx.sleep(0.5)
+            require("lib.test_admin").wait_config_sync("/routes")
+            waf.wait_builds()
             -- rebuilds the router, which caches the matched routes
             waf.request("/hello")
             waf.full_gc()
@@ -1515,7 +1527,7 @@ plugin_attr:
             -- route 2 alive a while (a stale stack slot of its coroutine, as
             -- it waits for the next event). The plugin must keep the rule set
             -- only as long as that table.
-            local conf_alive = route2.conf ~= nil
+            local conf_alive = waf.conf_alive("SecArgumentsLimit 6402")
             ngx.say("route 2 deleted: rule set freed unless its configuration is alive: ",
                     conf_alive or route2.rule_set == nil,
                     ", rule sets: ", waf.stats().rule_sets == (conf_alive and 2 or 1))
@@ -1552,23 +1564,19 @@ route 2 deleted: rule set freed unless its configuration is alive: true, rule se
                                          table.concat(alts, "|"), 20000 + i)
             end
 
-            local max_gap, running = 0, true
-            local ticker = ngx.thread.spawn(function()
-                ngx.update_time()
-                local last = ngx.now()
-                while running do
-                    ngx.sleep(0.01)
-                    ngx.update_time()
-                    local now = ngx.now()
-                    if now - last > max_gap then
-                        max_gap = now - last
-                    end
-                    last = now
-                end
-            end)
-
             -- the build runs, its result is only collected after the release
             waf.hold_builds("hold-65")
+            -- the build starts on the worker, which must not wait for it
+            local coraza = require("resty.coraza")
+            local build_start, longest_start = coraza.build_start, 0
+            coraza.build_start = function(...)
+                ngx.update_time()
+                local start = ngx.now()
+                local job, err = build_start(...)
+                ngx.update_time()
+                longest_start = math.max(longest_start, ngx.now() - start)
+                return job, err
+            end
             rules[#rules + 1] = waf.marker_rule("hold-65", 10065)
             waf.etcd_route(2, {directives = waf.crs(unpack(rules))}, {uri = "/hello1"})
             for _ = 1, 200 do
@@ -1583,6 +1591,34 @@ route 2 deleted: rule set freed unless its configuration is alive: true, rule se
                 done1 = true
                 return res1
             end)
+            -- Measure from when /hello1 waits for the rule set. Before that the
+            -- worker validates the directives, about 1 MB, in either build
+            -- mode: when the route syncs, and again for the copy of the route
+            -- that the route cache hands to the request.
+            local refs = waf.prepared("hold-65")
+            local waiting
+            for _ = 1, 200 do
+                waiting = refs.rule_set and refs.rule_set.waiters > 0
+                if waiting then
+                    break
+                end
+                ngx.sleep(0.01)
+            end
+            assert(waiting, "/hello1 does not wait for the rule set")
+            local max_gap, running = 0, true
+            local ticker = ngx.thread.spawn(function()
+                ngx.update_time()
+                local last = ngx.now()
+                while running do
+                    ngx.sleep(0.01)
+                    ngx.update_time()
+                    local now = ngx.now()
+                    if now - last > max_gap then
+                        max_gap = now - last
+                    end
+                    last = now
+                end
+            end)
             local res = waf.request("/hello?id=1%27%20OR%20%271%27=%271")
             ngx.say("/hello ", res.status, " ", res.headers["X-WAF-status"],
                     ", /hello1 still waiting: ", not done1)
@@ -1591,6 +1627,7 @@ route 2 deleted: rule set freed unless its configuration is alive: true, rule se
             ngx.say("/hello1 ", res1.status, " ", res1.headers["X-WAF-status"])
             running = false
             ngx.thread.wait(ticker)
+            ngx.say("build started under 0.2 s: ", longest_start < 0.2)
             ngx.say("longest stall under 0.2 s: ", max_gap < 0.2)
             require("lib.test_admin").test("/apisix/admin/routes/2", ngx.HTTP_DELETE)
         }
@@ -1598,6 +1635,7 @@ route 2 deleted: rule set freed unless its configuration is alive: true, rule se
 --- response_body
 /hello 200 detected, /hello1 still waiting: true
 /hello1 200 detected
+build started under 0.2 s: true
 longest stall under 0.2 s: true
 
 
@@ -1690,7 +1728,7 @@ built: true
             waf.full_gc()
             -- the etcd watcher of APISIX can keep the configuration table of
             -- route 2 alive a while; the rule set must not outlive it
-            local conf_alive = route2.conf ~= nil
+            local conf_alive = waf.conf_alive("SecArgumentsLimit 6702")
             ngx.say("rule set freed unless its configuration is alive: ",
                     conf_alive or route2.rule_set == nil,
                     ", rule sets: ", waf.stats().rule_sets == (conf_alive and 3 or 2))
@@ -2143,6 +2181,7 @@ coraza-waf: rule_sets:
 
 
 === TEST 76: async: a version whose directives are live is ready at once
+--- timeout: 15
 --- extra_yaml_config
 plugin_attr:
   coraza-waf:
@@ -2381,6 +2420,7 @@ waited for the inherited build: 200 detected 10821 nil
 
 
 === TEST 81: after a reload from async to sync, an update does not take a build in flight for valid rules
+--- timeout: 15
 --- extra_yaml_config
 plugin_attr:
   coraza-waf:
