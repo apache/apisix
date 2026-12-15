@@ -414,7 +414,6 @@ By default a cookie session lives only in the cookie and needs no Redis, and a l
 | Login, Redis down or unwritable | `503` | `503` | Fails |
 | Refresh of the session cookie (rolling timeout), Redis unwritable | The request goes through; the refresh is skipped and the old cookie is kept | `503`, the old cookie is kept | The request goes through; the refresh is skipped |
 | Cookie copied before a logout, used after it | Rejected; other workers may accept it for up to `revocation_cache_ttl` seconds | Rejected; other workers may accept it for up to `revocation_cache_ttl` seconds | Rejected |
-| After Redis recovers from an error | The worker remembers the error for up to `revocation_error_cache_ttl` seconds | The worker remembers the error for up to `revocation_error_cache_ttl` seconds | |
 | Concurrent token refreshes of one session across instances | Per instance, see below | Per instance | Per instance |
 
 **Logout, data and cost**

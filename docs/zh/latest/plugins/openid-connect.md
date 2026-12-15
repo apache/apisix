@@ -413,7 +413,6 @@ Cookie 会话存储在客户端，APISIX 通常无法单独将其失效。要启
 | Redis 不可用或无法写入时的登录 | `503` | `503` | 失败 |
 | Redis 无法写入时的会话 Cookie 刷新（滚动超时） | 请求通过；跳过刷新并保留旧 Cookie | `503`，保留旧 Cookie | 请求通过；跳过刷新 |
 | 登出前被复制、登出后使用的 Cookie | 被拒绝；其他 worker 最多可能在 `revocation_cache_ttl` 秒内仍接受 | 被拒绝；其他 worker 最多可能在 `revocation_cache_ttl` 秒内仍接受 | 被拒绝 |
-| Redis 从错误中恢复后 | worker 最多在 `revocation_error_cache_ttl` 秒内记住该错误 | worker 最多在 `revocation_error_cache_ttl` 秒内记住该错误 | |
 | 多个实例对同一会话并发刷新令牌 | 每个实例各自协调，见下文 | 每个实例各自协调 | 每个实例各自协调 |
 
 **登出、数据和开销**
