@@ -15,20 +15,39 @@
 -- limitations under the License.
 --
 local ffi = require("ffi")
+local ipmatcher = require("resty.ipmatcher")
 local x509 = require("resty.openssl.x509")
 local C = ffi.C
 
 ffi.cdef[[
 int X509_check_host(X509 *x, const char *chk, size_t chklen,
                     unsigned int flags, char **peername);
+int X509_check_ip_asc(X509 *x, const char *address, unsigned int flags);
 ]]
 
 local _M = {}
 
 
--- LuaSec only verifies the certificate chain. Match the peer certificate
--- against the server name the same way the cosocket sslhandshake does
--- (nginx ngx_ssl_check_host: X509_check_host with no flags).
+-- Match a certificate against a server name the way nginx ngx_ssl_check_host
+-- does for the cosocket sslhandshake: an IP literal only against the IP
+-- address SANs, any other name against the DNS SANs (or the CN without them).
+function _M.check_host(cert, server_name)
+    local ok
+    if ipmatcher.parse_ipv4(server_name) or ipmatcher.parse_ipv6(server_name) then
+        ok = C.X509_check_ip_asc(cert.ctx, server_name, 0)
+    else
+        ok = C.X509_check_host(cert.ctx, server_name, #server_name, 0, nil)
+    end
+
+    if ok ~= 1 then
+        return false, "certificate host mismatch"
+    end
+
+    return true
+end
+
+
+-- LuaSec only verifies the certificate chain.
 function _M.verify_peer_host(sec_sock, server_name)
     local peer = sec_sock:getpeercertificate()
     if not peer then
@@ -40,11 +59,7 @@ function _M.verify_peer_host(sec_sock, server_name)
         return false, err
     end
 
-    if C.X509_check_host(cert.ctx, server_name, #server_name, 0, nil) ~= 1 then
-        return false, "certificate host mismatch"
-    end
-
-    return true
+    return _M.check_host(cert, server_name)
 end
 
 

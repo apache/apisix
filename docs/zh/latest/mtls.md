@@ -99,7 +99,7 @@ apisix:
     ssl_trusted_certificate: /path/to/certs/ca-certificates.crt       # path of CA certificate used by the etcd server
 ```
 
-启用 `etcd.tls.verify`（默认启用）时，APISIX 还会检查 etcd server 证书是否与 `etcd.tls.sni` 匹配；未设置 `sni` 时，则与 etcd 地址中的主机名匹配。如果证书不包含 etcd 地址（例如通过 IP 访问 etcd），请把 `sni` 设置为证书中包含的域名：
+启用 `etcd.tls.verify`（默认启用）时，APISIX 还会检查 etcd server 证书是否与 `etcd.tls.sni` 匹配；未设置 `sni` 时，则与 etcd 地址中的主机名匹配。IP 地址只与证书 subjectAltName 中的 IP 地址条目匹配。如果证书不包含 etcd 地址，请把 `sni` 设置为证书中包含的域名：
 
 ```yaml title="conf/config.yaml"
 deployment:
