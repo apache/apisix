@@ -488,7 +488,7 @@ after: old=401 new=s1/ lit=lit/
 
 
 
-=== TEST 11: a failed resolution fails closed and is not retried until the entry changes
+=== TEST 11: a failed resolution fails closed and a miss does not retry it
 --- config
     location /t {
         content_by_lua_block {
