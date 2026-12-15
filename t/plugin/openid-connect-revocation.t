@@ -913,3 +913,75 @@ OIDC session revocation store unavailable
     }
 --- response_body
 status=200 cookie_replaced=false retried=200
+
+
+
+=== TEST 14: stateful sessions with Redis down, and with Redis that rejects writes
+--- timeout: 90
+--- config
+    location /t {
+        content_by_lua_block {
+            local oidc = require("lib.oidc_revocation")
+            local function sess(port)
+                return {
+                    secret = "jwcE5v3pM9VhqLxmxFOH9uZaLo8u7KQK",
+                    storage = "redis",
+                    rolling_timeout = 20,
+                    redis = { host = "127.0.0.1", port = port, prefix = "oidc:stateful:" },
+                }
+            end
+            oidc.clear(oidc.redis(), "oidc:stateful:")
+            local out = {}
+            local function say(k, v) out[#out + 1] = k .. "=" .. tostring(v) end
+            assert(oidc.put_route(sess(6379)))
+            local cookie, httpc, err = oidc.login()
+            if err then return oidc.fail("login failed: ", err) end
+            say("valid", oidc.status(httpc, "/uri", cookie))
+
+            assert(oidc.put_route(sess(1)))
+            say("down_existing", oidc.status(httpc, "/uri", cookie))
+            local res = httpc:request_uri(oidc.url("/uri"), { method = "GET" })
+            say("down_nocookie", res and res.status or "err")
+            assert(oidc.put_route(sess(6379)))
+
+            local red = oidc.redis()
+            local allow = oidc.writes(red)
+            allow(false)
+            local ok, c2 = pcall(oidc.login)
+            allow(true)
+            say("unwritable_login_ok", tostring(ok and c2 ~= nil))
+
+            ngx.sleep(16)
+            allow(false)
+            res = oidc.get(httpc, "/uri", cookie)
+            allow(true)
+            say("unwritable_refresh", res and res.status or "err")
+
+            allow(false)
+            res = oidc.get(httpc, "/logout", cookie)
+            allow(true)
+            say("unwritable_logout", res and res.status or "err")
+            say("logout_cookie_cleared", res and tostring(res.headers["Set-Cookie"] ~= nil) or "err")
+            say("copy_after_failed_logout", oidc.status(httpc, "/uri", cookie))
+
+            -- a session that still exists, logout with Redis down
+            local cookie4, httpc4, err4 = oidc.login()
+            if err4 then return oidc.fail("login4 failed: ", err4) end
+            assert(oidc.put_route(sess(1)))
+            res = oidc.get(httpc4, "/logout", cookie4)
+            say("down_logout", res and res.status or "err")
+            say("down_logout_cookie_cleared", res and tostring(res.headers["Set-Cookie"] ~= nil) or "err")
+            assert(oidc.put_route(sess(6379)))
+            say("copy_after_down_logout", oidc.status(httpc4, "/uri", cookie4))
+
+            local cookie3, httpc3, err3 = oidc.login()
+            if err3 then return oidc.fail("login3 failed: ", err3) end
+            say("logout", oidc.status(httpc3, "/logout", cookie3))
+            say("copy_after_logout", oidc.status(httpc3, "/uri", cookie3))
+            ngx.say(table.concat(out, " "))
+        }
+    }
+--- response_body
+valid=200 down_existing=500 down_nocookie=500 unwritable_login_ok=false unwritable_refresh=200 unwritable_logout=302 logout_cookie_cleared=true copy_after_failed_logout=302 down_logout=302 down_logout_cookie_cleared=false copy_after_down_logout=200 logout=302 copy_after_logout=302
+--- no_error_log
+[crit]

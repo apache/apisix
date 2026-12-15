@@ -408,11 +408,11 @@ By default a cookie session lives only in the cookie and needs no Redis, and a l
 
 | | Stateless, `open` | Stateless, `closed` | Stateful (`session.storage: redis`) |
 |---|---|---|---|
-| Request with a valid session, Redis down | Accepted, with a warning in the log | Rejected with `503` | Rejected |
-| Request without a cookie, Redis down | Sent to login | Sent to login, not `503` | Sent to login |
+| Request with a valid session, Redis down | Accepted, with a warning in the log | Rejected with `503` | Fails with `500` |
+| Request without a cookie, Redis down | Sent to login | Sent to login, not `503` | Fails with `500` |
 | Request with a bearer token only (`bearer_only`) | Unaffected | Unaffected | Unaffected |
 | Login, Redis down or unwritable | `503` | `503` | Fails |
-| Refresh of the session cookie (rolling timeout), Redis unwritable | The request goes through; the refresh is skipped and the old cookie is kept | `503`, the old cookie is kept | The request goes through; the refresh is skipped |
+| Refresh of the session cookie (rolling timeout), Redis unwritable | The request goes through; the refresh is skipped and the old cookie is kept | `503`, the old cookie is kept | The request goes through |
 | Cookie copied before a logout, used after it | Rejected; other workers may accept it for up to `revocation_cache_ttl` seconds | Rejected; other workers may accept it for up to `revocation_cache_ttl` seconds | Rejected |
 | Concurrent token refreshes of one session across instances | Per instance, see below | Per instance | Per instance |
 
@@ -422,7 +422,7 @@ By default a cookie session lives only in the cookie and needs no Redis, and a l
 |---|---|---|---|
 | Session data and tokens | In the encrypted cookie | In the encrypted cookie | In Redis; the cookie holds an ID |
 | Redis holds | Revocation and exchange records | Revocation and exchange records | The whole session |
-| Logout that cannot write | Clears the cookie, logs a warning and goes on; a copied cookie stays valid until it times out | `503`, keeps the cookie so the browser can retry; the retry finishes the revocation | Clears the cookie and goes on; the session record stays until it expires |
+| Logout that cannot write | Clears the cookie, logs a warning and goes on; a copied cookie stays valid until it times out | `503`, keeps the cookie so the browser can retry; the retry finishes the revocation | Redis down: redirects to the identity provider, but keeps the cookie and the session, which stays valid. Redis that only rejects writes: deletes the session and logs out |
 | Redis loses its data | Revoked cookies are accepted again | Revoked cookies are accepted again | All users are logged out |
 | Redis lookups | One per request, softened by the worker cache | One per request, softened by the worker cache | At least one per request |
 | Redis memory | A few small records per login | A few small records per login | The session, for its lifetime |
