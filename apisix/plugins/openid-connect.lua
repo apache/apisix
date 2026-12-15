@@ -82,7 +82,7 @@ end
 
 
 -- errors of lua-resty-session for an unusable revocation store: in `closed` fail
--- mode on open, save and touch, and in either mode on destroy
+-- mode on open and touch, and in either mode on save and destroy
 local revocation_store_errors = {
     "unable to check session revocation",
     "unable to mark session revoked",

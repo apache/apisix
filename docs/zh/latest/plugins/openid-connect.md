@@ -96,7 +96,7 @@ import TabItem from '@theme/TabItem';
 | session.storage_cache_ttl | integer | 否 | 0 | >= 0 | 当 `storage` 为 `redis` 时，worker 缓存会话数据的秒数，这样并非每个请求都读取 Redis。`0` 表示禁用。登出在其他 worker 上会在其缓存条目过期后生效。 |
 | session.storage_cache_size | integer | 否 | 1024 | >= 1 | 与 `storage_cache_ttl` 配合使用，每个 worker 缓存的条目数。 |
 | session.revocation | string | 否 | | ["redis"] | 会话吊销后端。设置为 `redis` 可为 Cookie 会话启用吊销功能。必须配置 `session.redis`，且不能在 `session.storage` 为 `redis` 时使用。 |
-| session.revocation_fail_mode | string | 否 | open | ["open", "closed"] | 当吊销存储不可用时，`open` 将无法检查的会话视为未吊销，`closed` 则拒绝该会话以及会话的刷新。无论哪种模式，登录和登出都需要该存储。 |
+| session.revocation_fail_mode | string | 否 | open | ["open", "closed"] | 当吊销存储不可用时，`open` 将无法检查的会话视为未吊销，`closed` 则拒绝该会话以及会话的刷新。登录在两种模式下都需要该存储。无法写入的登出在 `closed` 模式下失败并保留 Cookie，在 `open` 模式下继续进行。 |
 | session.revocation_cache_ttl | integer | 否 | 5 | | 成功吊销查询的 worker 本地缓存 TTL（秒）。`0` 禁用。 |
 | session.revocation_error_cache_ttl | integer | 否 | 5 | | 吊销存储错误的 worker 本地缓存 TTL（秒）。`0` 禁用。 |
 | session.touch_threshold | integer | 否 | 60 | >= 0 | 会话 Cookie 两次 touch 之间的间隔（秒）。启用吊销后，每次 touch 都会检查吊销存储。 |
@@ -391,11 +391,11 @@ Cookie 会话存储在客户端，APISIX 通常无法单独将其失效。要启
 }
 ```
 
-`revocation_fail_mode` 默认为 `open`：接受无法检查的会话。`closed` 则拒绝这些会话，并拒绝会话的刷新。无论哪种模式，写入失败都会返回 `503`，因此登录和登出都需要存储可用；失败的登出会清除 Cookie。每个 worker 将查询结果缓存 `revocation_cache_ttl` 秒、存储错误缓存 `revocation_error_cache_ttl` 秒；将两者设为 `0` 即可让每个请求都查询 Redis。省略 `revocation` 即不启用吊销。
+`revocation_fail_mode` 默认为 `open`：接受无法检查的会话。`closed` 则拒绝这些会话，并拒绝会话的刷新。无论哪种模式，写入失败都会返回 `503`，因此登录和会话刷新都需要存储可用。无法写入的登出在 `closed` 模式下返回 `503` 并保留 Cookie；在 `open` 模式下记录警告、清除 Cookie 并继续。每个 worker 将查询结果缓存 `revocation_cache_ttl` 秒、存储错误缓存 `revocation_error_cache_ttl` 秒；将两者设为 `0` 即可让每个请求都查询 Redis。省略 `revocation` 即不启用吊销。
 
 每次刷新都会以新的会话 ID 保存会话，并发送新的 Cookie。启用吊销后，会话只能被保存一次：旧的 Cookie 在 `session.stale_ttl` 秒内仍可读取，因此并发请求可以继续工作，之后将被拒绝。登出会吊销当前提交的 Cookie，以及由它保存出的所有 Cookie。
 
-登出在处理该请求的 worker 上立即生效，在其他 worker 上则在缓存条目过期后生效，因此 `revocation_cache_ttl` 限定了已吊销的会话仍可能被接受的最长时间。若要在每个请求中都检查 Redis，请将 `revocation_cache_ttl` 和 `revocation_error_cache_ttl` 都设置为 `0`。使用相同 `session.redis` 配置的路由共享同一份缓存。
+登出在处理该请求的 worker 上立即生效，在其他 worker 上则在缓存条目过期后生效，因此 `revocation_cache_ttl` 限定了已吊销的会话仍可能被接受的最长时间。若要在每个请求中都检查 Redis，请将 `revocation_cache_ttl` 和 `revocation_error_cache_ttl` 都设置为 `0`。使用相同 `session.redis` 配置的路由共享同一份缓存。缓存以 Cookie 名称和会话 ID 为键，因此使用不同 `session.redis` 配置的路由应使用不同的 `session.cookie_name`，否则两个路由都接受的 Cookie 可能在最多 `revocation_cache_ttl` 秒内由另一个路由的缓存给出结果。
 
 每个 worker 最多缓存 1024 条查询结果和 1024 条存储错误；`session.revocation_cache_size` 同时作用于两者。
 
@@ -421,7 +421,7 @@ Cookie 会话存储在客户端，APISIX 通常无法单独将其失效。要启
 
 - **登出会吊销当前提交的 Cookie，以及由它保存出的 Cookie。** 在它之前由其他人保存的 Cookie（例如最先被使用的副本），只有启用 `revoke_reuse`，或登出发生在该次保存后的 `stale_ttl` 秒内时才会被吊销。
 - **启用吊销不会使现有会话失效。** 在未启用吊销时保存的 Cookie 仍然有效，登出时会像其他 Cookie 一样被吊销。
-- **无法写入 Redis 的登出，在两种失败模式下都会返回 `503` 并清除 Cookie。** 登出不会继续到身份提供方。被复制的 Cookie 在超时之前仍然有效，除非使用仍然持有的 Cookie 再次登出；再次登出会完成上一次失败尝试遗留的吊销。
+- **无法写入 Redis 的登出取决于 `revocation_fail_mode`。** 在 `closed` 模式下返回 `503` 并保留 Cookie，浏览器可以再次登出；再次登出会完成上一次失败尝试遗留的吊销。在 `open` 模式下记录警告、清除 Cookie 并继续到身份提供方，被复制的 Cookie 在超时之前仍然有效。
 - **吊销标记只保存在 Redis 中。** 如果 Redis 丢失数据，已吊销的 Cookie 在过期之前会再次被接受。如果登出必须在重启后仍然有效，请启用持久化。
 
 ### 使用 PAR 和 DPoP 的授权码流程
