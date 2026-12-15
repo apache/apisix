@@ -1472,7 +1472,7 @@
         "summary": "Reload All Plugins",
         "operationId": "reloadPlugins",
         "deprecated": false,
-        "description": "Hot reload plugins for changes to the plugin list in [`conf/config.yaml`](https://github.com/apache/apisix/blob/master/conf/config.yaml.example) or plugin source files to take effect.",
+        "description": "Hot reload plugins for changes to the plugin list in [`conf/config.yaml`](https://github.com/apache/apisix/blob/master/conf/config.yaml.example) or plugin source files to take effect. A node that does not serve the Admin API, such as a `data_plane` node, runs the plugin list stored in `/plugins` and keeps it across the reload; it uses the list in `conf/config.yaml` only while `/plugins` holds no list.",
         "tags": [
           "Plugin"
         ],
