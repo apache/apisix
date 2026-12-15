@@ -229,6 +229,11 @@ local config_schema = {
                 ssl = {
                     type = "object",
                     properties = {
+                        -- no default: unset means the shared keys, see the
+                        -- ssl-session-ticket plugin
+                        ssl_session_tickets = {
+                            type = "boolean",
+                        },
                         ssl_trusted_certificate = {
                             type = "string",
                             default = "system"

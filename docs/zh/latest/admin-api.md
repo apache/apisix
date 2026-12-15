@@ -1503,6 +1503,12 @@ Plugin Config 资源请求地址：/apisix/admin/plugin_metadata/{plugin_name}
 
 根据插件 (`{plugin_name}`) 的 `metadata_schema` 定义的数据结构的  JSON 对象。
 
+:::note
+
+[ssl-session-ticket](./plugins/ssl-session-ticket.md) 的元数据携带 TLS session ticket 密钥，遵循专门的规则。请求体只接受完整的 `keys` 数组，并整体替换已保存的密钥。任何响应都不包含密钥。
+
+:::
+
 ### 使用示例 {#plugin-metadata-example}
 
 ```shell

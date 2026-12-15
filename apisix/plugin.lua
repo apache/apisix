@@ -1290,10 +1290,16 @@ function _M.decrypt_conf_for_patch(name, conf, schema_type)
 end
 
 
+-- marked values decrypted in place, by the table holding them, for a plugin
+-- loaded later that decrypts them itself
+local marked_origins = setmetatable({}, {__mode = "k"})
+
+
 -- Decrypt in place every string under `conf` that carries the encryption
 -- marker, whatever the `encrypt_fields` of the plugin. A value that fails to
--- decrypt is logged and kept as it is.
-local function decrypt_marked_conf(name, conf, path)
+-- decrypt is logged and kept as it is. With `keep_origin`, the marked values
+-- stay available through marked_origin.
+local function decrypt_marked_conf(name, conf, path, keep_origin)
     if type(conf) ~= "table" then
         return
     end
@@ -1304,6 +1310,14 @@ local function decrypt_marked_conf(name, conf, path)
             if core.data_encryption.has_marker(v) then
                 local plain, err = core.data_encryption.decrypt_marked(v)
                 if plain then
+                    if keep_origin then
+                        local origins = marked_origins[conf]
+                        if not origins then
+                            origins = {}
+                            marked_origins[conf] = origins
+                        end
+                        origins[k] = v
+                    end
                     conf[k] = plain
                 else
                     core.log.warn("failed to decrypt the value of plugin [", name, "] key [",
@@ -1312,11 +1326,20 @@ local function decrypt_marked_conf(name, conf, path)
             end
 
         elseif tv == "table" then
-            decrypt_marked_conf(name, v, path and path .. "." .. tostring(k) or tostring(k))
+            decrypt_marked_conf(name, v, path and path .. "." .. tostring(k) or tostring(k),
+                                keep_origin)
         end
     end
 end
 _M.decrypt_marked_conf = decrypt_marked_conf
+
+
+-- the marked value that `conf[key]` held before decrypt_marked_conf decrypted
+-- it in place with `keep_origin`
+function _M.marked_origin(conf, key)
+    local origins = marked_origins[conf]
+    return origins and origins[key]
+end
 
 
 -- Decrypt a stored plugin conf for the Admin API: the `encrypt_fields`, then
@@ -1363,7 +1386,13 @@ check_plugin_metadata = function(item)
         if local_plugins_hash[item.id] then
             decrypt_conf(item.id, item, core.schema.TYPE_METADATA)
         end
-        decrypt_marked_conf(item.id, item)
+
+        local p = local_plugins_hash[item.id] or stream_local_plugins_hash[item.id]
+        -- a plugin that validates what it decrypts keeps the marked values
+        if not (p and p.keep_marked_metadata) then
+            -- a plugin loaded later may decrypt them itself
+            decrypt_marked_conf(item.id, item, nil, not p)
+        end
     end
 
     return ok, err

@@ -19,16 +19,29 @@
 
 # Security Policy
 
-Apache APISIX follows the Apache Software Foundation's
-vulnerability-disclosure policy. Please report security
-vulnerabilities to the ASF Security team at
-<security@apache.org> per <https://www.apache.org/security/>.
+Apache APISIX follows the [Apache Software Foundation vulnerability-disclosure policy](https://www.apache.org/security/).
 
-## Threat Model
+## Reporting a Vulnerability
 
-The project's threat model is at
-[`docs/en/latest/security-threat-model.md`](docs/en/latest/security-threat-model.md).
-Maintainers and automated security tooling consult that
-document to determine what counts as a security
-vulnerability in Apache APISIX, what is out of scope, and
-what triage dispositions apply.
+Please report undisclosed security vulnerabilities privately to the ASF Security Team at [security@apache.org](mailto:security@apache.org) before disclosing them in any public forum, including GitHub issues, pull requests, mailing lists, or chat channels.
+
+Send one plain-text, unencrypted email per vulnerability and include:
+
+- The affected project (`Apache APISIX` or `Apache APISIX Ingress Controller`) and version
+- The deployment mode and any required route, plugin, or gateway configuration
+- A clear description of the impact and steps or proof-of-concept to reproduce
+
+## Scope and Threat Model
+
+Active security-triage scope covers `apache/apisix` and `apache/apisix-ingress-controller` (`apache/apisix-dashboard` is outside current scan scope per PMC decision).
+
+Consult [`docs/en/latest/security-threat-model.md`](docs/en/latest/security-threat-model.md) ([published threat model](https://apisix.apache.org/docs/apisix/security-threat-model/)) before submitting a report. Maintainers and automated security tooling use that document to determine trusted caller roles, in-scope security properties, out-of-scope behaviors, and triage dispositions.
+
+## Security Advisories and Patch Policy
+
+- **Published Advisories**: Official CVE advisories for Apache APISIX are indexed at <https://security.apache.org/projects/apisix/>, including affected version ranges, CVE and OSV JSON records, and links to announcement threads on `lists.apache.org`.
+- **Supported Releases**: Apache APISIX does not currently designate an active long-term support (LTS) release line. Security fixes are delivered in new releases on the latest release series.
+
+## Verifying Releases
+
+Official Apache APISIX source releases are signed with OpenPGP detached signatures (`.asc`) and accompanied by SHA-512 checksums (`.sha512`). Download the project `KEYS` file from <https://downloads.apache.org/apisix/KEYS> and follow the verification steps on <https://apisix.apache.org/downloads/>.
