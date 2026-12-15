@@ -434,14 +434,14 @@ local function reload_plugins(data, event, source, pid)
     core.log.info("start to hot reload plugins")
 
     -- sample the version before loading: if another reload is accepted while
-    -- plugin.load() runs, the versions stay unequal and the reconciliation
+    -- plugin.reload() runs, the versions stay unequal and the reconciliation
     -- timer applies one more round
     local ver
     if plugins_conf_ver_dict then
         ver = plugins_conf_ver_dict:get(PLUGINS_CONF_VERSION_KEY)
     end
 
-    plugin.load()
+    plugin.reload()
 
     if ver then
         applied_plugins_conf_version = ver
@@ -578,7 +578,7 @@ function _M.init_worker()
     -- register reload plugin handler
     events = require("apisix.events")
     events:register(reload_plugins, reload_event, "PUT")
-    events:register(ack_plugins_reload, require("apisix.control.v1").RELOAD_EVENT, "PUT")
+    events:register(ack_plugins_reload, require("apisix.control.v1").reload_event, "PUT")
 
     if plugins_conf_ver_dict then
         -- The events broadcast has no delivery guarantee: a process that is

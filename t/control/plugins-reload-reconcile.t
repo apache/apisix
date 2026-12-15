@@ -75,3 +75,27 @@ failed to increase plugins conf version
 done
 --- error_log
 start to hot reload plugins
+
+
+
+=== TEST 3: a control-API reload is applied once, not again by the reconciliation timer
+--- config
+    location /t {
+        content_by_lua_block {
+            -- let every process connect to the events broker first: one that
+            -- is still connecting misses the broadcast and catches up through
+            -- the reconciliation timer by design
+            ngx.sleep(1)
+            local t = require("lib.test_admin").test
+            local code = t('/v1/plugins/reload', ngx.HTTP_PUT)
+            -- long enough for the reconciliation timer to run twice
+            ngx.sleep(2.5)
+            ngx.say(code)
+        }
+    }
+--- response_body
+200
+--- error_log eval
+qr/router\.lua:\d+: start to hot reload plugins/
+--- no_error_log eval
+[qr/\binit\.lua:\d+: .*start to hot reload plugins/, qr/\[error\]/]
