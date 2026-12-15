@@ -16,20 +16,17 @@
 //
 
 //! Parity with APISIX 3.21.0. The fixtures in tests/parity/ hold the results
-//! of lua-resty-expr 1.3.2, lua-resty-ipmatcher 0.6.1, ngx.re.find(),
-//! tonumber() and tostring() on apisix-runtime 1.4.3, written by
-//! tests/parity/generate.lua.
+//! of lua-resty-expr 1.3.2, lua-resty-ipmatcher 0.6.1 and ngx.re.find() on
+//! apisix-runtime 1.4.3, written by tests/parity/generate.lua.
 
 use std::collections::HashMap;
 
 use apisix_expr::{CompileError, EvalError, Expr, Value};
-use apisix_luacompat::lua::{number_to_string, tonumber};
 use serde_json::{json, Value as Json};
 
 const EXPR: &str = include_str!("parity/expr.json");
 const REGEX: &str = include_str!("parity/regex.json");
 const IP: &str = include_str!("parity/ip.json");
-const NUMBERS: &str = include_str!("parity/numbers.json");
 
 /// Patterns that PCRE accepts and apisix-expr refuses with
 /// `UnsupportedRegex`, because they need backtracking or a feature that the
@@ -42,6 +39,9 @@ const UNSUPPORTED: &[&str] = &[
     "a\\Kb",
     "\\R",
     "\\X",
+    "\\pL",
+    "\\p{L}",
+    "\\PL",
     "(a)\\g{1}",
     "(a)\\g1",
     "(a)\\g-1",
@@ -51,6 +51,8 @@ const UNSUPPORTED: &[&str] = &[
     "(?<n>a)\\k<n>",
     "(?<n>a)\\k'n'",
     "(?<n>a)\\k{n}",
+    "[\\pL]",
+    "[\\p{L}]",
     "a*+",
     "a++",
     "a?+",
@@ -335,40 +337,5 @@ fn ipmatch() {
             let got = expr.eval(&json!({ "ip": subject }));
             assert_eq!(got, Ok(expected == '1'), "{rule} on {subject}");
         }
-    }
-}
-
-/// The text of a double as `%.17g` writes it, which is exact.
-fn parse_repr(text: &str) -> f64 {
-    text.parse().unwrap_or_else(|_| panic!("{text}"))
-}
-
-// tonumber() and tostring(), which apisix-expr takes from apisix-luacompat.
-#[test]
-fn numbers() {
-    let fixture = load(NUMBERS);
-    for case in fixture["tonumber"].as_array().unwrap() {
-        let input = case[0].as_str().unwrap();
-        let got = tonumber(input.as_bytes());
-        match case[1].as_str() {
-            None => assert_eq!(got, None, "tonumber({input:?})"),
-            Some(want) => {
-                let want = parse_repr(want);
-                let got = got.unwrap_or_else(|| panic!("tonumber({input:?})"));
-                if want.is_nan() {
-                    assert!(got.is_nan(), "tonumber({input:?}) = {got:?}");
-                } else {
-                    assert_eq!(got.to_bits(), want.to_bits(), "tonumber({input:?})");
-                }
-            }
-        }
-    }
-    for case in fixture["tostring"].as_array().unwrap() {
-        let n = parse_repr(case[0].as_str().unwrap());
-        assert_eq!(
-            number_to_string(n),
-            case[1].as_str().unwrap(),
-            "tostring({n:?})"
-        );
     }
 }

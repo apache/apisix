@@ -22,12 +22,12 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use apisix_luacompat::pcre;
 use regex::bytes::Regex;
 
 use crate::error::CompileError;
 use crate::format::Format;
 use crate::lua;
+use crate::pcre;
 use crate::store::Store;
 use crate::value::{Doc, TableId, Value};
 

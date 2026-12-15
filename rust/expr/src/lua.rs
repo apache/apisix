@@ -15,8 +15,8 @@
 // limitations under the License.
 //
 
-//! LuaJIT's `tonumber()` of strings, `tostring()` of numbers, and
-//! `bit.tobit()`, which lua-resty-expr and jsonschema rely on.
+//! The Lua and LuaJIT behaviors that lua-resty-expr relies on: `tonumber()`
+//! and `tostring()` of numbers, and `bit.tobit()`.
 //!
 //! The number scanner is a port of `lj_strscan_scan()` from LuaJIT 2.1
 //! (`src/lj_strscan.c`), limited to the `STRSCAN_OPT_TONUM` mode that
@@ -71,7 +71,7 @@ fn digit(s: &[u8], p: &mut usize) -> u8 {
 }
 
 /// LuaJIT's `tonumber()` of a string.
-pub fn tonumber(s: &[u8]) -> Option<f64> {
+pub(super) fn tonumber(s: &[u8]) -> Option<f64> {
     let len = s.len();
     let mut p = 0;
     let mut neg = false;
@@ -536,7 +536,7 @@ fn scan_dec(s: &[u8], mut p: usize, neg: bool, mut ex10: i32, mut dig: u32) -> f
 }
 
 /// LuaJIT's `tostring()` of a number: `%.14g`, and `nan`, `inf` or `-inf`.
-pub fn number_to_string(n: f64) -> String {
+pub(super) fn number_to_string(n: f64) -> String {
     if n.is_nan() {
         return "nan".to_owned();
     }
@@ -586,7 +586,7 @@ pub fn number_to_string(n: f64) -> String {
 }
 
 /// LuaJIT's `bit.tobit()`: the low 32 bits of `x + 2^52 + 2^51`.
-pub fn tobit(x: f64) -> i32 {
+pub(super) fn tobit(x: f64) -> i32 {
     (x + 6_755_399_441_055_744.0).to_bits() as u32 as i32
 }
 
@@ -715,6 +715,43 @@ mod tests {
         ];
         for (n, want) in cases {
             assert_eq!(number_to_string(*n), *want, "tostring({n:?})");
+        }
+    }
+
+    /// The text of a double as `%.17g` writes it, which is exact.
+    fn parse_repr(text: &str) -> f64 {
+        text.parse().unwrap_or_else(|_| panic!("{text}"))
+    }
+
+    // tests/parity/numbers.json: tonumber() and tostring() on
+    // apisix-runtime 1.4.3, from tests/parity/generate.lua.
+    #[test]
+    fn numbers_parity() {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/parity/numbers.json")).unwrap();
+        for case in fixture["tonumber"].as_array().unwrap() {
+            let input = case[0].as_str().unwrap();
+            let got = tonumber(input.as_bytes());
+            match case[1].as_str() {
+                None => assert_eq!(got, None, "tonumber({input:?})"),
+                Some(want) => {
+                    let want = parse_repr(want);
+                    let got = got.unwrap_or_else(|| panic!("tonumber({input:?})"));
+                    if want.is_nan() {
+                        assert!(got.is_nan(), "tonumber({input:?}) = {got:?}");
+                    } else {
+                        assert_eq!(got.to_bits(), want.to_bits(), "tonumber({input:?})");
+                    }
+                }
+            }
+        }
+        for case in fixture["tostring"].as_array().unwrap() {
+            let n = parse_repr(case[0].as_str().unwrap());
+            assert_eq!(
+                number_to_string(n),
+                case[1].as_str().unwrap(),
+                "tostring({n:?})"
+            );
         }
     }
 

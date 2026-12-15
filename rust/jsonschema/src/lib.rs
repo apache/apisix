@@ -160,6 +160,7 @@ mod error;
 mod format;
 mod json;
 mod lua;
+mod pcre;
 mod store;
 mod validate;
 mod value;

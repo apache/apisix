@@ -18,21 +18,66 @@
 //! The string formatting of LuaJIT and lua-cjson that the messages of
 //! jsonschema 0.9.13 are made of.
 
-use apisix_luacompat::lua;
+use std::fmt::Write;
 
 use crate::value::{Doc, Value};
 
-/// `tostring()` of a number: `%.14g`.
+/// `tostring()` of a number in LuaJIT: `%.14g`, and `nan`, `inf` or `-inf`.
 pub(crate) fn number(n: f64) -> String {
-    lua::number_to_string(n)
+    if n.is_nan() {
+        return "nan".to_owned();
+    }
+    if n.is_infinite() {
+        return if n > 0.0 { "inf" } else { "-inf" }.to_owned();
+    }
+    // 14 significant digits, correctly rounded with ties to even, like the
+    // formatter of LuaJIT.
+    let sci = format!("{n:.13e}");
+    let (mantissa, exp) = sci.split_once('e').expect("an exponent");
+    let exp: i32 = exp.parse().expect("a decimal exponent");
+    let (sign, mantissa) = match mantissa.strip_prefix('-') {
+        Some(m) => ("-", m),
+        None => ("", mantissa),
+    };
+    let digits: String = mantissa.chars().filter(|&c| c != '.').collect();
+    let digits = match digits.trim_end_matches('0') {
+        "" => "0",
+        d => d,
+    };
+
+    let mut out = String::from(sign);
+    if !(-4..14).contains(&exp) {
+        out.push_str(&digits[..1]);
+        if digits.len() > 1 {
+            out.push('.');
+            out.push_str(&digits[1..]);
+        }
+        let sign = if exp < 0 { '-' } else { '+' };
+        let _ = write!(out, "e{sign}{:02}", exp.unsigned_abs());
+    } else if exp >= 0 {
+        let int_len = exp as usize + 1;
+        if digits.len() <= int_len {
+            out.push_str(digits);
+            out.extend(std::iter::repeat_n('0', int_len - digits.len()));
+        } else {
+            out.push_str(&digits[..int_len]);
+            out.push('.');
+            out.push_str(&digits[int_len..]);
+        }
+    } else {
+        out.push_str("0.");
+        out.extend(std::iter::repeat_n('0', (-exp - 1) as usize));
+        out.push_str(digits);
+    }
+    out
 }
 
-/// A number as a Lua literal written with `%s` reads back: jsonschema
-/// writes numbers of a schema into the code that it generates, so they keep
-/// 14 significant digits. `inf` and `nan` read back as an undefined global
+/// A number of a default as jsonschema inserts it: it writes the default
+/// into the code that it generates with `%s`, so the number keeps 14
+/// significant digits. `inf` and `nan` read back as an undefined global
 /// variable, which is `nil`.
 pub(crate) fn literal(n: f64) -> Option<f64> {
-    lua::tonumber(number(n).as_bytes()).filter(|n| n.is_finite())
+    number(n).parse::<f64>().ok().filter(|n| n.is_finite())
 }
 
 /// `string.format("%q", s)` of LuaJIT 2.1: a double-quoted string, with
@@ -250,6 +295,28 @@ mod tests {
         assert_eq!(q(b"\x80\xff"), "\"\u{fffd}\u{fffd}\"");
         assert_eq!(q(b""), "\"\"");
         assert_eq!(q(b"\x1f0"), "\"\\0310\"");
+    }
+
+    #[test]
+    fn number_is_luajit_tostring() {
+        for (n, s) in [
+            (0.1, "0.1"),
+            (1.0 / 3.0, "0.33333333333333"),
+            (100.0, "100"),
+            (-0.0, "-0"),
+            (1e20, "1e+20"),
+            (1e14, "1e+14"),
+            (12_345_678_901_234.0, "12345678901234"),
+            (2f64.powi(53), "9.007199254741e+15"),
+            (0.0001, "0.0001"),
+            (0.00001, "1e-05"),
+            (-1.5e-7, "-1.5e-07"),
+            (f64::INFINITY, "inf"),
+            (f64::NEG_INFINITY, "-inf"),
+            (f64::NAN, "nan"),
+        ] {
+            assert_eq!(number(n), s, "{n:?}");
+        }
     }
 
     #[test]

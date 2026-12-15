@@ -17,11 +17,12 @@
 
 //! Translation of PCRE patterns into patterns of the `regex` library.
 //!
-//! APISIX 3.x matches `~~` and `~*` of lua-resty-expr, and the `pattern`,
-//! `patternProperties` and `format` keywords of jsonschema, with
-//! `ngx.re.find(subject, pattern, "jo")`, or `"joi"`: PCRE 8.x without the
-//! UTF-8 option, with LF as the newline and with the character tables of the
-//! C locale. A pattern is a C string, so it ends at its first NUL byte.
+//! jsonschema 0.9.13 matches the `pattern` and `patternProperties` keywords,
+//! and some formats, with `ngx.re.find(subject, pattern, "jo")`: PCRE 8.x
+//! without the UTF-8 option, with LF as the newline and with the character
+//! tables of the C locale. A pattern is a C string, so it ends at its first
+//! NUL byte. apisix-expr translates the patterns of lua-resty-expr with a
+//! translator of its own.
 //!
 //! This module parses a pattern the way `pcre_compile()` does and rejects
 //! what PCRE rejects. It then writes an equivalent pattern for
@@ -40,7 +41,7 @@ use regex::bytes::{Regex, RegexBuilder};
 
 /// Why a pattern is not translated.
 #[derive(Debug, PartialEq, Eq)]
-pub enum Error {
+pub(crate) enum Error {
     /// PCRE rejects the pattern.
     Invalid(&'static str),
     /// PCRE accepts the pattern, but it cannot be translated.
@@ -57,7 +58,7 @@ const MAX_REPEAT: u32 = 65535;
 /// Compiles `pattern` as `ngx.re.find()` does with the options `"jo"`, or
 /// `"joi"` when `caseless`. A pattern is a sequence of bytes, as a Lua
 /// string is: it does not have to be UTF-8.
-pub fn compile(pattern: impl AsRef<[u8]>, caseless: bool) -> Result<Regex, Error> {
+pub(crate) fn compile(pattern: impl AsRef<[u8]>, caseless: bool) -> Result<Regex, Error> {
     let bytes = pattern.as_ref();
     let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
     let node = Parser::new(&bytes[..end]).parse(caseless)?;

@@ -21,7 +21,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::hash::BuildHasher;
 
-use apisix_luacompat::lua;
+use super::lua;
 
 /// The value of a variable: a Lua value of APISIX 3.x.
 ///

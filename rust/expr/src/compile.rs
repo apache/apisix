@@ -17,12 +17,13 @@
 
 //! Compiling rules, as `new()` of lua-resty-expr 1.3.2 does.
 
-use apisix_luacompat::{lua, pcre};
 use regex::bytes::Regex;
 use serde_json::Value as Json;
 
 use super::error::CompileError;
 use super::ip::{self, IpMatcher};
+use super::lua;
+use super::pcre;
 use super::value::json_number;
 
 /// The deepest nesting of arrays in a rule: the default limit of the JSON

@@ -221,7 +221,7 @@ With `enable_rust_module: false`, nginx does not load the module, and lua-resty-
 
 The Rust libraries keep the behavior of the Lua libraries that they replace, and their tests check it against them:
 
-- `rust/luacompat` holds what they share: how LuaJIT converts numbers and strings, and the translation of PCRE patterns, as `ngx.re` reads them, for the `regex` crate, which runs in linear time. A pattern that needs backtracking, such as one with a lookaround assertion or a back reference, is refused.
+- apisix-expr and apisix-jsonschema each translate the PCRE patterns that they match, as `ngx.re` reads them, for the `regex` crate, which runs in linear time. A pattern that needs backtracking, such as one with a lookaround assertion or a back reference, is refused.
 - `rust/expr/tests` compares apisix-expr with the results of lua-resty-expr.
 - `rust/jsonschema/tests` runs the cases of the [JSON Schema Test Suite](https://github.com/json-schema-org/JSON-Schema-Test-Suite) that jsonschema runs, the cases of jsonschema itself, and cases for the behaviors that APISIX depends on. `rust/jsonschema/tests/parity/generate.lua` records what jsonschema gives for each case: run it with `resty` after changing a case. `rust/jsonschema/tests/suite/import.py` updates the cases taken from the two repositories.
 - `t/core/schema-parity.t` validates generated configurations against the schemas of all plugins and resources with both engines, and compares the results, the messages and the defaults.

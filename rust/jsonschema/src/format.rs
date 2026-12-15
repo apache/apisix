@@ -22,7 +22,7 @@
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::sync::OnceLock;
 
-use apisix_luacompat::pcre;
+use crate::pcre;
 use regex::bytes::Regex;
 
 /// A format that jsonschema checks.

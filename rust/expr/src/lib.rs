@@ -79,9 +79,9 @@
 //!   the condition never matches. Regular expressions run in linear time,
 //!   so one that needs backtracking (back references, lookaround, atomic
 //!   groups, possessive quantifiers, recursion, conditionals, backtracking
-//!   verbs), that uses `\R`, `\X`, `\K`, a Unicode script other than Latin
-//!   and Common, or a few placements of `$` and of the multiline `^`, or
-//!   that nests groups deeper than the linear-time engine allows, is a
+//!   verbs), that uses `\R`, `\X`, `\K`, Unicode properties or a few
+//!   placements of `$` and of the multiline `^`, or that nests groups deeper
+//!   than the linear-time engine allows, is a
 //!   [`CompileError::UnsupportedRegex`]. A pattern too large for PCRE's
 //!   compiled form, such as `(?:ab){10000}`, compiles here, and a subject
 //!   for which PCRE gives up on its resource limits can match here.
@@ -100,6 +100,8 @@ mod compile;
 mod error;
 mod eval;
 mod ip;
+mod lua;
+mod pcre;
 mod value;
 
 pub use compile::MAX_DEPTH;
