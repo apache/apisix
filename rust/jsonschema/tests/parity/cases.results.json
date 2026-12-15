@@ -1,0 +1,493 @@
+[
+{"schema":{"properties":{"a":{"type":"array"},"t":{"type":"table"},"o":{"type":"object"},"b":{"type":"boolean"},"s":{"type":"string"},"f":{"type":"function"},"i":{"type":"integer"},"z":{"type":"null"},"n":{"type":"number"}}},"tests":[
+{"input":{"a":[1],"t":[],"o":{"k":1},"b":false,"s":"x","f":{"__lua":"function","id":1},"i":3,"z":null,"n":1.5},"valid":true,"output":{"a":[1],"t":[],"o":{"k":1},"b":false,"s":"x","f":{"__lua":"function","id":1},"i":3,"z":null,"n":1.5}},
+{"input":{"a":{"k":1}},"valid":false,"err":"property \"a\" validation failed: wrong type: expected array, got table","output":{"a":{"k":1}}},
+{"input":{"o":[1,2]},"valid":false,"err":"property \"o\" validation failed: wrong type: expected object, got table","output":{"o":[1,2]}},
+{"input":{"i":1.5},"valid":false,"err":"property \"i\" validation failed: wrong type: expected integer, got number","output":{"i":1.5}},
+{"input":{"i":-0},"valid":true,"output":{"i":-0}},
+{"input":{"i":1.0000000000000001e+300},"valid":true,"output":{"i":1.0000000000000001e+300}},
+{"input":{"i":{"__lua":"inf"}},"valid":false,"err":"property \"i\" validation failed: wrong type: expected integer, got number","output":{"i":{"__lua":"inf"}}},
+{"input":{"i":{"__lua":"nan"}},"valid":false,"err":"property \"i\" validation failed: wrong type: expected integer, got number","output":{"i":{"__lua":"nan"}}},
+{"input":{"n":{"__lua":"nan"}},"valid":true,"output":{"n":{"__lua":"nan"}}},
+{"input":{"i":{"__lua":"cdata","id":1,"number":5}},"valid":true,"output":{"i":{"__lua":"cdata","id":1,"number":5}}},
+{"input":{"n":{"__lua":"cdata","id":1,"number":5}},"valid":false,"err":"property \"n\" validation failed: wrong type: expected number, got cdata","output":{"n":{"__lua":"cdata","id":1,"number":5}}},
+{"input":{"i":{"__lua":"cdata","id":1,"number":null}},"valid":false,"err":"property \"i\" validation failed: wrong type: expected integer, got cdata","output":{"i":{"__lua":"cdata","id":1,"number":null}}},
+{"input":{"n":"1"},"valid":false,"err":"property \"n\" validation failed: wrong type: expected number, got string","output":{"n":"1"}},
+{"input":{"z":{"__lua":"userdata","id":1}},"valid":false,"err":"property \"z\" validation failed: wrong type: expected null, got userdata","output":{"z":{"__lua":"userdata","id":1}}},
+{"input":{"t":{"__lua":"thread","id":1}},"valid":false,"err":"property \"t\" validation failed: wrong type: expected table, got thread","output":{"t":{"__lua":"thread","id":1}}},
+{"input":{"f":{}},"valid":false,"err":"property \"f\" validation failed: wrong type: expected function, got table","output":{"f":{}}},
+{"input":{"s":1},"valid":false,"err":"property \"s\" validation failed: wrong type: expected string, got number","output":{"s":1}},
+{"input":{"b":"true"},"valid":false,"err":"property \"b\" validation failed: wrong type: expected boolean, got string","output":{"b":"true"}}]},
+{"schema":{"type":["string","null"]},"tests":[
+{"input":"x","valid":true,"output":"x"},
+{"input":null,"valid":true,"output":null},
+{"input":1,"valid":false,"err":"wrong type: expected one of string, null, got number","output":1},
+{"input":{},"valid":false,"err":"wrong type: expected one of string, null, got table","output":{}}]},
+{"schema":{"type":[]},"tests":[
+{"input":1,"valid":false,"err":"wrong type: expected one of , got number","output":1}]},
+{"schema":{"type":"invalid type"},"tests":[
+{"input":1,"compile":"invalid JSON type: invalid type"}]},
+{"schema":{"type":["string","bogus"]},"tests":[
+{"input":1,"compile":"invalid JSON type: bogus"}]},
+{"schema":{"type":1},"tests":[
+{"input":1,"compile":"invalid \"type\" type: got number"}]},
+{"schema":{"type":"object"},"tests":[
+{"input":{"__lua":"nil"},"valid":false,"err":"wrong type: expected object, got nil","output":{"__lua":"nil"}}]},
+{"schema":{"properties":{"a":{"type":"string"}}},"tests":[
+{"input":{"__lua":"nil"},"valid":true,"output":{"__lua":"nil"}},
+{"input":"x","valid":true,"output":"x"}]},
+{"schema":{"properties":{"o":{"type":"object"},"ap":{"additionalProperties":false},"c":{"const":[]},"m":{"minProperties":1},"i":{"minItems":1},"a":{"type":"array"},"r":{"required":["x"]},"e":{"enum":[{}]}}},"tests":[
+{"input":{"o":[]},"valid":true,"output":{"o":[]}},
+{"input":{"a":{}},"valid":true,"output":{"a":{}}},
+{"input":{"r":[]},"valid":false,"err":"property \"r\" validation failed: property \"x\" is required","output":{"r":[]}},
+{"input":{"r":[1]},"valid":true,"output":{"r":[1]}},
+{"input":{"m":[]},"valid":false,"err":"property \"m\" validation failed: expect object to have at least 1 properties","output":{"m":[]}},
+{"input":{"i":{}},"valid":false,"err":"property \"i\" validation failed: expect array to have at least 1 items","output":{"i":{}}},
+{"input":{"c":{}},"valid":true,"output":{"c":{}}},
+{"input":{"e":[]},"valid":true,"output":{"e":[]}},
+{"input":{"o":[]},"valid":true,"output":{"o":[]}}]},
+{"schema":{"type":"object","properties":{"k":{"type":"string"}},"additionalProperties":false},"tests":[
+{"input":{"__lua":"table","border":1,"array_mt":false,"entries":[[1,"a"],["k","v"]]},"valid":false,"err":"additional properties forbidden, found 1","output":{"__lua":"table","border":1,"array_mt":false,"entries":[[1,"a"],["k","v"]]}},
+{"input":{"k":"v"},"valid":true,"output":{"k":"v"}}]},
+{"schema":{"type":"array"},"tests":[
+{"input":{"__lua":"table","border":1,"array_mt":false,"entries":[[1,"a"],["k","v"]]},"valid":false,"err":"wrong type: expected array, got table","output":{"__lua":"table","border":1,"array_mt":false,"entries":[[1,"a"],["k","v"]]}},
+{"input":{"__lua":"table","border":1,"array_mt":false,"entries":[[1,"a"],[3,"c"]]},"valid":false,"err":"wrong type: expected array, got table","output":{"__lua":"table","border":1,"array_mt":false,"entries":[[1,"a"],[3,"c"]]}}]},
+{"schema":{"patternProperties":{"^1":{"type":"string"}},"additionalProperties":false},"tests":[
+{"input":{"__lua":"table","border":1,"array_mt":false,"entries":[[1,"a"],["x",1]]},"valid":false,"err":"additional properties forbidden, found x","output":{"__lua":"table","border":1,"array_mt":false,"entries":[[1,"a"],["x",1]]}},
+{"input":{"__lua":"table","border":1,"array_mt":false,"entries":[[1,2],[10,"b"]]},"valid":false,"err":"failed to validate 1 (matching \"^1\"): wrong type: expected string, got number","output":{"__lua":"table","border":1,"array_mt":false,"entries":[[1,2],[10,"b"]]}}]},
+{"schema":{"properties":{"plain":{"type":"string"},"quote\"d":{"type":"string"},"back\\slash":{"type":"string"},"new\nline":{"type":"string"},"tab\there":{"type":"string"},"ctl\u0001x":{"type":"string"},"apos'trophe":{"type":"string"},"ünïcödé":{"type":"string"},"percent%s":{"type":"string"},"a/b~c":{"type":"string"}}},"tests":[
+{"input":{"plain":1},"valid":false,"err":"property \"plain\" validation failed: wrong type: expected string, got number","output":{"plain":1}},
+{"input":{"quote\"d":1},"valid":false,"err":"property \"quote\"d\" validation failed: wrong type: expected string, got number","output":{"quote\"d":1}},
+{"input":{"back\\slash":1},"valid":false,"err":"property \"back\\slash\" validation failed: wrong type: expected string, got number","output":{"back\\slash":1}},
+{"input":{"new\nline":1},"valid":false,"err":"property \"new\nline\" validation failed: wrong type: expected string, got number","output":{"new\nline":1}},
+{"input":{"tab\there":1},"valid":false,"err":"property \"tab\there\" validation failed: wrong type: expected string, got number","output":{"tab\there":1}},
+{"input":{"ctl\u0001x":1},"valid":false,"err":"property \"ctl\u0001x\" validation failed: wrong type: expected string, got number","output":{"ctl\u0001x":1}},
+{"input":{"apos'trophe":1},"valid":false,"err":"property \"apos'trophe\" validation failed: wrong type: expected string, got number","output":{"apos'trophe":1}},
+{"input":{"ünïcödé":1},"valid":false,"err":"property \"ünïcödé\" validation failed: wrong type: expected string, got number","output":{"ünïcödé":1}},
+{"input":{"percent%s":1},"valid":false,"err":"property \"percent%s\" validation failed: wrong type: expected string, got number","output":{"percent%s":1}},
+{"input":{"a/b~c":1},"valid":false,"err":"property \"a/b~c\" validation failed: wrong type: expected string, got number","output":{"a/b~c":1}}]},
+{"schema":{"properties":{"1":{"type":"string"},"200":{"type":"integer"}}},"tests":[
+{"input":{"1":1},"compile":"failed to find schema by node"},
+{"input":{"200":"x"},"compile":"failed to find schema by node"}]},
+{"schema":{"properties":{"b~1c":{"type":"string"},"a%41":{"type":"string"}}},"tests":[
+{"input":{"a%41":1},"compile":"failed to find schema by node"},
+{"input":{"b~1c":1},"compile":"failed to find schema by node"}]},
+{"schema":{"properties":{"a":{"properties":{"b":{"items":{"properties":{"c":{"type":"integer"}}}}}}}},"tests":[
+{"input":{"a":{"b":[{"c":1},{"c":"x"}]}},"valid":false,"err":"property \"a\" validation failed: property \"b\" validation failed: failed to validate item 2: property \"c\" validation failed: wrong type: expected integer, got string","output":{"a":{"b":[{"c":1},{"c":"x"}]}}}]},
+{"schema":{"properties":{"a":"integer","b":"string"}},"tests":[
+{"input":{"a":"x","b":1},"valid":true,"output":{"a":"x","b":1}}]},
+{"schema":{"properties":{"t":true,"f":false}},"tests":[
+{"input":{"t":1},"valid":true,"output":{"t":1}},
+{"input":{"f":1},"valid":false,"err":"property \"f\" validation failed: expect false always","output":{"f":1}},
+{"input":{},"valid":true,"output":{}}]},
+{"schema":true,"tests":[
+{"input":{"a":1},"valid":true,"output":{"a":1}}]},
+{"schema":false,"tests":[
+{"input":1,"valid":false,"err":"expect false always","output":1},
+{"input":{},"valid":false,"err":"expect false always","output":{}}]},
+{"schema":"anything","tests":[
+{"input":1,"valid":true,"output":1}]},
+{"schema":5,"tests":[
+{"input":1,"compile":"attempt to index local 'schema' (a number value)"}]},
+{"schema":{"properties":{"a":{"type":"string"},"b":{"type":"string","default":"x"}},"required":["a","b"]},"tests":[
+{"input":{"b":"y"},"valid":false,"err":"property \"a\" is required","output":{"b":"y"}},
+{"input":{"a":"y"},"valid":false,"err":"property \"b\" is required","output":{"a":"y"}},
+{"input":{"a":"1","b":"2"},"valid":true,"output":{"a":"1","b":"2"}}]},
+{"schema":{"properties":{"a":{}},"required":["c"]},"tests":[
+{"input":{"a":1},"valid":false,"err":"property \"c\" is required","output":{"a":1}},
+{"input":{"c":1},"valid":true,"output":{"c":1}},
+{"input":"x","valid":true,"output":"x"}]},
+{"schema":{"properties":{"a":{"type":"string"}},"required":[]},"tests":[
+{"input":{},"valid":true,"output":{}},
+{"input":{"a":"x"},"valid":false,"err":"the input data should be an empty table","output":{"a":"x"}},
+{"input":"x","valid":false,"err":"the input data should be an empty table","output":"x"},
+{"input":[1],"valid":false,"err":"the input data should be an empty table","output":[1]}]},
+{"schema":{"type":"object","properties":{"equal":{"type":"object"},"match":{"type":"array"}},"oneOf":[{"required":[]},{"required":["equal"]},{"required":["match"]}]},"tests":[
+{"input":{},"valid":true,"output":{}},
+{"input":{"equal":{"a":"b"}},"valid":true,"output":{"equal":{"a":"b"}}},
+{"input":{"equal":{"a":"b"},"match":[1]},"valid":false,"err":"value should match only one schema, but matches both schemas 2 and 3","output":{"equal":{"a":"b"},"match":[1]}},
+{"input":{"x":1},"valid":false,"err":"value should match only one schema, but matches none","output":{"x":1}}]},
+{"schema":{"required":["a","a"]},"tests":[
+{"input":{},"valid":false,"err":"property \"a\" is required","output":{}},
+{"input":{"a":1},"valid":true,"output":{"a":1}}]},
+{"schema":{"properties":{"a":{},"b":{}},"dependencies":{"a":["b"],"e":{"required":["f"]},"c":["d"],"b":{"properties":{"x":{"type":"string"}}}}},"tests":[
+{"input":{"a":1},"valid":false,"err":"property \"b\" is required when \"a\" is set","output":{"a":1}},
+{"input":{"a":1,"b":2},"valid":true,"output":{"a":1,"b":2}},
+{"input":{"c":1},"valid":false,"err":"property \"d\" is required when \"c\" is set","output":{"c":1}},
+{"input":{"e":1},"valid":false,"err":"failed to validate dependent schema for \"e\": property \"f\" is required","output":{"e":1}},
+{"input":{"x":2,"b":1},"valid":false,"err":"failed to validate dependent schema for \"b\": property \"x\" validation failed: wrong type: expected string, got number","output":{"x":2,"b":1}},
+{"input":{},"valid":true,"output":{}}]},
+{"schema":{"dependencies":{"a":[]}},"tests":[
+{"input":{"a":1},"valid":true,"output":{"a":1}}]},
+{"schema":{"dependencies":{"a":true,"b":false}},"tests":[
+{"input":{"a":1},"valid":true,"output":{"a":1}},
+{"input":{"b":1},"valid":false,"err":"failed to validate dependent schema for \"b\": expect false always","output":{"b":1}}]},
+{"schema":{"patternProperties":{"^p":{"type":"integer"},"^x-":{"type":"string"}},"properties":{"p1":{"type":"integer"}},"additionalProperties":{"type":"boolean"}},"tests":[
+{"input":{"p1":"s"},"valid":false,"err":"property \"p1\" validation failed: wrong type: expected integer, got string","output":{"p1":"s"}},
+{"input":{"pz":"s"},"valid":false,"err":"failed to validate pz (matching \"^p\"): wrong type: expected integer, got string","output":{"pz":"s"}},
+{"input":{"z":true},"valid":true,"output":{"z":true}},
+{"input":{"z":1},"valid":false,"err":"failed to validate additional property z: wrong type: expected boolean, got number","output":{"z":1}},
+{"input":{"x-a":1},"valid":false,"err":"failed to validate x-a (matching \"^x-\"): wrong type: expected string, got number","output":{"x-a":1}}]},
+{"schema":{"properties":{"a":{}},"additionalProperties":false},"tests":[
+{"input":{"a":1,"b":2},"valid":false,"err":"additional properties forbidden, found b","output":{"a":1,"b":2}},
+{"input":{"a":1},"valid":true,"output":{"a":1}}]},
+{"schema":{"additionalProperties":null},"tests":[
+{"input":{"b":2},"valid":false,"err":"additional properties forbidden, found b","output":{"b":2}},
+{"input":{},"valid":true,"output":{}}]},
+{"schema":{"additionalProperties":"x"},"tests":[
+{"input":{"b":2},"valid":false,"err":"additional properties forbidden, found b","output":{"b":2}}]},
+{"schema":{"properties":{"a":{"type":"string"}},"additionalProperties":true},"tests":[
+{"input":{"b":2},"valid":true,"output":{"b":2}}]},
+{"schema":{"patternProperties":{"^%d":{"type":"string"}}},"tests":[
+{"input":{"%d":1},"valid":false,"err":"failed to validate %d (matching \"^%d\"): wrong type: expected string, got number","output":{"%d":1}},
+{"input":{"5":1},"valid":true,"output":{"5":1}}]},
+{"schema":{"maxProperties":3,"minProperties":2},"tests":[
+{"input":{"a":1},"valid":false,"err":"expect object to have at least 2 properties","output":{"a":1}},
+{"input":{"a":1,"b":2,"c":3,"d":4},"valid":false,"err":"expect object to have at most 3 properties","output":{"a":1,"b":2,"c":3,"d":4}},
+{"input":[1],"valid":true,"output":[1]},
+{"input":"x","valid":true,"output":"x"}]},
+{"schema":{"maxProperties":0.5,"minProperties":1.5},"tests":[
+{"input":{},"valid":false,"err":"expect object to have at least 1.5 properties","output":{}},
+{"input":{"a":1},"valid":false,"err":"expect object to have at most 0.5 properties","output":{"a":1}}]},
+{"schema":{"properties":{"a":{"default":1},"b":{"default":2}},"minProperties":2},"tests":[
+{"input":{},"valid":true,"output":{"a":1,"b":2}}]},
+{"schema":{"items":[{"type":"string"},{"type":"integer"}],"additionalItems":false},"tests":[
+{"input":["a",1],"valid":true,"output":["a",1]},
+{"input":["a","b"],"valid":false,"err":"failed to validate item 2: wrong type: expected integer, got string","output":["a","b"]},
+{"input":["a",1,2],"valid":false,"err":"found unexpected extra items in array","output":["a",1,2]},
+{"input":["a"],"valid":true,"output":["a"]},
+{"input":{"__lua":"table","border":1,"array_mt":false,"entries":[[1,"a"],[3,9]]},"valid":true,"output":{"__lua":"table","border":1,"array_mt":false,"entries":[[1,"a"],[3,9]]}},
+{"input":{"a":1},"valid":true,"output":{"a":1}}]},
+{"schema":{"items":[{}],"additionalItems":{"type":"integer"}},"tests":[
+{"input":[1,2,3],"valid":true,"output":[1,2,3]},
+{"input":[1,2,"x"],"valid":false,"err":"failed to validate additional item 3: wrong type: expected integer, got string","output":[1,2,"x"]},
+{"input":{"__lua":"table","border":4,"array_mt":false,"entries":[[1,1],[2,2],[4,4]]},"valid":true,"output":{"__lua":"table","border":4,"array_mt":false,"entries":[[1,1],[2,2],[4,4]]}}]},
+{"schema":{"items":{"type":"integer"}},"tests":[
+{"input":[1,2],"valid":true,"output":[1,2]},
+{"input":[1,"a"],"valid":false,"err":"failed to validate item 2: wrong type: expected integer, got string","output":[1,"a"]},
+{"input":{"__lua":"table","border":1,"array_mt":false,"entries":[[1,1],[3,"x"]]},"valid":true,"output":{"__lua":"table","border":1,"array_mt":false,"entries":[[1,1],[3,"x"]]}}]},
+{"schema":{"items":[]},"tests":[
+{"input":[1,"a"],"valid":true,"output":[1,"a"]}]},
+{"schema":{"minLength":5,"items":true,"enum":["x"]},"tests":[
+{"input":"ab","valid":true,"output":"ab"},
+{"input":1,"valid":true,"output":1}]},
+{"schema":{"items":false,"minLength":5},"tests":[
+{"input":[],"valid":true,"output":[]},
+{"input":[1],"valid":false,"err":"expect false always","output":[1]},
+{"input":"ab","valid":false,"err":"expect false always","output":"ab"},
+{"input":1,"valid":false,"err":"expect false always","output":1}]},
+{"schema":{"maxItems":3,"minItems":2},"tests":[
+{"input":[1],"valid":false,"err":"expect array to have at least 2 items","output":[1]},
+{"input":[1,2,3,4],"valid":false,"err":"expect array to have at most 3 items","output":[1,2,3,4]},
+{"input":{"__lua":"table","border":4,"array_mt":false,"entries":[[1,1],[2,2],[4,4]]},"valid":true,"output":{"__lua":"table","border":4,"array_mt":false,"entries":[[1,1],[2,2],[4,4]]}},
+{"input":{"a":1},"valid":true,"output":{"a":1}}]},
+{"schema":{"uniqueItems":true},"tests":[
+{"input":[1,"1",true,null],"valid":true,"output":[1,"1",true,null]},
+{"input":[1,2,1],"valid":false,"err":"expected unique items but items 1 and 3 are equal","output":[1,2,1]},
+{"input":["a","b","a"],"valid":false,"err":"expected unique items but items 1 and 3 are equal","output":["a","b","a"]},
+{"input":[null,null],"valid":false,"err":"expected unique items but items 1 and 2 are equal","output":[null,null]},
+{"input":[{"a":1},[1],{"a":1}],"valid":false,"err":"expected unique items but items 1 and 3 are equal","output":[{"a":1},[1],{"a":1}]},
+{"input":[[],{}],"valid":false,"err":"expected unique items but items 1 and 2 are equal","output":[[],{}]},
+{"input":[{"a":1},{"a":1},3,3],"valid":false,"err":"expected unique items but items 3 and 4 are equal","output":[{"a":1},{"a":1},3,3]},
+{"input":[0,-0],"valid":false,"err":"expected unique items but items 1 and 2 are equal","output":[0,-0]},
+{"input":[{"__lua":"table","label":"t1","border":0,"array_mt":false,"entries":[["k",1]]},{"__lua":"ref","label":"t1"}],"valid":false,"err":"expected unique items but items 2 and 2 are equal","output":[{"__lua":"table","label":"t1","border":0,"array_mt":false,"entries":[["k",1]]},{"__lua":"ref","label":"t1"}]}]},
+{"schema":{"uniqueItems":false},"tests":[
+{"input":[1,1],"valid":true,"output":[1,1]}]},
+{"schema":{"maxLength":3,"minLength":2},"tests":[
+{"input":"a","valid":false,"err":"string too short, expected at least 2, got 1","output":"a"},
+{"input":"abcd","valid":false,"err":"string too long, expected at most 3, got 4","output":"abcd"},
+{"input":"ä☺","valid":true,"output":"ä☺"},
+{"input":{"__lua":"bytes","hex":"ff61"},"valid":true,"output":{"__lua":"bytes","hex":"ff61"}},
+{"input":1,"valid":true,"output":1}]},
+{"schema":{"maxLength":3.8999999999999999,"minLength":2.5},"tests":[
+{"input":"ab","valid":true,"output":"ab"},
+{"input":"abcd","valid":false,"err":"string too long, expected at most 3, got 4","output":"abcd"}]},
+{"schema":{"pattern":"^[a-z]+$"},"tests":[
+{"input":"abc","valid":true,"output":"abc"},
+{"input":"ab1","valid":false,"err":"failed to match pattern \"^[a-z]+$\" with \"ab1\"","output":"ab1"},
+{"input":5,"valid":true,"output":5}]},
+{"schema":{"pattern":"^\"\\\\d+\n'%$"},"tests":[
+{"input":"a\"b","valid":false,"err":"failed to match pattern \"^\\\"\\\\\\\\d+\\\n'%$\" with \"a\\\"b\"","output":"a\"b"},
+{"input":"a\u0001b","valid":false,"err":"failed to match pattern \"^\\\"\\\\\\\\d+\\\n'%$\" with \"a\\1b\"","output":"a\u0001b"},
+{"input":"a\nb","valid":false,"err":"failed to match pattern \"^\\\"\\\\\\\\d+\\\n'%$\" with \"a\\\nb\"","output":"a\nb"},
+{"input":{"__lua":"bytes","hex":"61ff62"},"valid":false,"err":{"__lua":"bytes","hex":"6661696c656420746f206d61746368207061747465726e20225e5c225c5c5c5c642b5c0a272524222077697468202261ff6222"},"output":{"__lua":"bytes","hex":"61ff62"}},
+{"input":"ä","valid":false,"err":"failed to match pattern \"^\\\"\\\\\\\\d+\\\n'%$\" with \"ä\"","output":"ä"}]},
+{"schema":{"pattern":"b"},"tests":[
+{"input":"abc","valid":true,"output":"abc"},
+{"input":"acd","valid":false,"err":"failed to match pattern \"b\" with \"acd\"","output":"acd"}]},
+{"schema":{"pattern":"^a\u0000b"},"tests":[
+{"input":"a","valid":true,"output":"a"},
+{"input":"axyz","valid":true,"output":"axyz"}]},
+{"schema":{"pattern":"^[ä]$"},"tests":[
+{"input":"ä","valid":false,"err":"failed to match pattern \"^[ä]$\" with \"ä\"","output":"ä"},
+{"input":{"__lua":"bytes","hex":"c3"},"valid":true,"output":{"__lua":"bytes","hex":"c3"}}]},
+{"schema":{"pattern":"("},"tests":[
+{"input":"a","valid":false,"err":"failed to match pattern \"(\" with \"a\"","output":"a"}]},
+{"schema":{"minimum":1,"exclusiveMinimum":0,"exclusiveMaximum":9,"maximum":10},"tests":[
+{"input":5,"valid":true,"output":5},
+{"input":0.5,"valid":false,"err":"expected 0.5 to be at least 1","output":0.5},
+{"input":11,"valid":false,"err":"expected 11 to be at most 10","output":11},
+{"input":9,"valid":false,"err":"expected 9 to be smaller than 9","output":9},
+{"input":0,"valid":false,"err":"expected 0 to be at least 1","output":0},
+{"input":{"__lua":"nan"},"valid":true,"output":{"__lua":"nan"}},
+{"input":"1","valid":true,"output":"1"}]},
+{"schema":{"properties":{"a":{"minimum":0.10000000000000001},"b":{"maximum":1e+20},"c":{"minimum":0.33333333333333331},"e":{"minimum":1.0000000000000001e-05},"d":{"maximum":-0}}},"tests":[
+{"input":{"a":0.050000000000000003},"valid":false,"err":"property \"a\" validation failed: expected 0.05 to be at least 0.1","output":{"a":0.050000000000000003}},
+{"input":{"b":1e+21},"valid":false,"err":"property \"b\" validation failed: expected 1e+21 to be at most 1e+20","output":{"b":1e+21}},
+{"input":{"c":0.33333333333332998},"valid":true,"output":{"c":0.33333333333332998}},
+{"input":{"c":0.33333333333300003},"valid":false,"err":"property \"c\" validation failed: expected 0.333333333333 to be at least 0.33333333333333","output":{"c":0.33333333333300003}},
+{"input":{"d":1},"valid":false,"err":"property \"d\" validation failed: expected 1 to be at most -0","output":{"d":1}},
+{"input":{"e":9.9999999999999995e-07},"valid":false,"err":"property \"e\" validation failed: expected 1e-06 to be at least 1e-05","output":{"e":9.9999999999999995e-07}},
+{"input":{"a":-1.2345678901234568e+17},"valid":false,"err":"property \"a\" validation failed: expected -1.2345678901235e+17 to be at least 0.1","output":{"a":-1.2345678901234568e+17}}]},
+{"schema":{"multipleOf":2},"tests":[
+{"input":4,"valid":true,"output":4},
+{"input":3,"valid":false,"err":"expected 3 to be a multiple of 2","output":3},
+{"input":4.5,"valid":false,"err":"expected 4.5 to be a multiple of 2","output":4.5},
+{"input":-6,"valid":true,"output":-6},
+{"input":"4","valid":true,"output":"4"}]},
+{"schema":{"multipleOf":0.01},"tests":[
+{"input":1.1299999999999999,"valid":true,"output":1.1299999999999999},
+{"input":1000.01,"valid":true,"output":1000.01},
+{"input":1.135,"valid":false,"err":"expected 1.135 to be a multiple of 0.01","output":1.135},
+{"input":0,"valid":true,"output":0}]},
+{"schema":{"multipleOf":0},"tests":[
+{"input":5,"valid":false,"err":"expected 5 to be a multiple of 0","output":5}]},
+{"schema":{"multipleOf":-3},"tests":[
+{"input":9,"valid":true,"output":9},
+{"input":10,"valid":false,"err":"expected 10 to be a multiple of -3","output":10}]},
+{"schema":{"minimum":1,"exclusiveMinimum":false},"tests":[
+{"input":1,"valid":true,"output":1}]},
+{"schema":{"enum":[1,"a",true,{"k":[1]},[]]},"tests":[
+{"input":1,"valid":true,"output":1},
+{"input":1,"valid":true,"output":1},
+{"input":"a","valid":true,"output":"a"},
+{"input":true,"valid":true,"output":true},
+{"input":false,"valid":false,"err":"matches none of the enum values","output":false},
+{"input":{"k":[1]},"valid":true,"output":{"k":[1]}},
+{"input":{"k":[2]},"valid":false,"err":"matches none of the enum values","output":{"k":[2]}},
+{"input":{},"valid":true,"output":{}},
+{"input":null,"valid":false,"err":"matches none of the enum values","output":null},
+{"input":{"__lua":"cdata","id":1,"number":1},"valid":true,"output":{"__lua":"cdata","id":1,"number":1}}]},
+{"schema":{"enum":[0.33333333333333331]},"tests":[
+{"input":0.33333333333333331,"valid":false,"err":"matches none of the enum values","output":0.33333333333333331},
+{"input":0.33333333333332998,"valid":true,"output":0.33333333333332998}]},
+{"schema":{"enum":[null]},"tests":[
+{"input":null,"compile":"unsupported enum type: userdata"}]},
+{"schema":{"enum":[]},"tests":[
+{"input":1,"compile":"[string \"jsonschema:anonymous\"]:10: unexpected symbol near ')'"}]},
+{"schema":{"properties":{"o":{"const":{"a":[1,{"b":null}]}},"n":{"const":null},"z":{"const":0},"f":{"const":false}}},"tests":[
+{"input":{"o":{"a":[1,{"b":null}]},"n":null,"z":-0,"f":false},"valid":true,"output":{"o":{"a":[1,{"b":null}]},"n":null,"z":-0,"f":false}},
+{"input":{"o":{"a":[1,{"b":1}]}},"valid":false,"err":"property \"o\" validation failed: failed to check const value","output":{"o":{"a":[1,{"b":1}]}}},
+{"input":{"o":{"a":[1,{"b":null}],"c":1}},"valid":false,"err":"property \"o\" validation failed: failed to check const value","output":{"o":{"a":[1,{"b":null}],"c":1}}},
+{"input":{"n":false},"valid":false,"err":"property \"n\" validation failed: failed to check const value","output":{"n":false}},
+{"input":{"f":null},"valid":false,"err":"property \"f\" validation failed: failed to check const value","output":{"f":null}},
+{"input":{"z":"0"},"valid":false,"err":"property \"z\" validation failed: failed to check const value","output":{"z":"0"}}]},
+{"schema":{"allOf":[{"type":"object"},{"required":["a"]},{"properties":{"a":{"type":"string"}}}]},"tests":[
+{"input":{"a":"x"},"valid":true,"output":{"a":"x"}},
+{"input":{},"valid":false,"err":"allOf 2 failed: property \"a\" is required","output":{}},
+{"input":{"a":1},"valid":false,"err":"allOf 3 failed: property \"a\" validation failed: wrong type: expected string, got number","output":{"a":1}},
+{"input":1,"valid":false,"err":"allOf 1 failed: wrong type: expected object, got number","output":1}]},
+{"schema":{"anyOf":[{"required":["a","b"]},{"required":["c/d"]},{"type":"string"},{"required":[]}]},"tests":[
+{"input":{"x":1},"valid":false,"err":"object matches none of the required: [\"a\",\"b\"] or [\"c/d\"] or []","output":{"x":1}},
+{"input":{"a":1,"b":1},"valid":true,"output":{"a":1,"b":1}},
+{"input":"s","valid":true,"output":"s"}]},
+{"schema":{"anyOf":[{"required":["q\"uote","back\\slash","ctl\u0001\u007f","ü"]}]},"tests":[
+{"input":{},"valid":false,"err":"object matches none of the required: [\"q\\\"uote\",\"back\\\\slash\",\"ctl\\u0001\\u007f\",\"ü\"]","output":{}}]},
+{"schema":{"anyOf":[{"type":"string"},{"type":"integer"}]},"tests":[
+{"input":1.5,"valid":false,"err":"object matches none of the required","output":1.5}]},
+{"schema":{"anyOf":[]},"tests":[
+{"input":1,"compile":"[string \"jsonschema:anonymous\"]:10: unexpected symbol near ')'"}]},
+{"schema":{"oneOf":[{"type":"integer"},{"minimum":2},{"type":"string"}]},"tests":[
+{"input":1,"valid":true,"output":1},
+{"input":3,"valid":false,"err":"value should match only one schema, but matches both schemas 1 and 2","output":3},
+{"input":1.5,"valid":false,"err":"value should match only one schema, but matches none","output":1.5},
+{"input":"x","valid":false,"err":"value should match only one schema, but matches both schemas 2 and 3","output":"x"}]},
+{"schema":{"oneOf":[]},"tests":[
+{"input":1,"valid":false,"err":"value should match only one schema, but matches none","output":1}]},
+{"schema":{"if":{"properties":{"m":{"const":"a"}}},"else":{"required":["y"]},"then":{"required":["x"]}},"tests":[
+{"input":{"x":1,"m":"a"},"valid":true,"output":{"x":1,"m":"a"}},
+{"input":{"m":"a"},"valid":false,"err":"then clause did not match","output":{"m":"a"}},
+{"input":{"y":1,"m":"b"},"valid":true,"output":{"y":1,"m":"b"}},
+{"input":{"m":"b"},"valid":false,"err":"else clause did not match","output":{"m":"b"}}]},
+{"schema":{"if":{"type":"string"},"else":{"minimum":5}},"tests":[
+{"input":"x","valid":true,"output":"x"},
+{"input":1,"valid":false,"err":"else clause did not match","output":1},
+{"input":6,"valid":true,"output":6}]},
+{"schema":{"if":false,"else":{"minimum":10},"then":{"minimum":5}},"tests":[
+{"input":1,"valid":true,"output":1}]},
+{"schema":{"not":{"type":"string"}},"tests":[
+{"input":"x","valid":false,"err":"value wasn't supposed to match schema","output":"x"},
+{"input":1,"valid":true,"output":1}]},
+{"schema":{"not":false},"tests":[
+{"input":1,"valid":true,"output":1}]},
+{"schema":{"format":"ipv4","const":"a","propertyNames":true},"tests":[
+{"input":"x","valid":true,"output":"x"}]},
+{"schema":{"propertyNames":false,"minLength":2},"tests":[
+{"input":{},"valid":true,"output":{}},
+{"input":{"a":1},"valid":false,"err":"expect false always","output":{"a":1}},
+{"input":"x","valid":false,"err":"string too short, expected at least 2, got 1","output":"x"}]},
+{"schema":{"propertyNames":{"maxLength":1}},"tests":[
+{"input":{"abc":1},"valid":true,"output":{"abc":1}}]},
+{"schema":{"properties":{"uuid":{"format":"uuid"},"date-time":{"format":"date-time"},"date":{"format":"date"},"time":{"format":"time"},"email":{"format":"email"},"ipv4":{"format":"ipv4"},"ipv6":{"format":"ipv6"},"uri":{"format":"uri"},"hostname":{"format":"hostname"}}},"tests":[
+{"input":{"uuid":"123e4567-e89b-12d3-a456-426614174000","date-time":"2020-01-01t00:00:00.5+08:00","date":"2020-02-30","time":"not a time","email":"a.b@example.com","ipv4":"1.2.3.4","ipv6":"::1","uri":"urn:isbn:1","hostname":"a-b.c"},"valid":true,"output":{"uuid":"123e4567-e89b-12d3-a456-426614174000","date-time":"2020-01-01t00:00:00.5+08:00","date":"2020-02-30","time":"not a time","email":"a.b@example.com","ipv4":"1.2.3.4","ipv6":"::1","uri":"urn:isbn:1","hostname":"a-b.c"}},
+{"input":{"email":"a@b"},"valid":false,"err":"property \"email\" validation failed: expect valid email format but got: a@b","output":{"email":"a@b"}},
+{"input":{"ipv4":"01.2.3.4"},"valid":false,"err":"property \"ipv4\" validation failed: expect valid ipv4 format but got: 01.2.3.4","output":{"ipv4":"01.2.3.4"}},
+{"input":{"ipv4":"1.2.3.4\u0000junk"},"valid":true,"output":{"ipv4":"1.2.3.4\u0000junk"}},
+{"input":{"ipv6":"fe80::1%eth0"},"valid":false,"err":"property \"ipv6\" validation failed: expect valid ipv6 format but got: fe80::1%eth0","output":{"ipv6":"fe80::1%eth0"}},
+{"input":{"ipv6":"::ffff:1.2.3.4"},"valid":true,"output":{"ipv6":"::ffff:1.2.3.4"}},
+{"input":{"ipv6":"1::2::3"},"valid":false,"err":"property \"ipv6\" validation failed: expect valid ipv6 format but got: 1::2::3","output":{"ipv6":"1::2::3"}},
+{"input":{"hostname":"a_b"},"valid":false,"err":"property \"hostname\" validation failed: expect valid hostname format but got: a_b","output":{"hostname":"a_b"}},
+{"input":{"uuid":"123"},"valid":false,"err":"property \"uuid\" validation failed: expect valid uuid format but got: 123","output":{"uuid":"123"}},
+{"input":{"date":"2020-13-01"},"valid":false,"err":"property \"date\" validation failed: expect valid date format but got: 2020-13-01","output":{"date":"2020-13-01"}},
+{"input":{"date-time":"2020-01-01 00:00:00Z"},"valid":false,"err":"property \"date-time\" validation failed: expect valid date-time format but got: 2020-01-01 00:00:00Z","output":{"date-time":"2020-01-01 00:00:00Z"}},
+{"input":{"uri":"no scheme"},"valid":false,"err":"property \"uri\" validation failed: expect valid uri format but got: no scheme","output":{"uri":"no scheme"}},
+{"input":{"ipv4":1},"valid":true,"output":{"ipv4":1}}]},
+{"schema":{"contains":{"type":"integer"}},"tests":[
+{"input":["a",1],"valid":true,"output":["a",1]},
+{"input":["a","b"],"valid":false,"err":"failed to check contains","output":["a","b"]},
+{"input":[],"valid":false,"err":"check contains: empty array is invalid","output":[]},
+{"input":{"a":1},"valid":true,"output":{"a":1}},
+{"input":{"__lua":"table","border":1,"array_mt":false,"entries":[[1,"a"],["k",1]]},"valid":false,"err":"failed to check contains","output":{"__lua":"table","border":1,"array_mt":false,"entries":[[1,"a"],["k",1]]}},
+{"input":1,"raise":"bad argument #1 to 'ipairs' (table expected, got number)"},
+{"input":"abc","raise":"bad argument #1 to 'ipairs' (table expected, got string)"}]},
+{"schema":{"contains":true},"tests":[
+{"input":[1],"valid":true,"output":[1]},
+{"input":[],"valid":false,"err":"check contains: expect array table","output":[]},
+{"input":{"a":1},"valid":false,"err":"check contains: expect array table","output":{"a":1}},
+{"input":1,"valid":false,"err":"check contains: expect array table","output":1}]},
+{"schema":{"contains":false},"tests":[
+{"input":[1],"valid":false,"err":"check contains: expect table","output":[1]},
+{"input":1,"valid":true,"output":1}]},
+{"schema":{"definitions":{"list":[{"type":"boolean"}],"pos":{"minimum":1,"type":"integer"},"a/b":{"type":"string"}},"properties":{"l":{"$ref":"#/definitions/list/0"},"p":{"$ref":"#/definitions/pos"},"s":{"$ref":"#/definitions/a~1b"},"r":{"$ref":"#"}}},"tests":[
+{"input":{"l":true,"p":2,"s":"x","r":{"p":3}},"valid":true,"output":{"l":true,"p":2,"s":"x","r":{"p":3}}},
+{"input":{"p":0},"valid":false,"err":"property \"p\" validation failed: expected 0 to be at least 1","output":{"p":0}},
+{"input":{"s":1},"valid":false,"err":"property \"s\" validation failed: wrong type: expected string, got number","output":{"s":1}},
+{"input":{"l":1},"valid":false,"err":"property \"l\" validation failed: wrong type: expected boolean, got number","output":{"l":1}},
+{"input":{"r":{"p":0}},"valid":false,"err":"property \"r\" validation failed: property \"p\" validation failed: expected 0 to be at least 1","output":{"r":{"p":0}}}]},
+{"schema":{"definitions":{"d":{"type":"string","default":"from definition"}},"properties":{"a":{"$ref":"#/definitions/d","default":"from ref"},"b":{"$ref":"#/definitions/d"}}},"tests":[
+{"input":{},"valid":true,"output":{"a":"from ref"}}]},
+{"schema":{"definitions":{"d":{"type":"string"}},"properties":{"a":{"$ref":"#/definitions/d","minLength":5}}},"tests":[
+{"input":{"a":"x"},"valid":true,"output":{"a":"x"}}]},
+{"schema":{"properties":{"a":{"$ref":"#/definitions/none"}}},"tests":[
+{"input":{},"compile":"reference not found: root:#/definitions/none (at \"definitions\")"}]},
+{"schema":{"properties":{"a":{"$ref":"other.json#/x"}}},"tests":[
+{"input":{},"compile":"an external resolver is required to fetch root:other.json"}]},
+{"schema":{"definitions":{"x":{"$id":"#foo","type":"integer"}},"properties":{"a":{"$ref":"#foo"}}},"tests":[
+{"input":{"a":1},"valid":true,"output":{"a":1}},
+{"input":{"a":"x"},"valid":false,"err":"property \"a\" validation failed: wrong type: expected integer, got string","output":{"a":"x"}}]},
+{"schema":{"$id":"http://example.com/x"},"tests":[
+{"input":1,"compile":"Only location independent id is supported. Unsupported $id: http://example.com/x"}]},
+{"schema":{"definitions":{"node":{"properties":{"children":{"items":{"$ref":"#/definitions/node"},"type":"array"},"value":{"type":"number"}},"type":"object"}},"$ref":"#/definitions/node"},"tests":[
+{"input":{"children":[{"children":[],"value":2}],"value":1},"valid":true,"output":{"children":[{"children":[],"value":2}],"value":1}},
+{"input":{"children":[{"children":[{"value":"x"}],"value":2}],"value":1},"valid":false,"err":"property \"children\" validation failed: failed to validate item 1: property \"children\" validation failed: failed to validate item 1: property \"value\" validation failed: wrong type: expected number, got string","output":{"children":[{"children":[{"value":"x"}],"value":2}],"value":1}}]},
+{"schema":{"properties":{"n":{"type":"number","default":0.33333333333333331},"o":{"default":{}},"e":{"type":"array","default":[]},"s":{"default":"local"},"f":{"default":false},"i":{"default":6379},"big":{"default":1.2345678901234568e+17},"t":{"type":"object","default":{"a":[1,2],"b":{"c":"d"}}},"nul":{"default":null}},"type":"object"},"tests":[
+{"input":{},"valid":true,"output":{"o":{},"e":{},"s":"local","f":false,"i":6379,"n":0.33333333333332998,"t":{"a":[1,2],"b":{"c":"d"}},"big":1.2345678901235e+17}},
+{"input":{"t":{},"n":1,"f":true},"valid":true,"output":{"o":{},"e":{},"s":"local","f":true,"i":6379,"t":{},"n":1,"big":1.2345678901235e+17}},
+{"input":{"n":null},"valid":false,"err":"property \"n\" validation failed: wrong type: expected number, got userdata","output":{"n":null},"stable":false}]},
+{"schema":{"properties":{"a":{"minLength":5,"type":"string","default":1}}},"tests":[
+{"input":{},"valid":true,"output":{"a":1}}]},
+{"schema":{"properties":{"a":{"default":1}}},"tests":[
+{"input":[1],"valid":true,"output":[1]},
+{"input":"x","valid":true,"output":"x"},
+{"input":[],"valid":true,"output":{"__lua":"table","border":0,"array_mt":true,"entries":[["a",1]]}}]},
+{"schema":{"properties":{"a":{"default":{"x":[1,{"y":true}],"z":0.10000000000000001}}}},"tests":[
+{"input":{},"valid":true,"output":{"a":{"x":[1,{"y":true}],"z":0.10000000000000001}}}]},
+{"schema":{"properties":{"a":{"default":{"x":null}}}},"tests":[
+{"input":{},"compile":"[string \"jsonschema:anonymous\"]:25: function arguments expected near ','"}]},
+{"schema":{"properties":{"a":{"default":{"x":{"__lua":"function","id":1}}}}},"tests":[
+{"input":{},"compile":"[string \"jsonschema:anonymous\"]:25: '(' expected near ':'"}]},
+{"schema":{"properties":{"a":{"default":{"__lua":"function","id":1}}}},"tests":[
+{"input":{},"valid":true,"output":{}}]},
+{"schema":{"properties":{"a":{"default":{"__lua":"inf"}},"b":{"default":{"__lua":"nan"}}}},"tests":[
+{"input":{},"valid":true,"output":{}}]},
+{"schema":{"properties":{"o":{"properties":{"x":{"default":1}},"type":"object"}}},"tests":[
+{"input":{"o":{}},"valid":true,"output":{"o":{"x":1}}},
+{"input":{},"valid":true,"output":{}}]},
+{"schema":{"properties":{"a":{"default":1}},"additionalProperties":false},"tests":[
+{"input":{},"valid":true,"output":{"a":1}},
+{"input":{"b":1},"valid":false,"err":"additional properties forbidden, found b","output":{"a":1,"b":1}}]},
+{"schema":{"anyOf":[{"properties":{"a":{"default":"first"}},"required":["missing"]},{"properties":{"b":{"default":"second"}}},{"properties":{"c":{"default":"third"}}}]},"tests":[
+{"input":{},"valid":true,"output":{"a":"first","b":"second"}}]},
+{"schema":{"oneOf":[{"properties":{"a":{"default":1}},"required":["x"]},{"properties":{"b":{"default":2}},"required":["y"]}]},"tests":[
+{"input":{"x":1},"valid":true,"output":{"a":1,"b":2,"x":1}},
+{"input":{},"valid":false,"err":"value should match only one schema, but matches none","output":{"a":1,"b":2}}]},
+{"schema":{"if":{"properties":{"policy":{"const":"redis"}}},"else":{"properties":{"local_only":{"default":true}}},"properties":{"policy":{"enum":["local","redis"],"default":"local"}},"then":{"properties":{"port":{"default":6379},"host":{"type":"string"}},"required":["host"]}},"tests":[
+{"input":{},"valid":true,"output":{"policy":"local","local_only":true}},
+{"input":{"policy":"redis"},"valid":false,"err":"then clause did not match","output":{"policy":"redis","port":6379},"stable":false},
+{"input":{"policy":"redis","host":"h"},"valid":true,"output":{"policy":"redis","port":6379,"host":"h"}}]},
+{"schema":{"allOf":[{"properties":{"a":{"default":1}}}],"dependencies":{"b":{"properties":{"c":{"default":3}}}}},"tests":[
+{"input":{},"valid":true,"output":{"a":1}},
+{"input":{"b":2},"valid":true,"output":{"a":1,"b":2,"c":3}}]},
+{"schema":{"properties":{"o":{"default":{}}},"allOf":[{"properties":{"o":{"properties":{"x":{"default":1}}}}}]},"tests":[
+{"input":{},"valid":true,"output":{"o":{"x":1}}}]},
+{"schema":{"items":{"properties":{"x":{"default":"d"}}}},"tests":[
+{"input":[{},{"x":1},{}],"valid":true,"output":[{"x":"d"},{"x":1},{"x":"d"}]}]},
+{"schema":{"not":{"properties":{"a":{"default":1}},"required":["z"]}},"tests":[
+{"input":{},"valid":true,"output":{"a":1}}]},
+{"schema":{"properties":{"a":{"properties":{"x":{"default":1}}},"b":{"properties":{"y":{"default":2}}}}},"tests":[
+{"input":{"a":{"__lua":"table","label":"t1","border":0,"array_mt":false,"entries":[]},"b":{"__lua":"ref","label":"t1"}},"valid":true,"output":{"a":{"__lua":"table","label":"t1","border":0,"array_mt":false,"entries":[["x",1],["y",2]]},"b":{"__lua":"ref","label":"t1"}}}]},
+{"schema":{"properties":{"a":{"default":1}},"required":["a"]},"tests":[
+{"input":{},"valid":false,"err":"property \"a\" is required","output":{}}]},
+{"schema":{"properties":null},"tests":[
+{"input":{},"compile":"bad argument #1 to 'pairs' (table expected, got userdata)"}]},
+{"schema":{"items":null},"tests":[
+{"input":[1],"compile":"attempt to index local 'schema' (a userdata value)"}]},
+{"schema":{"properties":{"minitems":{"minItems":" 2"},"xmin":{"exclusiveMinimum":"0"},"maxitems":{"maxItems":"1.0"},"xmax":{"exclusiveMaximum":"0x10"},"neg":{"minimum":"-2.5"},"maxprops":{"maxProperties":"0x1"},"dot":{"maximum":".5"},"min":{"minimum":"5"},"mof":{"multipleOf":"2"},"fmof":{"multipleOf":"0.1"},"max":{"maximum":" 1e1 "},"minlen":{"minLength":"2"},"maxlen":{"maxLength":"2.9"},"minprops":{"minProperties":"1"},"nllen":{"minLength":"2\n"}}},"tests":[
+{"input":{"minitems":[1,2],"xmin":1,"maxitems":[1],"xmax":15,"neg":-2.5,"maxprops":{"a":1},"dot":0.5,"min":5,"mof":4,"fmof":0.29999999999999999,"max":10,"minlen":"ab","maxlen":"ab","minprops":{"a":1},"nllen":"ab"},"valid":true,"output":{"minitems":[1,2],"xmin":1,"maxitems":[1],"xmax":15,"neg":-2.5,"maxprops":{"a":1},"dot":0.5,"min":5,"mof":4,"fmof":0.29999999999999999,"max":10,"minlen":"ab","maxlen":"ab","minprops":{"a":1},"nllen":"ab"}},
+{"input":{"min":4},"valid":false,"err":"property \"min\" validation failed: expected 4 to be at least 5","output":{"min":4}},
+{"input":{"max":11},"valid":false,"err":"property \"max\" validation failed: expected 11 to be at most  1e1 ","output":{"max":11}},
+{"input":{"xmin":0},"valid":false,"err":"property \"xmin\" validation failed: expected 0 to be greater than 0","output":{"xmin":0}},
+{"input":{"xmax":16},"valid":false,"err":"property \"xmax\" validation failed: expected 16 to be smaller than 0x10","output":{"xmax":16}},
+{"input":{"neg":-3},"valid":false,"err":"property \"neg\" validation failed: expected -3 to be at least -2.5","output":{"neg":-3}},
+{"input":{"dot":0.59999999999999998},"valid":false,"err":"property \"dot\" validation failed: expected 0.6 to be at most .5","output":{"dot":0.59999999999999998}},
+{"input":{"mof":3},"valid":false,"err":"property \"mof\" validation failed: expected 3 to be a multiple of 2","output":{"mof":3}},
+{"input":{"fmof":0.34999999999999998},"valid":false,"err":"property \"fmof\" validation failed: expected 0.35 to be a multiple of 0.1","output":{"fmof":0.34999999999999998}},
+{"input":{"mof":1.0000000000000001e+300},"valid":true,"output":{"mof":1.0000000000000001e+300}},
+{"input":{"minlen":"a"},"valid":false,"err":"property \"minlen\" validation failed: string too short, expected at least 2, got 1","output":{"minlen":"a"}},
+{"input":{"maxlen":"abc"},"valid":false,"err":"property \"maxlen\" validation failed: string too long, expected at most 2, got 3","output":{"maxlen":"abc"}},
+{"input":{"nllen":"a"},"valid":false,"err":"property \"nllen\" validation failed: string too short, expected at least 2, got 1","output":{"nllen":"a"}},
+{"input":{"minitems":[1]},"valid":false,"err":"property \"minitems\" validation failed: expect array to have at least  2 items","output":{"minitems":[1]}},
+{"input":{"maxitems":[1,2]},"valid":false,"err":"property \"maxitems\" validation failed: expect array to have at most 1.0 items","output":{"maxitems":[1,2]}},
+{"input":{"minprops":{}},"valid":false,"err":"property \"minprops\" validation failed: expect object to have at least 1 properties","output":{"minprops":{}}},
+{"input":{"maxprops":{"b":2,"a":1}},"valid":false,"err":"property \"maxprops\" validation failed: expect object to have at most 0x1 properties","output":{"maxprops":{"b":2,"a":1}}}]},
+{"schema":{"minimum":"abc"},"tests":[
+{"input":1,"raise":"attempt to compare number with nil"}]},
+{"schema":{"properties":{"plus":{"maximum":"+5"},"nl":{"minItems":"2\n"}}},"tests":[
+{"input":{},"compile":"[string \"jsonschema:anonymous\"]:12: unexpected symbol near '+'","stable":false}]},
+{"schema":{"minimum":"inf"},"tests":[
+{"input":1,"raise":"attempt to compare number with nil"}]},
+{"schema":{"multipleOf":"0"},"tests":[
+{"input":4,"valid":true,"output":4},
+{"input":4.5,"valid":true,"output":4.5}]},
+{"schema":{"required":"a"},"tests":[
+{"input":{},"compile":"bad argument #1 to 'ipairs' (table expected, got string)"}]},
+{"schema":{"format":5},"tests":[
+{"input":"x","valid":true,"output":"x"}]},
+{"schema":{"properties":{"o":{"properties":{"x":{"type":"string","minLength":50}},"type":"object"},"s":{"type":"string","pattern":"^ok$"},"any":{"enum":["ok"]},"n":{"type":"integer"},"arr":{"items":{"format":"ipv4","type":"string"}},"u":{"maxLength":2,"type":["string","null"]}},"type":"object"},"tests":[
+{"input":{"s":"$secret://vault/x"},"valid":true,"output":{"s":"$secret://vault/x"}},
+{"input":{"any":"$ENV://X"},"valid":true,"output":{"any":"$ENV://X"}},
+{"input":{"s":"$eNv://x"},"valid":true,"output":{"s":"$eNv://x"}},
+{"input":{"n":"$secret://vault/x"},"valid":false,"err":"property \"n\" validation failed: wrong type: expected integer, got string","output":{"n":"$secret://vault/x"}},
+{"input":{"u":"$secret://vault/xyz"},"valid":false,"err":"property \"u\" validation failed: string too long, expected at most 2, got 19","output":{"u":"$secret://vault/xyz"}},
+{"input":{"s":"$SECRET://x"},"valid":false,"err":"property \"s\" validation failed: failed to match pattern \"^ok$\" with \"$SECRET://x\"","output":{"s":"$SECRET://x"}},
+{"input":{"o":{"x":"$env://X"}},"valid":true,"output":{"o":{"x":"$env://X"}}},
+{"input":{"arr":["1.2.3.4","$secret://a/b"]},"valid":true,"output":{"arr":["1.2.3.4","$secret://a/b"]}},
+{"input":{"o":"$secret://vault/obj"},"valid":false,"err":"property \"o\" validation failed: wrong type: expected object, got string","output":{"o":"$secret://vault/obj"}},
+{"input":{"s":"nope"},"valid":false,"err":"property \"s\" validation failed: failed to match pattern \"^ok$\" with \"nope\"","output":{"s":"nope"}}]},
+{"schema":{"properties":{"s":{"type":"string","pattern":"^ok$"}}},"tests":[
+{"input":{"s":"$secret://vault/x"},"valid":false,"err":"property \"s\" validation failed: failed to match pattern \"^ok$\" with \"$secret://vault/x\"","output":{"s":"$secret://vault/x"}}]},
+{"schema":{"oneOf":[{"type":"string","pattern":"^a"},{"type":"string","pattern":"^b"}]},"tests":[
+{"input":"$secret://x","valid":true,"output":"$secret://x"},
+{"input":"abc","valid":true,"output":"abc"}]},
+{"schema":{"properties":{"_meta":{"type":"object","properties":{"pre_function":{"type":"string"},"disable":{"type":"boolean"},"error_response":{"oneOf":[{"type":"string"},{"type":"object"}]},"priority":{"type":"integer"},"filter":{"type":"array"}},"additionalProperties":false}},"type":"object"},"tests":[
+{"input":{"_meta":{"disable":true,"error_response":{"a":1},"filter":[["arg_a","==","1"]]}},"valid":true,"output":{"_meta":{"disable":true,"error_response":{"a":1},"filter":[["arg_a","==","1"]]}}},
+{"input":{"_meta":{"error_response":1}},"valid":false,"err":"property \"_meta\" validation failed: property \"error_response\" validation failed: value should match only one schema, but matches none","output":{"_meta":{"error_response":1}}},
+{"input":{"_meta":{"x":1}},"valid":false,"err":"property \"_meta\" validation failed: additional properties forbidden, found x","output":{"_meta":{"x":1}}},
+{"input":{"_meta":{"error_response":{}}},"valid":true,"output":{"_meta":{"error_response":{}}}}]},
+{"schema":{"required":["nodes"],"properties":{"nodes":{"anyOf":[{"patternProperties":{".*":{"minimum":0,"type":"integer"}},"minProperties":1,"type":"object"},{"items":{"required":["host"],"properties":{"weight":{"type":"integer","default":1},"port":{"type":"integer"},"host":{"type":"string"}},"type":"object"},"type":"array"}]}},"type":"object"},"tests":[
+{"input":{"nodes":{"127.0.0.1:80":1}},"valid":true,"output":{"nodes":{"127.0.0.1:80":1}}},
+{"input":{"nodes":[{"host":"a"}]},"valid":true,"output":{"nodes":[{"weight":1,"host":"a"}]}},
+{"input":{"nodes":{}},"valid":true,"output":{"nodes":{}}},
+{"input":{"nodes":{"a":-1}},"valid":false,"err":"property \"nodes\" validation failed: object matches none of the required","output":{"nodes":{"a":-1}}},
+{"input":{"nodes":[{"port":1}]},"valid":false,"err":"property \"nodes\" validation failed: object matches none of the required","output":{"nodes":[{"weight":1,"port":1}]}}]}
+]

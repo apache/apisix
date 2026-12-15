@@ -84,8 +84,10 @@ local schema = {
             minItems = 1,
             items = {
                 type = "string",
-                -- we prevent of having `tag=` prefix
-                pattern = "^(?!tag=)[ -~]*",
+                -- we prevent of having `tag=` prefix, without a lookahead
+                -- assertion, which the linear-time regex engine of
+                -- apisix-jsonschema does not support
+                pattern = "^(?:$|[^t]|t(?:$|[^a])|ta(?:$|[^g])|tag(?:$|[^=]))",
             },
             default = {"apisix"}
         },

@@ -20,7 +20,7 @@ local secret            = require("apisix.secret")
 local ngx_re            = require("ngx.re")
 local openidc           = require("resty.openidc")
 local jwt               = require("resty.jwt")
-local jsonschema        = require('jsonschema')
+local jsonschema        = require("apisix.native.jsonschema")
 local pkey              = require("resty.openssl.pkey")
 local dump_jwk          = require("resty.openssl.auxiliary.jwk").dump_jwk
 local string            = string
@@ -1260,7 +1260,7 @@ local function validate_claims_in_oidcauth_response(resp, conf)
         access_token = resp.access_token,
         id_token     = resp.id_token,
     }
-    return core.schema.check(conf.claim_schema, data)
+    return core.schema.check_data(conf.claim_schema, data)
 end
 
 
@@ -1397,7 +1397,7 @@ local function authenticate(plugin_conf, ctx)
             -- response, which is different from the session-flow structure
             -- {user, access_token, id_token}.
             if conf.claim_schema then
-                local ok, err = core.schema.check(conf.claim_schema, response)
+                local ok, err = core.schema.check_data(conf.claim_schema, response)
                 if not ok then
                     core.log.error("OIDC claim validation failed: ", err)
                     ngx.header["WWW-Authenticate"] = 'Bearer realm="' .. conf.realm ..

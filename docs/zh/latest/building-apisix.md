@@ -74,7 +74,7 @@ make install
 
 该命令将安装 APISIX 运行时依赖的 Lua 库以及 `apisix-runtime` 和 `apisix` 命令。
 
-`make rust-module` 基于 `apisix-runtime-dev` 编译 APISIX 默认加载的 `ngx_http_apisix_rs_module`，需要 Rust 工具链、C 编译器和 libclang。加载该模块后，路由的 `vars` 和插件的 `_meta.filter` 由 apisix-expr 求值，Admin API 会拒绝 apisix-expr 不支持的规则。如果不想加载该模块，请在 `conf/config.yaml` 中将 `apisix.enable_rust_module` 设为 `false`，此时改由 lua-resty-expr 求值。
+`make rust-module` 基于 `apisix-runtime-dev` 编译 APISIX 默认加载的 `ngx_http_apisix_rs_module`，需要 Rust 工具链、C 编译器和 libclang。加载该模块后，路由的 `vars` 和插件的 `_meta.filter` 由 apisix-expr 求值，配置由 apisix-jsonschema 按 JSON Schema 校验。Admin API 会拒绝 apisix-expr 不支持的规则，以及含有 apisix-jsonschema 不支持的正则（例如带环视断言的正则）的 JSON Schema。如果不想加载该模块，请在 `conf/config.yaml` 中将 `apisix.enable_rust_module` 设为 `false`，此时改由 lua-resty-expr 和 jsonschema 库完成这些工作。
 
 :::note
 

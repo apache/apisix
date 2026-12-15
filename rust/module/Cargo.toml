@@ -28,6 +28,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 apisix-expr = { path = "../expr" }
+apisix-jsonschema = { path = "../jsonschema" }
 # Rules come from Lua as JSON text. float_roundtrip parses each number to the
 # nearest double, as lua-cjson does, so that a rule compares the same numbers.
 serde_json = { version = "1", features = ["float_roundtrip"] }

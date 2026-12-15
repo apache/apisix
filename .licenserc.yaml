@@ -49,6 +49,8 @@ header:
     - 'go.sum'
     # Exclude non-Apache licensed files
     - 'apisix/balancer/ewma.lua'
+    - 'rust/jsonschema/tests/suite/LICENSE-JSON-Schema-Test-Suite'
+    - 'rust/jsonschema/tests/suite/LICENSE-ljsonschema'
     # Exclude plugin-specific configuration files
     - 't/plugin/authz-casbin'
     - 't/coredns'

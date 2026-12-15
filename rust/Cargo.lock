@@ -26,6 +26,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "apisix-jsonschema"
+version = "0.1.0"
+dependencies = [
+ "regex",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "bindgen"
 version = "0.72.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -209,6 +218,7 @@ name = "ngx_http_apisix_rs_module"
 version = "0.1.0"
 dependencies = [
  "apisix-expr",
+ "apisix-jsonschema",
  "cc",
  "nginx-sys",
  "ngx",

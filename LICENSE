@@ -217,3 +217,14 @@ The text of each license is the standard Apache 2.0 license.
 
    ewma.lua file from kubernetes/ingress-nginx: https://github.com/kubernetes/ingress-nginx Apache 2.0
    hello.go file from OpenFunction/samples: https://github.com/OpenFunction/samples Apache 2.0
+   test cases in rust/jsonschema/tests from api7/jsonschema: https://github.com/api7/jsonschema Apache 2.0
+
+========================================================================
+MIT licenses
+========================================================================
+
+The following components are provided under the MIT License. See project link for details.
+The text of each license is included next to the component.
+
+   test cases in rust/jsonschema/tests from json-schema-org/JSON-Schema-Test-Suite: https://github.com/json-schema-org/JSON-Schema-Test-Suite MIT (rust/jsonschema/tests/suite/LICENSE-JSON-Schema-Test-Suite)
+   test cases in rust/jsonschema/tests from jdesgats/ljsonschema, through api7/jsonschema: https://github.com/jdesgats/ljsonschema MIT (rust/jsonschema/tests/suite/LICENSE-ljsonschema)
