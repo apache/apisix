@@ -261,6 +261,7 @@ deployment:
     tls:
       cert: t/certs/mtls_client.crt
       key: t/certs/mtls_client.key
+      sni: admin.apisix.dev
 --- init_by_lua_block
     local apisix = require("apisix")
     apisix.http_init()
@@ -280,3 +281,34 @@ deployment:
 GET /t
 --- error_log eval
 qr/init_by_lua:\d+: ab/
+
+
+
+=== TEST 6: verify the etcd server hostname in init phase
+--- yaml_config
+apisix:
+  ssl:
+    ssl_trusted_certificate: t/certs/mtls_ca.crt
+deployment:
+  role: traditional
+  role_traditional:
+    config_provider: etcd
+  etcd:
+    host:
+      - "https://127.0.0.1:22379"
+    prefix: "/apisix"
+    tls:
+      cert: t/certs/mtls_client.crt
+      key: t/certs/mtls_client.key
+--- init_by_lua_block
+    local apisix = require("apisix")
+    apisix.http_init()
+    local etcd = require("apisix.core.etcd")
+--- config
+    location /t {
+        return 200;
+    }
+--- request
+GET /t
+--- error_log
+failed to load the configuration: https://127.0.0.1:22379: certificate host mismatch
