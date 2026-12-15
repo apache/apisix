@@ -122,7 +122,7 @@ function _M.access(conf, ctx)
     request_schema.properties.ai_rag.properties.vector_search = vs_req_schema
     request_schema.properties.ai_rag.properties.embeddings = emb_req_schema
 
-    local ok, err = core.schema.check(request_schema, body_tab)
+    local ok, err = core.schema.check_data(request_schema, body_tab)
     if not ok then
         core.log.error("request body fails schema check: ", err)
         return HTTP_BAD_REQUEST
