@@ -318,7 +318,7 @@ local luasocket_wrapper = {
             return false, err
         end
 
-        if verify and server_name then
+        if verify and server_name and server_name ~= "" then
             success, err = require("apisix.utils.luasec").verify_peer_host(sec_sock,
                                                                          server_name)
             if not success then
