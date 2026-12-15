@@ -125,7 +125,7 @@ plugin conf: nil
 
 
 
-=== TEST 3: a duplicated key goes to the greatest etcd key, and other edits never move it
+=== TEST 3: a duplicated key goes to the entry created last, and other edits never move it
 --- config
     location /t {
         content_by_lua_block {
@@ -147,21 +147,21 @@ plugin conf: nil
             end
             local cred = "/consumers/jack/credentials/c1"
 
-            -- etcd keys: /consumers/amy < /consumers/jack/credentials/c1 < /consumers/rose
+            -- created in this order; etcd keys sort the other way round for amy
             step("jack", "/consumers/jack", consumer("jack"))
             step("jack credential", cred, {id = "c1", plugins = {["key-auth"] = {key = "dup"}}})
             step("rose", "/consumers/rose", consumer("rose", "dup"))
             step("amy", "/consumers/amy", consumer("amy", "dup"))
-            -- each of these makes its entry the newest owner of the key
-            step("edit amy", "/consumers/amy", consumer("amy", "dup", "v2"))
+            -- none of these edits moves the key to an earlier owner
+            step("edit rose", "/consumers/rose", consumer("rose", "dup", "v2"))
             step("edit jack credential", cred,
                  {id = "c1", desc = "v2", plugins = {["key-auth"] = {key = "dup"}}})
             step("edit jack", "/consumers/jack", consumer("jack", nil, "v2"))
-            step("rose moves away", "/consumers/rose", consumer("rose", "rose"))
-            step("rose comes back", "/consumers/rose", consumer("rose", "dup"))
+            step("amy moves away", "/consumers/amy", consumer("amy", "amy"))
+            step("amy comes back", "/consumers/amy", consumer("amy", "dup"))
+            step("delete amy", "/consumers/amy")
             step("delete rose", "/consumers/rose")
             step("delete jack", "/consumers/jack")
-            step("delete amy", "/consumers/amy")
             assert(core.etcd.delete(cred))
         }
     }
@@ -169,15 +169,15 @@ plugin conf: nil
 jack: dup=401 diff=none
 jack credential: dup=jack/c1 diff=none
 rose: dup=rose/ diff=none
-amy: dup=rose/ diff=none
-edit amy: dup=rose/ diff=none
-edit jack credential: dup=rose/ diff=none
-edit jack: dup=rose/ diff=none
-rose moves away: dup=jack/c1 diff=none
-rose comes back: dup=rose/ diff=none
+amy: dup=amy/ diff=none
+edit rose: dup=amy/ diff=none
+edit jack credential: dup=amy/ diff=none
+edit jack: dup=amy/ diff=none
+amy moves away: dup=rose/ diff=none
+amy comes back: dup=amy/ diff=none
+delete amy: dup=rose/ diff=none
 delete rose: dup=jack/c1 diff=none
-delete jack: dup=amy/ diff=none
-delete amy: dup=401 diff=none
+delete jack: dup=401 diff=none
 --- timeout: 10
 
 

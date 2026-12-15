@@ -181,8 +181,20 @@ do
     end
 
 
-    -- duplicate keys: the greatest eid wins, so that editing a field other
-    -- than the key never moves the key to another consumer
+    -- duplicate keys go to the entry created last, as when the providers
+    -- append new items to values. The etcd create revision does not move when
+    -- an entry is edited, so editing a field other than the key never moves
+    -- the key to another consumer. Without one, the greatest eid wins.
+    local function outranks(eid, other)
+        local created = entries[eid].item.createdIndex
+        local other_created = entries[other].item.createdIndex
+        if created and other_created and created ~= other_created then
+            return created > other_created
+        end
+        return eid > other
+    end
+
+
     local function winner_of(key_owners)
         if type(key_owners) ~= "table" then
             return key_owners
@@ -190,7 +202,7 @@ do
 
         local best
         for eid in pairs(key_owners) do
-            if not best or eid > best then
+            if not best or outranks(eid, best) then
                 best = eid
             end
         end
@@ -212,7 +224,7 @@ do
         else
             owners[name][key] = {[key_owners] = true, [eid] = true}
         end
-        if eid > winner then
+        if outranks(eid, winner) then
             kvs[name][key] = key_node(eid, name)
         end
     end
@@ -234,7 +246,7 @@ do
         end
 
         local winner = winner_of(key_owners)
-        if eid > winner then
+        if outranks(eid, winner) then
             kvs[name][key] = key_node(winner, name)
         end
     end

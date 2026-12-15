@@ -24,7 +24,7 @@ local _M = {}
 
 
 -- Builds the key-auth map from scratch out of the consumers in memory: for a
--- duplicated key the greatest etcd key wins, and credentials need their
+-- duplicated key the entry created last wins, and credentials need their
 -- consumer.
 local function full_build()
     local values = core.config.fetch_created_obj("/consumers").values or {}
@@ -43,7 +43,9 @@ local function full_build()
             local key = secret.fetch_secrets(conf, false).key
             if (not parent or consumer_names[parent]) and not secret.is_secret_ref(key) then
                 local cur = best[key]
-                if not cur or item.key > cur.key then
+                if not cur or (item.createdIndex or 0) > (cur.createdIndex or 0)
+                   or item.createdIndex == cur.createdIndex and item.key > cur.key
+                then
                     best[key] = item
                 end
             end
