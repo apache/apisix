@@ -27,6 +27,7 @@ local get_phase = ngx.get_phase
 local ngx_now = ngx.now
 local math_floor = math.floor
 local str_format = string.format
+local setmetatable = setmetatable
 
 local NO_DELAYED_SYNC = -1
 -- Redis counter storage-format version, passed into the Redis backends and
@@ -58,6 +59,9 @@ local group_conf_lru = core.lrucache.new({
 })
 local group_limit_lru = core.lrucache.new({type = 'plugin'})
 local lrucache = core.lrucache.new({type = 'plugin', serial_creating = true})
+-- pureffi: once full, resty.lrucache rehashes its key table on most evictions
+local limit_headers_lru = require("resty.lrucache.pureffi").new(1024)
+local limit_key_prefix = setmetatable({}, {__mode = "k"})
 
 policy_to_additional_properties["redis-sentinel"] = {
     properties = {
@@ -287,10 +291,8 @@ function _M.check_schema(conf, schema_type)
 
         for _, field in ipairs(fields) do
             if not core.table.deep_eq(prev_conf[field], conf[field]) then
-                core.log.error("previous limit-count group ", prev_conf.group,
-                            " conf: ", core.json.encode(prev_conf))
-                core.log.error("current limit-count group ", conf.group,
-                            " conf: ", core.json.encode(conf))
+                core.log.error("limit-count group ", conf.group,
+                               " conf mismatched on field: ", field)
                 return false, "group conf mismatched"
             end
         end
@@ -310,10 +312,7 @@ function _M.check_schema(conf, schema_type)
         end
     end
 
-    -- Each rule writes its own counter, but the runtime counter key is derived
-    -- only from the resolved key (not the rule index/window). Two rules sharing
-    -- the same key would therefore read/write the same counter, double-counting
-    -- a request and polluting each other's window/TTL. Reject duplicates instead.
+    -- reject rules that share a key template
     local keys = {}
     for _, rule in ipairs(conf.rules or {}) do
         if keys[rule.key] then
@@ -357,7 +356,7 @@ local function create_limit_obj(conf, rule, plugin_name)
 end
 
 
-local function gen_limit_key(conf, ctx, key)
+local function gen_limit_key(conf, ctx, key, rule)
     if conf.group then
         return conf.group .. ':' .. key
     end
@@ -366,14 +365,24 @@ local function gen_limit_key(conf, ctx, key)
     -- Here we use plugin-level conf version to prevent the counter from being resetting
     -- because of the change elsewhere.
     -- A route which reuses a previous route's ID will inherits its counter.
-    local parent = conf._meta and conf._meta.parent
+    local parent = conf._meta and conf._meta._parent
     if not parent or not parent.resource_key then
         core.log.error("failed to generate key invalid parent: ", core.json.encode(parent))
         return nil
     end
 
-    local new_key = parent.resource_key .. ':' .. apisix_plugin.conf_version(conf)
-                    .. ':' .. key
+    local prefix = limit_key_prefix[conf]
+    if not prefix then
+        prefix = parent.resource_key .. ':' .. apisix_plugin.conf_version(conf) .. ':'
+        limit_key_prefix[conf] = prefix
+    end
+    local new_key
+    if conf.rules then
+        -- each rule keeps its own counter, even when keys resolve to the same value
+        new_key = prefix .. rule.idx .. ':' .. key
+    else
+        new_key = prefix .. key
+    end
     if conf._vid then
         -- conf has _vid means it's from workflow plugin, add _vid to the key
         -- so that the counter is unique per action.
@@ -467,25 +476,43 @@ end
 
 
 
-local function construct_rate_limiting_headers(conf, rule, metadata)
-    if rule.header_prefix then
-        local base_limit = conf.limit_header or metadata.limit_header
-        local base_remaining = conf.remaining_header or metadata.remaining_header
-        local base_reset = conf.reset_header or metadata.reset_header
-        -- Insert rule prefix before "RateLimit-" to preserve any custom header base
-        -- e.g. "X-AI-RateLimit-Limit" + prefix "1" -> "X-AI-1-RateLimit-Limit"
-        local prefix = tostring(rule.header_prefix)
+local function gen_limit_headers(prefix, base_limit, base_remaining, base_reset)
+    if not prefix then
         return {
-            limit_header = base_limit:gsub("RateLimit%-", prefix .. "-RateLimit-", 1),
-            remaining_header = base_remaining:gsub("RateLimit%-", prefix .. "-RateLimit-", 1),
-            reset_header = base_reset:gsub("RateLimit%-", prefix .. "-RateLimit-", 1),
+            limit_header = base_limit,
+            remaining_header = base_remaining,
+            reset_header = base_reset,
         }
     end
-    return  {
-        limit_header = conf.limit_header or metadata.limit_header,
-        remaining_header = conf.remaining_header or metadata.remaining_header,
-        reset_header = conf.reset_header or metadata.reset_header,
+
+    -- Insert rule prefix before "RateLimit-" to preserve any custom header base
+    -- e.g. "X-AI-RateLimit-Limit" + prefix "1" -> "X-AI-1-RateLimit-Limit"
+    local repl = prefix .. "-RateLimit-"
+    return {
+        limit_header = base_limit:gsub("RateLimit%-", repl, 1),
+        remaining_header = base_remaining:gsub("RateLimit%-", repl, 1),
+        reset_header = base_reset:gsub("RateLimit%-", repl, 1),
     }
+end
+
+
+local function construct_rate_limiting_headers(conf, rule, metadata)
+    local base_limit = conf.limit_header or metadata.limit_header
+    local base_remaining = conf.remaining_header or metadata.remaining_header
+    local base_reset = conf.reset_header or metadata.reset_header
+    local key = base_limit .. "\0" .. base_remaining .. "\0" .. base_reset
+    local prefix
+    if rule.header_prefix then
+        prefix = tostring(rule.header_prefix)
+        key = prefix .. "\0" .. key
+    end
+
+    local headers = limit_headers_lru:get(key)
+    if not headers then
+        headers = gen_limit_headers(prefix, base_limit, base_remaining, base_reset)
+        limit_headers_lru:set(key, headers)
+    end
+    return headers
 end
 
 
@@ -580,7 +607,7 @@ local function run_rate_limit(conf, rule, ctx, name, cost, dry_run)
         key = ctx.var["remote_addr"]
     end
 
-    key = gen_limit_key(conf, ctx, key)
+    key = gen_limit_key(conf, ctx, key, rule)
     if not key then
         return 500
     end
@@ -636,7 +663,6 @@ local function run_rate_limit(conf, rule, ctx, name, cost, dry_run)
     else
         metadata = metadata_defaults
     end
-    core.log.info("limit-count plugin-metadata: ", core.json.delay_encode(metadata))
 
     local set_limit_headers = construct_rate_limiting_headers(conf, rule, metadata)
     local set_header = not is_log_phase

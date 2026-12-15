@@ -531,6 +531,24 @@ function _M.close(self)
 end
 
 
+--- The version of the configuration file now: its modification time, false
+-- when the Admin API drives the configuration, nil and the error when the file
+-- can not be read. A process tells with it whether the version it has loaded
+-- is still the current one.
+function _M.file_version()
+    if is_use_admin_api() then
+        return false
+    end
+
+    local attributes, err = lfs.attributes(config_file.path)
+    if not attributes then
+        return nil, err
+    end
+
+    return attributes.modification
+end
+
+
 function _M.server_version(self)
     return "apisix.yaml " .. _M.version
 end

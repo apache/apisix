@@ -37,9 +37,9 @@ description: 本文介绍了关于 Apache APISIX `batch-request` 插件的基本
 
 :::note
 
-用户原始请求中的请求头（除了以 `Content-` 开始的请求头，例如：`Content-Type`）将被赋给 HTTP pipeline 中的每个请求，因此对于网关来说，这些以 HTTP pipeline 方式发送给自身的请求与用户直接发起的外部请求没有什么不同，只能访问已经配置好的路由，并将经历完整的鉴权过程，因此不存在安全问题。
+管道中的每个请求都会继承外层请求头，但会跳过 `Expect`、`Transfer-Encoding` 和以 `Content-` 开头的请求头（如 `Content-Type`）。APISIX 会对每个请求分别执行路由匹配和认证。
 
-如果原始请求的请求头与插件中配置的请求头冲突，则以插件中配置的请求头优先（配置文件中指定的 real_ip_header 除外）。
+如果原始请求的请求头与插件中配置的请求头冲突，则以插件中配置的请求头优先（配置文件中指定的 real_ip_header 除外）。HTTP 客户端根据每项请求的正文确定其消息边界。APISIX 会忽略批次公共请求头或单项请求头中的 `Content-Length`、`Transfer-Encoding` 和 `Expect`。外层请求仍可使用 `Expect: 100-continue`。
 
 :::
 
@@ -54,6 +54,8 @@ description: 本文介绍了关于 Apache APISIX `batch-request` 插件的基本
 :::note
 
 你需要通过 [public-api](../../../zh/latest/plugins/public-api.md) 插件来暴露它。
+
+如果将该接口暴露给不受信任的客户端，请在其路由上配置认证插件和限流插件（如 [limit-count](./limit-count.md)）。管道中的每个请求都会像普通请求一样进行路由匹配，因此指向批量请求接口自身的请求也会再次经过该路由及其插件。
 
 :::
 

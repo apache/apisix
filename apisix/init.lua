@@ -48,6 +48,8 @@ local debug           = require("apisix.debug")
 local pubsub_kafka    = require("apisix.pubsub.kafka")
 local resource        = require("apisix.resource")
 local trusted_addresses_util = require("apisix.utils.trusted-addresses")
+local session_ticket_state = require("apisix.session_ticket.state")
+local session_ticket_consumer = require("apisix.ssl.session_ticket")
 local tracer          = require("apisix.tracer")
 
 local discovery = require("apisix.discovery.init").discovery
@@ -113,6 +115,9 @@ function _M.http_init(args)
         end
     end
 
+    -- best effort, init_worker retries and reports a failure
+    session_ticket_state.init()
+
     xrpc.init()
 end
 
@@ -148,6 +153,8 @@ function _M.http_init_worker()
 
     require("apisix.debug").init_worker()
 
+    session_ticket_state.init_worker()
+
     if core.config.init_worker then
         local ok, err = core.config.init_worker()
         if not ok then
@@ -157,6 +164,7 @@ function _M.http_init_worker()
     end
 
     plugin.init_worker()
+    session_ticket_consumer.init_worker()
     router.http_init_worker()
     require("apisix.http.service").init_worker()
     plugin_config.init_worker()
@@ -191,6 +199,7 @@ end
 
 
 function _M.http_exit_worker()
+    session_ticket_consumer.exit_worker()
     -- TODO: we can support stream plugin later - currently there is not `destroy` method
     -- in stream plugins
     plugin.exit_worker()
@@ -210,6 +219,9 @@ end
 
 
 function _M.ssl_client_hello_phase()
+    -- the session ticket keys of this connection follow its context
+    session_ticket_consumer.client_hello()
+
     local sni, err = apisix_ssl.server_name(true)
     if not sni or type(sni) ~= "string" then
         local advise = "please check if the client requests via IP or uses an outdated " ..
@@ -627,13 +639,14 @@ end
 -- Forward the original path so servlet upstreams can consume params after ';'.
 -- URI-encode it before proxying to keep delimiters as path data.
 --
--- Setting $upstream_uri at all turns off the "empty proxy_pass URI" passthrough
--- that otherwise hands the client's request line -- query string included -- to
--- the upstream unchanged, so the query string has to be re-appended here.
+-- We set api_ctx.var.upstream_uri early so early plugins (like ext-plugin,
+-- graphql-limit-count) observe the servlet path parameters.
+-- Query arguments are appended after rewrite and access plugin phases complete.
 local function set_servlet_upstream_uri(api_ctx, uri)
-    api_ctx.var.upstream_uri = core.utils.uri_safe_encode(uri)
-                               .. (api_ctx.var.is_args or "")
-                               .. (api_ctx.var.args or "")
+    local servlet_uri = core.utils.uri_safe_encode(uri)
+    api_ctx.var.upstream_uri = servlet_uri
+    api_ctx.servlet_upstream_uri = servlet_uri
+    api_ctx.servlet_upstream_uri_overridden = false
 end
 
 
@@ -870,6 +883,46 @@ local function restore_if_sent(api_ctx, header_name, var_name, orig)
 end
 
 
+-- Host header reduced to the form nginx gives $host: lower case, no port,
+-- no trailing dot
+local function host_header_name(http_host)
+    local host = str_lower(http_host)
+    local last
+    if str_byte(host, 1) == str_byte("[") then
+        last = str_find(host, "]", 1, true)
+    else
+        last = str_find(host, ":", 1, true)
+        last = last and last - 1
+    end
+    if last then
+        host = str_sub(host, 1, last)
+    end
+    if str_byte(host, -1) == str_byte(".") then
+        host = str_sub(host, 1, -2)
+    end
+    return host
+end
+
+
+-- nginx takes $host from an absolute-form target ("GET http://a/ HTTP/1.1")
+-- and ignores the Host header, which is what the upstream gets
+local function host_header_differs(var)
+    local http_host = var.http_host
+    if not http_host or http_host == var.host then
+        return false
+    end
+
+    local request = var.request
+    local sp = str_find(request, " ", 1, true)
+    local c = sp and str_byte(request, sp + 1)
+    if not c or c == str_byte("/") or c == str_byte("*") then
+        return false
+    end
+
+    return host_header_name(http_host) ~= var.host
+end
+
+
 local function handle_trusted_x_forwarded_headers(api_ctx)
     -- The other four originals are copied by the configuration; this one cannot be,
     -- because naming `$http_x_forwarded_for` there would pin it in `r->variables[]`
@@ -928,6 +981,12 @@ function _M.http_access_phase()
     core.ctx.set_vars_meta(api_ctx)
 
     local span = tracer.start(ngx_ctx, "apisix.phase.access", tracer.kind.server)
+
+    if host_header_differs(api_ctx.var) then
+        core.log.warn("request target host ", api_ctx.var.host,
+                      " does not match Host header ", api_ctx.var.http_host)
+        return core.response.exit(400)
+    end
 
     local verified, status = verify_https_client(api_ctx)
     if not verified then
@@ -991,6 +1050,8 @@ function _M.http_access_phase()
         router.router_http.match(api_ctx)
         -- restore so downstream phases never observe the encoded-slash uri
         api_ctx.var.uri = normalized_uri
+        -- kept for path based authz plugins to check this form too
+        api_ctx.encoded_slash_uri = match_uri
     else
         router.router_http.match(api_ctx)
     end
@@ -1010,8 +1071,7 @@ function _M.http_access_phase()
     end
     match_span:finish(ngx_ctx)
 
-    core.log.info("matched route: ",
-                  core.json.delay_encode(api_ctx.matched_route, true))
+    core.log.info("matched route: ", api_ctx.matched_route.value.id)
 
     local enable_websocket = route.value.enable_websocket
 
@@ -1082,6 +1142,7 @@ function _M.http_access_phase()
                 end
             end
 
+            local route_plugins = route.value.plugins
             route, changed = plugin.merge_consumer_route(
                 route,
                 api_ctx.consumer,
@@ -1095,16 +1156,26 @@ function _M.http_access_phase()
             if changed then
                 api_ctx.matched_route = route
                 core.table.clear(api_ctx.plugins)
-                local phase = "rewrite_in_consumer"
-                api_ctx.plugins = plugin.filter(api_ctx, route, api_ctx.plugins, nil, phase)
-                -- rerun rewrite phase for newly added plugins in consumer
-                plugin.run_plugin(phase, api_ctx.plugins, api_ctx)
+                api_ctx.plugins = plugin.filter(api_ctx, route, api_ctx.plugins)
+                api_ctx.plugins_before_consumer_merge = route_plugins
+                plugin.run_plugin("rewrite_in_consumer", api_ctx.plugins, api_ctx)
+                api_ctx.plugins_before_consumer_merge = nil
             end
         end
         plugin.run_global_rules(api_ctx, global_rules, conf_version, "access")
         plugin.run_plugin("access", plugins, api_ctx)
     end
     span:finish(ngx_ctx)
+
+    if api_ctx.servlet_upstream_uri then
+        if (not api_ctx.servlet_upstream_uri_overridden and
+            api_ctx.var.upstream_uri == api_ctx.servlet_upstream_uri) or
+           not api_ctx.var.upstream_uri or api_ctx.var.upstream_uri == "" then
+            api_ctx.var.upstream_uri = api_ctx.servlet_upstream_uri
+                                       .. (api_ctx.var.is_args or "")
+                                       .. (api_ctx.var.args or "")
+        end
+    end
 
     _M.handle_upstream(api_ctx, route, enable_websocket)
 end
@@ -1284,7 +1355,9 @@ function _M.websocket_content_phase()
     -- proxy-mirror.lua does.
     local request_uri = api_ctx.var.upstream_uri
     if not request_uri or request_uri == "" then
-        request_uri = api_ctx.var.uri .. (api_ctx.var.is_args or "") .. (api_ctx.var.args or "")
+        -- $uri is decoded, encode it again for the request line
+        request_uri = core.utils.uri_safe_encode(api_ctx.var.uri)
+                      .. (api_ctx.var.is_args or "") .. (api_ctx.var.args or "")
     end
 
     local proxy, ok, connect_err
@@ -1745,6 +1818,9 @@ function _M.stream_init(args)
         end
     end
 
+    -- best effort, init_worker retries and reports a failure
+    session_ticket_state.init()
+
     xrpc.init()
 end
 
@@ -1772,6 +1848,12 @@ function _M.stream_init_worker()
     -- already be initialized here
     require("apisix.events").init_worker()
 
+    -- the background timers of the plugins, e.g. the reconciliation of
+    -- ssl-session-ticket
+    require("apisix.timers").init_worker()
+
+    session_ticket_state.init_worker()
+
     -- must run before core.config.init_worker() and router.stream_init_worker():
     -- it patches the resource schemas (e.g. allowing modifiedIndex) that
     -- those two synchronously validate data against as part of their own
@@ -1787,6 +1869,7 @@ function _M.stream_init_worker()
     end
 
     plugin.init_worker()
+    session_ticket_consumer.init_worker()
     xrpc.init_worker()
     apisix_secret.init_worker()
     router.stream_init_worker()
@@ -1871,14 +1954,12 @@ function _M.stream_preread_phase(tls_passthrough, behind_mixed_hop)
         return ngx_exit(1)
     end
 
-    core.log.info("matched route: ",
-                  core.json.delay_encode(api_ctx.matched_route, true))
-
     local matched_route = api_ctx.matched_route
     if not matched_route then
         return ngx_exit(1)
     end
 
+    core.log.info("matched route: ", matched_route.value.id)
 
     local up_id = matched_route.value.upstream_id
     if up_id then

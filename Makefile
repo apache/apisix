@@ -345,6 +345,9 @@ install: runtime
 	$(ENV_INSTALL) -d $(ENV_INST_LUADIR)/apisix/plugins/serverless
 	$(ENV_INSTALL) apisix/plugins/serverless/*.lua $(ENV_INST_LUADIR)/apisix/plugins/serverless/
 
+	$(ENV_INSTALL) -d $(ENV_INST_LUADIR)/apisix/plugins/ssl-session-ticket
+	$(ENV_INSTALL) apisix/plugins/ssl-session-ticket/*.lua $(ENV_INST_LUADIR)/apisix/plugins/ssl-session-ticket/
+
 	$(ENV_INSTALL) -d $(ENV_INST_LUADIR)/apisix/plugins/syslog
 	$(ENV_INSTALL) apisix/plugins/syslog/*.lua $(ENV_INST_LUADIR)/apisix/plugins/syslog/
 
@@ -357,8 +360,14 @@ install: runtime
 	$(ENV_INSTALL) -d $(ENV_INST_LUADIR)/apisix/secret
 	$(ENV_INSTALL) apisix/secret/*.lua $(ENV_INST_LUADIR)/apisix/secret/
 
+	$(ENV_INSTALL) -d $(ENV_INST_LUADIR)/apisix/session_ticket
+	$(ENV_INSTALL) apisix/session_ticket/*.lua $(ENV_INST_LUADIR)/apisix/session_ticket/
+
 	$(ENV_INSTALL) -d $(ENV_INST_LUADIR)/apisix/plugins/zipkin
 	$(ENV_INSTALL) apisix/plugins/zipkin/*.lua $(ENV_INST_LUADIR)/apisix/plugins/zipkin/
+
+	$(ENV_INSTALL) -d $(ENV_INST_LUADIR)/apisix/ssl
+	$(ENV_INSTALL) apisix/ssl/*.lua $(ENV_INST_LUADIR)/apisix/ssl/
 
 	$(ENV_INSTALL) -d $(ENV_INST_LUADIR)/apisix/ssl/router
 	$(ENV_INSTALL) apisix/ssl/router/*.lua $(ENV_INST_LUADIR)/apisix/ssl/router/
@@ -397,6 +406,9 @@ install: runtime
 
 	$(ENV_INSTALL) -d $(ENV_INST_LUADIR)/apisix/plugins/ai-transport
 	$(ENV_INSTALL) apisix/plugins/ai-transport/*.lua $(ENV_INST_LUADIR)/apisix/plugins/ai-transport
+
+	$(ENV_INSTALL) -d $(ENV_INST_LUADIR)/apisix/plugins/coraza-waf
+	$(ENV_INSTALL) apisix/plugins/coraza-waf/*.lua $(ENV_INST_LUADIR)/apisix/plugins/coraza-waf
 
 	$(ENV_INSTALL) -d $(ENV_INST_LUADIR)/apisix/plugins/ai-rag/embeddings
 	$(ENV_INSTALL) apisix/plugins/ai-rag/embeddings/*.lua $(ENV_INST_LUADIR)/apisix/plugins/ai-rag/embeddings
@@ -553,3 +565,8 @@ merge-dev-tags:
 		$(IMAGE_NAME):dev-arm64
 	$(ENV_DOCKER) manifest push $(IMAGE_NAME):dev
 	@$(call func_echo_success_status, "$@ -> [ Done ]")
+
+### bundle-admin-api-spec : Generate the bundled Admin API OpenAPI document
+.PHONY: bundle-admin-api-spec
+bundle-admin-api-spec:
+	./utils/bundle-admin-api-spec.sh

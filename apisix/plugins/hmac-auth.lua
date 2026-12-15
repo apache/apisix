@@ -204,13 +204,14 @@ local function validate(ctx, conf, params)
     end
 
     local consumer_conf = consumer.auth_conf
-    local found_algorithm = false
-    -- check supported algorithm used
-    if not conf.allowed_algorithms then
-        conf.allowed_algorithms = ALLOWED_ALGORITHMS
+    -- a secret ref can resolve to "" after schema validation, never sign with it
+    if consumer_conf.secret_key == "" then
+        return nil, "empty secret_key configured for consumer: " .. consumer.consumer_name
     end
 
-    for _, algo in ipairs(conf.allowed_algorithms) do
+    local found_algorithm = false
+    -- check supported algorithm used
+    for _, algo in ipairs(conf.allowed_algorithms or ALLOWED_ALGORITHMS) do
       if algo == params.algorithm then
         found_algorithm = true
         break
