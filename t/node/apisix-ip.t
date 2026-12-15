@@ -53,9 +53,9 @@ __DATA__
             local differences = 0
             for _, ip in ipairs({
                 "0.0.0.0", "127.0.0.1", "255.255.255.255", "256.0.0.0", "01.2.3.4",
-                "1.2.3.4 ", "1.2.3.4\0x", "[1.2.3.4]", "1.2.3.4/24", "::", "::1", "[::1]",
-                "[::1", "fe80::1%eth0", "2001:db8::ff00:42:8329", "::ffff:1.2.3.4",
-                "[::1\0x]", "1:2:3:4:5:6:7::", "::1::", "", "localhost",
+                "1.2.3.4 ", "[1.2.3.4]", "1.2.3.4/24", "::", "::1", "[::1]", "[::1",
+                "fe80::1%eth0", "2001:db8::ff00:42:8329", "::ffff:1.2.3.4",
+                "1:2:3:4:5:6:7::", "::1::", "", "localhost",
             }) do
                 local v4, want_v4 = native_ip.parse_ipv4(ip), ipmatcher.parse_ipv4(ip)
                 local v6, want_v6 = native_ip.parse_ipv6(ip), ipmatcher.parse_ipv6(ip)
@@ -69,6 +69,8 @@ __DATA__
             ngx.say(native_ip.parse_ipv4("192.168.1.1"), " ",
                     core.json.encode(native_ip.parse_ipv6("[2001:db8::1]")))
             ngx.say(native_ip.parse_ipv4(nil), " ", native_ip.parse_ipv6(false))
+            -- lua-resty-ipmatcher reads an address up to a NUL byte
+            ngx.say(native_ip.parse_ipv4("1.2.3.4\0x"), " ", ipmatcher.parse_ipv4("1.2.3.4\0x"))
         }
     }
 --- response_body
@@ -77,6 +79,7 @@ core.utils: true
 differences: 0
 3232235777 [536939960,0,0,1]
 false false
+false 16909060
 
 
 
@@ -92,7 +95,7 @@ false false
                 "127.0.0.1", "127.0.0.3", "192.168.1.1", "10.255.0.1", "200.1.1.1",
                 "1.2.3.200", "::1", "[::1]", "0:0:0:0:0:0:0:1", "::2", "fe80::1", "fe81::",
                 "2001:db8:7fff::", "2001:db8:8000::", "2409:8928:a100::", "::ffff:1.2.3.200",
-                "1.2.3.4\0x", "", "localhost", "1.2.3.4/24",
+                "192.168.200.7", "", "localhost", "1.2.3.4/24",
             }
             local bins = {
                 "\127\0\0\1", "\192\168\1\1", string.rep("\0", 15) .. "\1",
@@ -101,10 +104,9 @@ false false
             local differences = 0
             for _, entries in ipairs({
                 {"127.0.0.1", "127.0.0.2", "192.168.0.0/16"}, {"::1", "fe80::/32"},
-                {"fe80::/8"}, {"::/0", "0.0.0.0/0"}, {"10.0.0.0/33"}, {"1.2.3.4/24.5"},
-                {"1.2.3.4/abc"}, {"1.2.3.4/ 0x18 "}, {"2001:db8::/33"}, {"[::1]/127"},
-                {"2409:8928:6a00::/39", "2409:8928:a000::/39"}, {"::ffff:1.2.3.4/120"},
-                {"1.2.3.4\0junk"}, {},
+                {"fe80::/8"}, {"::/0", "0.0.0.0/0"}, {"192.168.1.1/16"}, {"1.2.3.0/25"},
+                {"1.2.3.128/25", "10.0.0.0/8"}, {"2001:db8::/33"}, {"[::1]/127"},
+                {"2409:8928:6a00::/39", "2409:8928:a000::/39"}, {"::ffff:1.2.3.4/120"}, {},
             }) do
                 local m, want = native_ip.new(entries), ipmatcher.new(entries)
                 for _, ip in ipairs(subjects) do
@@ -143,7 +145,7 @@ true false true
 
 
 
-=== TEST 3: invalid entries are errors, as in lua-resty-ipmatcher
+=== TEST 3: invalid entries are errors, and prefix lengths must be standard
 --- config
     location /t {
         content_by_lua_block {
@@ -164,7 +166,8 @@ true false true
             for _, case in ipairs({
                 {"1.2.3.400"}, {"1.2.3.4", "1.2.3.4.5/8"}, {"1.2.3.400", 5}, {""},
                 {"1.2.3.4", 5}, {5, "1.2.3.400"}, {"1.2.3.4", {}}, {"1.2.3.4/nan"},
-                {"::1/NaN"}, {"1.2.3.4", nil, "1.2.3.400"}, "1.2.3.4",
+                {"::1/NaN"}, {"10.0.0.0/33"}, {"1.2.3.4/24.5"}, {"2001:db8::/129"},
+                {"1.2.3.4/08"}, {"1.2.3.4", nil, "1.2.3.400"}, "1.2.3.4",
             }) do
                 local got = outcome(native_ip.new, case)
                 local want = outcome(ipmatcher.new, case)
@@ -181,8 +184,12 @@ nil, "invalid ip address: "
 raises
 raises
 raises
-raises
-raises
+nil, "invalid ip mask: 1.2.3.4/nan" (lua-resty-ipmatcher: raises)
+nil, "invalid ip mask: ::1/NaN" (lua-resty-ipmatcher: raises)
+nil, "invalid ip mask: 10.0.0.0/33" (lua-resty-ipmatcher: ok)
+nil, "invalid ip mask: 1.2.3.4/24.5" (lua-resty-ipmatcher: ok)
+nil, "invalid ip mask: 2001:db8::/129" (lua-resty-ipmatcher: ok)
+nil, "invalid ip mask: 1.2.3.4/08" (lua-resty-ipmatcher: ok)
 ok
 raises
 raises
@@ -198,10 +205,12 @@ raises
             ngx.say(m:match("10.20.30.40"), " ", m:match("11.0.0.1"), " ",
                     m:match("fe80::1"))
             ngx.say(core.ip.create_ip_matcher({"10.0.0.0/8", "10.0.0.256"}))
+            ngx.say(core.ip.create_ip_matcher({"10.0.0.0/33"}))
 
             for _, ip in ipairs({
                 "127.0.0.1", "113.74.26.106/24", "113.74.26.666", "1.2.3.4/33",
-                "::1", "::1/128", "::1/129", "fe80::/10", "localhost",
+                "1.2.3.4/0", "1.2.3.4/24.5", "1.2.3.4/ 24", "1.2.3.4/08", "1.2.3.4/abc",
+                "::1", "::1/128", "::1/129", "::1/0128", "fe80::/10", "localhost",
             }) do
                 ngx.say(ip, ": ", not not core.ip.validate_cidr_or_ip(ip))
             end
@@ -210,17 +219,25 @@ raises
 --- response_body
 true false true
 nil
+nil
 127.0.0.1: true
 113.74.26.106/24: true
 113.74.26.666: false
 1.2.3.4/33: false
+1.2.3.4/0: true
+1.2.3.4/24.5: false
+1.2.3.4/ 24: false
+1.2.3.4/08: false
+1.2.3.4/abc: false
 ::1: true
 ::1/128: true
 ::1/129: false
+::1/0128: false
 fe80::/10: true
 localhost: false
 --- error_log
 failed to create ip matcher: invalid ip address: 10.0.0.256
+failed to create ip matcher: invalid ip mask: 10.0.0.0/33
 
 
 
@@ -380,3 +397,30 @@ apisix:
 apisix-ip: false
 lua-resty-ipmatcher: true
 200 hello world
+
+
+
+=== TEST 9: the Admin API rejects prefix lengths that are not standard
+--- config
+    location /t {
+        content_by_lua_block {
+            local core = require("apisix.core")
+            local t = require("lib.test_admin").test
+            for _, route in ipairs({
+                {remote_addrs = {"2001:db8::/129"}},
+                {remote_addrs = {"10.0.0.0/08"}},
+                {vars = {{"remote_addr", "ipmatch", "10.0.0.0/33"}}},
+                {vars = {{"remote_addr", "ipmatch", {"10.0.0.0/8", "::1/64.5"}}}},
+            }) do
+                route.uri = "/hello"
+                route.upstream = {nodes = {["127.0.0.1:1980"] = 1}, type = "roundrobin"}
+                local code, body = t('/apisix/admin/routes/3', ngx.HTTP_PUT, route)
+                ngx.say(code, " ", core.json.decode(body).error_msg)
+            end
+        }
+    }
+--- response_body
+400 invalid configuration: property "remote_addrs" validation failed: failed to validate item 1: object matches none of the required
+400 invalid configuration: property "remote_addrs" validation failed: failed to validate item 1: object matches none of the required
+400 failed to validate the 'vars' expression: invalid ip mask: 10.0.0.0/33
+400 failed to validate the 'vars' expression: invalid ip mask: ::1/64.5

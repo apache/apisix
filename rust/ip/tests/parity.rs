@@ -15,12 +15,14 @@
 // limitations under the License.
 //
 
-//! Parity with APISIX 3.21.0. tests/parity/ipmatcher.json holds the results
-//! of `parse_ipv4()`, `parse_ipv6()`, and of the matchers of `new()` with
-//! `match()` and `match_bin()`, of lua-resty-ipmatcher 0.6.1, written by
-//! rust/parity/generate.lua.
+//! Parity with APISIX 3.21.0 on standard addresses and networks.
+//! tests/parity/ipmatcher.json holds the results of `parse_ipv4()`,
+//! `parse_ipv6()`, and of the matchers of `new()` with `match()` and
+//! `match_bin()`, of lua-resty-ipmatcher 0.6.1 on apisix-runtime, written by
+//! tests/parity/generate.lua. They include every prefix length of one IPv4
+//! and one IPv6 network, against the address with each bit flipped.
 
-use apisix_ip::{Error, IpMatcher};
+use apisix_ip::IpMatcher;
 use serde_json::Value as Json;
 
 const IPMATCHER: &str = include_str!("parity/ipmatcher.json");
@@ -89,14 +91,6 @@ fn matchers() {
             .map(|e| e.as_str().unwrap())
             .collect();
         let matcher = IpMatcher::new(&entries);
-        if case.get("throw").is_some() {
-            // Lua raises "table index is NaN" for a prefix length of nan.
-            assert!(
-                matches!(matcher, Err(Error::InvalidPrefix(_))),
-                "{entries:?}: {matcher:?}"
-            );
-            continue;
-        }
         if let Some(error) = case.get("error") {
             let err = matcher.expect_err(&format!("{entries:?}"));
             assert_eq!(err.to_string(), error.as_str().unwrap(), "{entries:?}");

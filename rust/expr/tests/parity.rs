@@ -17,7 +17,7 @@
 
 //! Parity with APISIX 3.21.0. The fixtures in tests/parity/ hold the results
 //! of lua-resty-expr 1.3.2, lua-resty-ipmatcher 0.6.1 and ngx.re.find() on
-//! apisix-runtime 1.4.3, written by rust/parity/generate.lua.
+//! apisix-runtime 1.4.3, written by tests/parity/generate.lua.
 
 use std::collections::HashMap;
 
@@ -90,6 +90,43 @@ const UNSUPPORTED: &[&str] = &[
     "a$$",
     "(a$|b)c",
     "a$\\z",
+];
+
+/// The `ipmatch` networks that 3.21.0 accepts and apisix-ip refuses with
+/// `InvalidIpMask`, because their prefix length is not an integer from 0 to
+/// 32, or to 128 for IPv6, without leading zeros. 3.21.0 reads it with Lua's
+/// `tonumber()`, and raises a Lua error for `nan`.
+const INVALID_MASKS: &[&str] = &[
+    "10.0.0.0/33",
+    "1.2.3.4/-0",
+    "1.2.3.4/24.5",
+    "1.2.3.4/24.4999",
+    "1.2.3.4/23.5",
+    "1.2.3.4/0.4",
+    "1.2.3.4/0.5",
+    "1.2.3.4/0x18",
+    "1.2.3.4/ 24",
+    "1.2.3.4/24 ",
+    "1.2.3.4/abc",
+    "1.2.3.4/",
+    "1.2.3.4/inf",
+    "1.2.3.4/-inf",
+    "1.2.3.4/64",
+    "1.2.3.4/-8",
+    "1.2.3.4/1e1",
+    "1.2.3.4/24/8",
+    "1.2.3.4/nan",
+    "1.2.3.4/32.0",
+    "1.2.3.4/033",
+    "2001:db8::/96.5",
+    "2001:db8::/64.5",
+    "2001:db8::/129",
+    "2001:db8::/200",
+    "2001:db8::/-1",
+    "2001:db8::/inf",
+    "2001:db8::/-inf",
+    "2001:db8::/0.5",
+    "::1/nan",
 ];
 
 fn load(text: &str) -> Json {
@@ -315,13 +352,20 @@ fn ipmatch() {
         let operand = &case["operand"];
         let rule = json!([["ip", "ipmatch", operand]]);
         let compiled = Expr::compile(&rule);
-        if case.get("throw").is_some() {
-            // Lua raises "table index is NaN" for a prefix length of nan.
+        // The differences of apisix-ip: see the documentation of the library.
+        if operand
+            .as_str()
+            .is_some_and(|entry| INVALID_MASKS.contains(&entry))
+        {
             assert!(
-                matches!(
-                    compiled,
-                    Err(CompileError::UnexpectedType { .. } | CompileError::InvalidIpMask(_))
-                ),
+                matches!(compiled, Err(CompileError::InvalidIpMask(_))),
+                "{rule}: {compiled:?}"
+            );
+            continue;
+        }
+        if case.get("throw").is_some() {
+            assert!(
+                matches!(compiled, Err(CompileError::UnexpectedType { .. })),
                 "{rule}: {compiled:?}"
             );
             continue;
@@ -331,11 +375,20 @@ fn ipmatch() {
             assert_eq!(err.to_string(), error.as_str().unwrap(), "{rule}");
             continue;
         }
+        // 3.21.0 reads an address up to a NUL byte; apisix-ip refuses it.
+        if operand.as_str().is_some_and(|entry| entry.contains('\0')) {
+            assert!(
+                matches!(compiled, Err(CompileError::InvalidIpAddress(Some(_)))),
+                "{rule}: {compiled:?}"
+            );
+            continue;
+        }
         let expr = compiled.unwrap_or_else(|err| panic!("{rule}: {err}"));
         let results = case["results"].as_str().unwrap();
         for (subject, expected) in subjects.iter().zip(results.chars()) {
             let got = expr.eval(&json!({ "ip": subject }));
-            assert_eq!(got, Ok(expected == '1'), "{rule} on {subject}");
+            let expected = expected == '1' && !subject.as_str().unwrap().contains('\0');
+            assert_eq!(got, Ok(expected), "{rule} on {subject}");
         }
     }
 }

@@ -15,53 +15,29 @@
 -- limitations under the License.
 --
 
--- Records how APISIX 3.21.0 parses numbers, matches IP addresses and
--- evaluates expressions, for the parity tests of the crates of the Rust
--- workspace. It runs lua-resty-expr 1.3.2 and lua-resty-ipmatcher 0.6.1, the
--- versions in APISIX 3.21.0, on apisix-runtime, and decodes rules and
--- contexts with lua-cjson, as APISIX decodes its configuration:
+-- Records how APISIX 3.21.0 evaluates expressions, for the parity tests of
+-- apisix-expr (tests/parity.rs). It runs lua-resty-expr 1.3.2 and
+-- lua-resty-ipmatcher 0.6.1, the versions in APISIX 3.21.0, on
+-- apisix-runtime 1.4.3, and decodes rules and contexts with lua-cjson, as
+-- APISIX decodes its configuration:
 --
 --   resty -I <lua-resty-expr>/lib -I <lua-resty-ipmatcher> \
---       rust/parity/generate.lua rust [fixture ...]
+--       generate.lua <output directory>
 --
--- It writes, into the directory of the workspace:
---
---   - expr/tests/parity/expr.json, regex.json and ip.json, for apisix-expr;
---   - ip/tests/parity/ipmatcher.json, for apisix-ip;
---   - lua/tests/parity/numbers.json, for apisix-lua.
---
--- With fixture names, such as ipmatcher.json, it writes only those. The
--- random cases do not change: every fixture is generated, in the same order.
---
--- expr.json, regex.json, ip.json and numbers.json were recorded on
--- apisix-runtime 1.4.3, the runtime of APISIX 3.21.0, and ipmatcher.json on
--- apisix-runtime 2.0.0-alpha.1, which writes the same four files as 1.4.3.
---
--- A result has one character for each context or subject: "1" or "0" for
--- true or false, "E" when 3.21.0 raises a Lua error, and "S" for a case left
--- to the Rust tests, where apisix-expr differs from 3.21.0 on purpose.
+-- It writes expr.json, regex.json, ip.json and numbers.json. A result has
+-- one character for each context or subject: "1" or "0" for true or false,
+-- "E" when 3.21.0 raises a Lua error, and "S" for a case left to the Rust
+-- tests, where apisix-expr differs from 3.21.0 on purpose.
 
 local cjson = require("cjson.safe")
 local expr = require("resty.expr.v1")
-local ipmatcher = require("resty.ipmatcher")
 local ffi = require("ffi")
 
 local fmt = string.format
 local insert = table.insert
 local concat = table.concat
 
-local workspace = arg[1] or "."
-local only = {}
-for i = 2, #arg do
-    only[arg[i]] = true
-end
-local DIRECTORY = {
-    ["expr.json"] = "expr",
-    ["regex.json"] = "expr",
-    ["ip.json"] = "expr",
-    ["ipmatcher.json"] = "ip",
-    ["numbers.json"] = "lua",
-}
+local out_dir = arg[1] or "."
 math.randomseed(14350)
 if cjson.encode_escape_forward_slash then
     cjson.encode_escape_forward_slash(false)
@@ -88,11 +64,7 @@ end
 
 
 local function write(name, lines)
-    if next(only) and not only[name] then
-        return
-    end
-    local path = workspace .. "/" .. DIRECTORY[name] .. "/tests/parity/" .. name
-    local f = assert(io.open(path, "w"))
+    local f = assert(io.open(out_dir .. "/" .. name, "w"))
     f:write(concat(lines, "\n"), "\n")
     f:close()
 end
@@ -780,161 +752,7 @@ local function write_numbers()
 end
 
 
-----------------------------------------------------------------------------
--- ipmatcher.json: parse_ipv4(), parse_ipv6(), and the matchers of new()
--- with match() and match_bin(). A result of match() is "1" or "0" for true or
--- false, and "I" for false with an error: the subject is not an address.
-
-local PARSE = {
-    "0.0.0.0", "1.2.3.4", "127.0.0.1", "192.168.1.1", "255.255.255.255", "256.0.0.0",
-    "1.2.3", "1.2.3.4.5", "01.2.3.4", "1.2.3.04", "1.2.3.4 ", " 1.2.3.4", "1.2.3.4.",
-    ".1.2.3.4", "1..2.3", "0x1.2.3.4", "1.2.3.-1", "+1.2.3.4", "1.2.3.4/24", "1.2.3.4:80",
-    "[1.2.3.4]", "1.2.3.4\0x", "1.2.3.4\0", "\0" .. "1.2.3.4", "::", "::1", "1::",
-    "fe80::1", "FE80::1", "2001:db8::1", "2001:0db8:85a3:0000:0000:8a2e:0370:7334",
-    "::ffff:1.2.3.4", "1:2:3:4:5:6:7:8", "1:2:3:4:5:6:1.2.3.4", "1:2:3:4:5:6:7::",
-    "::2:3:4:5:6:7:8", "::ffff", "[::1]", "[fe80::1]", "0:0:0:0:0:0:0:1", "[::1\0x]",
-    "::1::", "1:::2", "12345::", ":1::", "1:2:3:4:5:6:7:8:9", "1:2:3:4:5:6:7", "::1.2.3",
-    "::1.2.3.04", "1:2:3:4:5:6:7:1.2.3.4", "fe80::1%eth0", "[::1", "::1]", "[]", "[",
-    "]", "[[::1]]", "::1/128", "g::1", "::ffff:256.1.1.1", "[::1]\0", "::1 ", " ::1",
-    "", "localhost", "abc", "1",
-}
-
-local MATCHERS = {
-    '["127.0.0.1", "127.0.0.2", "192.168.0.0/16"]', '["::1", "fe80::/32"]',
-    '["fe80::/8"]', '["::/0", "0.0.0.0/0"]', '["192.168.0.0/16", "192.0.0.0/16"]',
-    '["2409:8928:6a00::/39", "2409:8928:a000::/39"]',
-    '["2001:0db8:85a3:0000:0000:8a2e:0370:7334"]', '["::ffff:192.0.2.128"]',
-    '["1.2.3.4", "1.2.3.4"]', '["1.2.3.0/24", "1.2.3.4/24", "1.2.3.4/24.0"]',
-    '["1.2.3.4/24", "1.2.3.4/56"]', '["10.0.0.0/8", "192.168.0.0/16", "172.16.0.0/12"]',
-    '["1.2.3.4", "1.2.3.4/32", "1.2.3.0/24", "1.2.0.0/16"]', '["::1", "::1/128", "[::1]"]',
-    '["2001:db8::/32", "2001:db8::/33", "2001:db8::/64", "2001:db8::/96", "2001:db8::/127"]',
-    '["2001:db8::/95", "2001:db8::/97", "2001:db8::/129"]',
-    '["2001:db8::/32.5", "2001:db8::/64.4", "2001:db8::/0.5"]', '["1.2.3.4", "::1"]',
-    '["1.2.3.4", "1.2.3.400"]', '["1.2.3.400", "1.2.3.4/nan"]',
-    '["1.2.3.4/nan", "1.2.3.400"]', '["::1", "localhost", "1.2.3.4"]', '[]',
-}
-
-local MATCH_SUBJECTS = {
-    "2409:8928:6a00:2a57:1:1:d823:4521", "2409:8928:6a01::", "2409:8928:a0f8::",
-    "2409:8928:a100::", "2409:8928:a200::", "192.0.1.100", "192.168.0.0",
-    "192.167.255.255", "fe80::", "fe81::", "ff80::", "2001:db8::", "2001:db8::ffff:ffff",
-    "2001:db8::1:0:0", "2001:db8:0:0:1::", "2001:db8:1::", "2001:db8::2",
-    "2001:db8::3", "::ffff:c000:0280", "::ffff:192.0.2.128",
-    "2001:db8:85a3::8a2e:370:7334",
-}
-
--- binary addresses, in hex
-local BIN_SUBJECTS = {
-    "7f000001", "7f000002", "0a010101", "c0a80101", "c0a80016", "b6a80016", "01020304",
-    "00000000", "ffffffff", "00000000000000000000000000000001",
-    "00000000000000000000000000000002", "fe800000000000000000000000000001",
-    "fe810000000000000000000000000000", "ff800000000000000000000000000000",
-    "20010db8000000000000000000000001", "20010db8000080000000000000000000",
-    "00000000000000000000ffff01020304", "", "7f", "7f0000", "7f00000100",
-    "0000000000000000000000000000000100",
-}
-
-
-local function unhex(s)
-    return (s:gsub("..", function (h) return string.char(tonumber(h, 16)) end))
-end
-
-
-local function parse_case(s)
-    local v4 = ipmatcher.parse_ipv4(s)
-    local v6 = ipmatcher.parse_ipv6(s)
-    local v6_text = "false"
-    if v6 then
-        local words = {}
-        for i, word in ipairs(v6) do
-            words[i] = fmt("%.0f", word)
-        end
-        v6_text = "[" .. concat(words, ", ") .. "]"
-    end
-    return "[" .. str(s) .. ", " .. (v4 and fmt("%.0f", v4) or "false") .. ", "
-           .. v6_text .. "]"
-end
-
-
-local function match_result(m, method, subject)
-    local ok, res, err = pcall(m[method], m, subject)
-    if not ok then
-        return "E"
-    end
-    if res then
-        return "1"
-    end
-    return err and "I" or "0"
-end
-
-
-local function matcher_case(entries_text, subjects)
-    local text = '{"entries": ' .. entries_text
-    local ok, m, err = pcall(ipmatcher.new, decode(entries_text))
-    if not ok then
-        return text .. ', "throw": true}'
-    end
-    if not m then
-        return text .. ', "error": ' .. str(err) .. "}"
-    end
-    local results = {}
-    for i, subject in ipairs(subjects) do
-        results[i] = match_result(m, "match", subject)
-    end
-    local bin = {}
-    for i, subject in ipairs(BIN_SUBJECTS) do
-        bin[i] = match_result(m, "match_bin", unhex(subject))
-    end
-    return text .. ', "results": "' .. concat(results) .. '", "bin": "' .. concat(bin)
-           .. '"}'
-end
-
-
-local function write_ipmatcher()
-    local lines = {"{"}
-    local cases = {}
-    for _, s in ipairs(PARSE) do
-        insert(cases, parse_case(s))
-    end
-    list(lines, "parse", cases)
-
-    local subjects = {}
-    for _, subject in ipairs(IP_SUBJECTS) do
-        insert(subjects, subject)
-    end
-    for _, subject in ipairs(MATCH_SUBJECTS) do
-        insert(subjects, subject)
-    end
-    local texts = {}
-    for i, subject in ipairs(subjects) do
-        texts[i] = str(subject)
-    end
-    list(lines, "subjects", texts)
-    texts = {}
-    for i, subject in ipairs(BIN_SUBJECTS) do
-        texts[i] = str(subject)
-    end
-    list(lines, "bin_subjects", texts)
-
-    -- each string operand of ip.json alone, then lists of entries
-    cases = {}
-    for _, operand in ipairs(IP_OPERANDS) do
-        if operand:sub(1, 1) == '"' then
-            insert(cases, matcher_case("[" .. operand .. "]", subjects))
-        end
-    end
-    for _, entries in ipairs(MATCHERS) do
-        insert(cases, matcher_case(entries, subjects))
-    end
-    list(lines, "matchers", cases, true)
-    insert(lines, "}")
-    write("ipmatcher.json", lines)
-end
-
-
 write_expr()
 write_regex()
 write_ip()
 write_numbers()
--- last, so that the random cases of the others do not change
-write_ipmatcher()

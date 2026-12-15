@@ -65,14 +65,16 @@
 //! - `in` looks for the variable in an array; `has` looks for the value in
 //!   an array variable.
 //! - `ipmatch` takes an address or a network, or an array of them, and
-//!   reads them as lua-resty-ipmatcher 0.6.1 does, with apisix-ip.
+//!   matches them with apisix-ip, as lua-resty-ipmatcher 0.6.1 does for
+//!   standard addresses and networks.
 //!
 //! Errors that lua-resty-expr returns have the same messages here. Rules
 //! that make it raise a Lua error are a [`CompileError`] too, and conditions
 //! that raise an error when evaluated are an [`EvalError`].
 //!
 //! This library differs from APISIX 3.21.0 where 3.21.0 depends on
-//! backtracking, on memory addresses or on errors at run time:
+//! backtracking, on memory addresses or on errors at run time, and where it
+//! reads IP addresses and networks that are not standard:
 //!
 //! - A regular expression is compiled with the rule. One that PCRE rejects
 //!   is a [`CompileError::InvalidRegex`], where 3.21.0 accepts the rule and
@@ -91,6 +93,12 @@
 //!   variable is set. 3.21.0 raises a Lua error too, but accepts a number
 //!   when `ngx.re` has cached the same pattern given as a string.
 //! - A variable name must be a string; 3.21.0 also accepts a number.
+//! - The prefix length of an `ipmatch` network must be an integer from 0 to
+//!   32, or to 128 for IPv6, without leading zeros; any other is a
+//!   [`CompileError::InvalidIpMask`]. 3.21.0 reads it with Lua's
+//!   `tonumber()`, and takes `/33` or `/24.5` as a shift of the address.
+//! - An `ipmatch` address, or the value of its variable, that has a NUL byte
+//!   is not an address. 3.21.0 reads it up to the NUL byte.
 //! - Rules may not nest deeper than [`MAX_DEPTH`] arrays.
 
 #![forbid(unsafe_code)]
@@ -99,6 +107,7 @@
 mod compile;
 mod error;
 mod eval;
+mod lua;
 mod pcre;
 mod value;
 

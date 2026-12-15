@@ -28,6 +28,7 @@ local log = require("apisix.core.log")
 local native_ip = require("apisix.native.ip")
 local str_sub   = string.sub
 local str_find  = require("apisix.core.string").find
+local re_find   = ngx.re.find
 local tonumber  = tonumber
 
 
@@ -46,7 +47,9 @@ function _M.create_ip_matcher(ip_list)
 end
 
 ---
--- Verify that the given ip is a valid ip or cidr.
+-- Verify that the given ip is a valid ip or cidr. The prefix length of a cidr
+-- is a decimal integer without leading zeros, at most 32 for IPv4 and 128 for
+-- IPv6.
 --
 -- @function core.ip.validate_cidr_or_ip
 -- @tparam string ip IP or cidr.
@@ -60,6 +63,9 @@ function _M.validate_cidr_or_ip(ip)
     local sep_pos = str_find(ip, "/")
     if sep_pos then
         mask = str_sub(ip, sep_pos + 1)
+        if not re_find(mask, [[^(?:0|[1-9][0-9]*)$]], "jo") then
+            return false
+        end
         mask = tonumber(mask)
         if mask < 0 or mask > 128 then
             return false

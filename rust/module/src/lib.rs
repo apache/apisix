@@ -33,7 +33,6 @@ use std::ffi::{c_char, c_void};
 use std::ptr;
 
 mod expr;
-mod ffi;
 mod ip;
 
 use ngx::ffi::{

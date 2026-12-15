@@ -26,21 +26,12 @@
 //!
 //! Every function catches panics, so that a panic fails only the call.
 
-use std::ffi::{c_char, c_int};
-use std::ptr;
+use std::cell::RefCell;
+use std::ffi::{c_char, c_int, c_void};
+use std::panic::{self, AssertUnwindSafe};
+use std::{ptr, slice};
 
 use apisix_ip::IpMatcher;
-
-use super::ffi::{bytes, errmsg, set_error_bytes};
-
-/// [`apisix_rs_ip_matcher_new`]: the address of an entry is not an IPv4 or
-/// IPv6 address. lua-resty-ipmatcher returns its error message.
-pub const NEW_INVALID_ADDRESS: c_int = 1;
-/// [`apisix_rs_ip_matcher_new`]: the prefix length of an entry is `nan`.
-/// lua-resty-ipmatcher raises a Lua error.
-pub const NEW_INVALID_PREFIX: c_int = 2;
-/// [`apisix_rs_ip_matcher_new`]: the call failed otherwise.
-pub const NEW_ERROR: c_int = -1;
 
 /// [`apisix_rs_ip_matcher_match`]: the address matches.
 pub const MATCH_TRUE: c_int = 1;
@@ -50,8 +41,34 @@ pub const MATCH_FALSE: c_int = 0;
 /// address. The call fails with this code too if it panics.
 pub const MATCH_INVALID: c_int = -1;
 
+thread_local! {
+    static ERROR: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+}
+
+fn set_error(msg: &[u8]) {
+    ERROR.with(|error| {
+        let mut error = error.borrow_mut();
+        error.clear();
+        error.extend_from_slice(msg);
+    });
+}
+
 fn guard<T>(on_panic: T, f: impl FnOnce() -> T) -> T {
-    super::ffi::guard("apisix-ip", on_panic, f)
+    panic::catch_unwind(AssertUnwindSafe(f)).unwrap_or_else(|_| {
+        set_error(b"apisix-ip panicked");
+        on_panic
+    })
+}
+
+/// # Safety
+///
+/// `ptr` must point to `len` readable bytes, or `len` must be 0.
+unsafe fn bytes<'a>(ptr: *const c_void, len: usize) -> &'a [u8] {
+    if len == 0 || ptr.is_null() {
+        &[]
+    } else {
+        slice::from_raw_parts(ptr.cast(), len)
+    }
 }
 
 /// Parses `ip` as an IPv4 address. Returns 1 and writes the address, as a
@@ -75,8 +92,9 @@ pub unsafe extern "C" fn apisix_rs_ip_parse_v4(
     })
 }
 
-/// Parses `ip` as an IPv6 address. Returns 1 and writes the four 32-bit
-/// words of the address, each in host order, to `out`; or returns 0.
+/// Parses `ip` as an IPv6 address, which may be enclosed in brackets.
+/// Returns 1 and writes the four 32-bit words of the address, each in host
+/// order, to `out`; or returns 0.
 ///
 /// # Safety
 ///
@@ -91,7 +109,7 @@ pub unsafe extern "C" fn apisix_rs_ip_parse_v6(
     guard(0, || match apisix_ip::parse_ipv6(bytes(ip.cast(), len)) {
         Some(addr) => {
             let n = u128::from(addr);
-            let out = std::slice::from_raw_parts_mut(out, 4);
+            let out = slice::from_raw_parts_mut(out, 4);
             for (i, word) in out.iter_mut().enumerate() {
                 *word = (n >> (96 - 32 * i)) as u32;
             }
@@ -102,29 +120,26 @@ pub unsafe extern "C" fn apisix_rs_ip_parse_v6(
 }
 
 /// Builds a matcher from `n` entries: entry `i` is the `lens[i]` bytes at
-/// `entries[i]`. Returns NULL if an entry is refused, with
-/// [`NEW_INVALID_ADDRESS`], [`NEW_INVALID_PREFIX`] or [`NEW_ERROR`] in
-/// `code`; [`apisix_rs_ip_errmsg`] then gives the reason.
+/// `entries[i]`. Returns NULL if an entry is not a valid address or network;
+/// [`apisix_rs_ip_errmsg`] then gives the reason.
 ///
 /// # Safety
 ///
-/// `entries` and `lens` must point to `n` elements, entry `i` must point to
-/// `lens[i]` readable bytes, and `code` must be writable.
+/// `entries` and `lens` must point to `n` elements, and entry `i` must point
+/// to `lens[i]` readable bytes.
 #[no_mangle]
 pub unsafe extern "C" fn apisix_rs_ip_matcher_new(
     entries: *const *const c_char,
     lens: *const usize,
     n: usize,
-    code: *mut c_int,
 ) -> *mut IpMatcher {
-    *code = NEW_ERROR;
     guard(ptr::null_mut(), || {
         let (entries, lens) = if n == 0 {
             (&[][..], &[][..])
         } else {
             (
-                std::slice::from_raw_parts(entries, n),
-                std::slice::from_raw_parts(lens, n),
+                slice::from_raw_parts(entries, n),
+                slice::from_raw_parts(lens, n),
             )
         };
         let entries = entries
@@ -132,16 +147,9 @@ pub unsafe extern "C" fn apisix_rs_ip_matcher_new(
             .zip(lens)
             .map(|(&entry, &len)| bytes(entry.cast(), len));
         match IpMatcher::new(entries) {
-            Ok(matcher) => {
-                *code = 0;
-                Box::into_raw(Box::new(matcher))
-            }
+            Ok(matcher) => Box::into_raw(Box::new(matcher)),
             Err(err) => {
-                set_error_bytes(&err.message());
-                *code = match err {
-                    apisix_ip::Error::InvalidAddress(_) => NEW_INVALID_ADDRESS,
-                    apisix_ip::Error::InvalidPrefix(_) => NEW_INVALID_PREFIX,
-                };
+                set_error(&err.message());
                 ptr::null_mut()
             }
         }
@@ -169,9 +177,8 @@ fn match_code(result: Option<bool>) -> c_int {
     }
 }
 
-/// Matches the address in the `len` bytes at `ip`, as `match()` of
-/// lua-resty-ipmatcher does. Returns [`MATCH_TRUE`], [`MATCH_FALSE`], or
-/// [`MATCH_INVALID`] if they are not an address.
+/// Matches the address in the `len` bytes at `ip`. Returns [`MATCH_TRUE`],
+/// [`MATCH_FALSE`], or [`MATCH_INVALID`] if they are not an address.
 ///
 /// # Safety
 ///
@@ -188,9 +195,9 @@ pub unsafe extern "C" fn apisix_rs_ip_matcher_match(
     })
 }
 
-/// Matches the binary address in the `len` bytes at `ip`, as `match_bin()`
-/// of lua-resty-ipmatcher does: 4 bytes are an IPv4 address and 16 bytes an
-/// IPv6 address. Returns what [`apisix_rs_ip_matcher_match`] returns.
+/// Matches the binary address in the `len` bytes at `ip`: 4 bytes are an
+/// IPv4 address and 16 bytes an IPv6 address. Returns what
+/// [`apisix_rs_ip_matcher_match`] returns.
 ///
 /// # Safety
 ///
@@ -214,21 +221,21 @@ pub unsafe extern "C" fn apisix_rs_ip_matcher_match_bin(
 /// `len` must be writable.
 #[no_mangle]
 pub unsafe extern "C" fn apisix_rs_ip_errmsg(len: *mut usize) -> *const c_char {
-    errmsg(len)
+    ERROR.with(|error| {
+        let error = error.borrow();
+        *len = error.len();
+        error.as_ptr().cast()
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn new(entries: &[&[u8]]) -> (*mut IpMatcher, c_int) {
+    fn new(entries: &[&[u8]]) -> *mut IpMatcher {
         let ptrs: Vec<*const c_char> = entries.iter().map(|e| e.as_ptr().cast()).collect();
         let lens: Vec<usize> = entries.iter().map(|e| e.len()).collect();
-        let mut code = 7;
-        let m = unsafe {
-            apisix_rs_ip_matcher_new(ptrs.as_ptr(), lens.as_ptr(), ptrs.len(), &mut code)
-        };
-        (m, code)
+        unsafe { apisix_rs_ip_matcher_new(ptrs.as_ptr(), lens.as_ptr(), ptrs.len()) }
     }
 
     fn errmsg() -> Vec<u8> {
@@ -269,9 +276,8 @@ mod tests {
 
     #[test]
     fn matches_addresses() {
-        let (m, code) = new(&[b"127.0.0.1", b"10.0.0.0/8", b"fe80::/10"]);
+        let m = new(&[b"127.0.0.1", b"10.0.0.0/8", b"fe80::/10"]);
         assert!(!m.is_null());
-        assert_eq!(code, 0);
         assert_eq!(matches(m, b"10.1.2.3"), MATCH_TRUE);
         assert_eq!(matches(m, b"fe80::1"), MATCH_TRUE);
         assert_eq!(matches(m, b"11.0.0.1"), MATCH_FALSE);
@@ -286,9 +292,8 @@ mod tests {
         unsafe { apisix_rs_ip_matcher_free(m) };
 
         // no entries: matches nothing
-        let (m, code) = new(&[]);
+        let m = new(&[]);
         assert!(!m.is_null());
-        assert_eq!(code, 0);
         assert_eq!(matches(m, b"10.1.2.3"), MATCH_FALSE);
         unsafe { apisix_rs_ip_matcher_free(m) };
         unsafe { apisix_rs_ip_matcher_free(ptr::null_mut()) };
@@ -296,14 +301,10 @@ mod tests {
 
     #[test]
     fn reports_errors() {
-        let (m, code) = new(&[b"127.0.0.1", b"1.2.3.\xff/8"]);
-        assert!(m.is_null());
-        assert_eq!(code, NEW_INVALID_ADDRESS);
+        assert!(new(&[b"127.0.0.1", b"1.2.3.\xff/8"]).is_null());
         assert_eq!(errmsg(), b"invalid ip address: 1.2.3.\xff");
 
-        let (m, code) = new(&[b"::1/nan"]);
-        assert!(m.is_null());
-        assert_eq!(code, NEW_INVALID_PREFIX);
-        assert_eq!(errmsg(), b"invalid ip mask: ::1/nan");
+        assert!(new(&[b"10.0.0.0/33"]).is_null());
+        assert_eq!(errmsg(), b"invalid ip mask: 10.0.0.0/33");
     }
 }

@@ -22,21 +22,12 @@ name = "apisix-expr"
 version = "0.1.0"
 dependencies = [
  "apisix-ip",
- "apisix-lua",
  "regex",
  "serde_json",
 ]
 
 [[package]]
 name = "apisix-ip"
-version = "0.1.0"
-dependencies = [
- "apisix-lua",
- "serde_json",
-]
-
-[[package]]
-name = "apisix-lua"
 version = "0.1.0"
 dependencies = [
  "serde_json",

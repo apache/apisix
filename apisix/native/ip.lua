@@ -23,9 +23,15 @@
 -- `apisix.enable_rust_module` chooses the engine, as for `apisix.native.expr`.
 -- When it is true, the default, apisix-ip, the Rust library in
 -- ngx_http_apisix_rs_module, parses and matches the addresses through the
--- LuaJIT FFI. It gives the results of lua-resty-ipmatcher 0.6.1, the library
--- of APISIX 3.x, and the Rust code of APISIX, apisix-expr included, matches
--- addresses with it too. When it is false, lua-resty-ipmatcher does.
+-- LuaJIT FFI, and the Rust code of APISIX, apisix-expr included, matches
+-- addresses with it too. When it is false, lua-resty-ipmatcher 0.6.1, the
+-- library of APISIX 3.x, does.
+--
+-- apisix-ip takes standard addresses and networks: a prefix length is a
+-- decimal integer without leading zeros, from 0 to 32 for IPv4 and to 128 for
+-- IPv6, and text with a NUL byte is not an address. For them, it gives the
+-- results of lua-resty-ipmatcher. `new()` refuses any other network with an
+-- error, where lua-resty-ipmatcher reads its prefix length with `tonumber()`.
 --
 -- `new_with_value()` of lua-resty-ipmatcher, which APISIX does not use, is not
 -- provided.
@@ -53,15 +59,13 @@ local _M = {}
 ffi.cdef[[
 int apisix_rs_ip_parse_v4(const char *ip, size_t len, uint32_t *out);
 int apisix_rs_ip_parse_v6(const char *ip, size_t len, uint32_t *out);
-void *apisix_rs_ip_matcher_new(const char **entries, const size_t *lens, size_t n,
-                               int *code);
+void *apisix_rs_ip_matcher_new(const char **entries, const size_t *lens, size_t n);
 void apisix_rs_ip_matcher_free(void *matcher);
 int apisix_rs_ip_matcher_match(const void *matcher, const char *ip, size_t len);
 int apisix_rs_ip_matcher_match_bin(const void *matcher, const char *ip, size_t len);
 const char *apisix_rs_ip_errmsg(size_t *len);
 ]]
 
-local NEW_INVALID_ADDRESS = 1
 local MATCH_TRUE, MATCH_FALSE = 1, 0
 -- what match() of lua-resty-ipmatcher returns with false for a string that is
 -- not an address
@@ -71,7 +75,6 @@ local entries_t = ffi.typeof("const char *[?]")
 local lens_t = ffi.typeof("size_t[?]")
 local v4_buf = ffi_new("uint32_t[1]")
 local v6_buf = ffi_new("uint32_t[4]")
-local code_buf = ffi_new("int[1]")
 local len_buf = ffi_new("size_t[1]")
 
 local has_rust = pcall(function () return C.apisix_rs_ip_matcher_new end)
@@ -197,14 +200,9 @@ local function rust_new(ips)
         end
     end
 
-    local handle = C.apisix_rs_ip_matcher_new(entries, lens, n, code_buf)
+    local handle = C.apisix_rs_ip_matcher_new(entries, lens, n)
     if handle == nil then
-        if code_buf[0] == NEW_INVALID_ADDRESS then
-            return nil, rust_errmsg()
-        end
-        -- lua-resty-ipmatcher raises "table index is NaN" for a prefix
-        -- length of nan
-        error(rust_errmsg(), 2)
+        return nil, rust_errmsg()
     end
     handle = ffi_gc(handle, C.apisix_rs_ip_matcher_free)
 
@@ -229,7 +227,8 @@ if use_rust then
     -- `192.168.0.0/16` or `fe80::/10`.
     -- @return a matcher with `match(ip)` and `match_bin(bin_ip)`, which return
     -- true or false, and false with an error message for a string that is
-    -- not an address; or nil and an error message for an invalid address
+    -- not an address; or nil and an error message for an invalid address or
+    -- prefix length
     _M.new = rust_new
 else
     _M.parse_ipv4 = ipmatcher.parse_ipv4

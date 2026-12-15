@@ -19,10 +19,9 @@
 
 use std::borrow::Cow;
 
-use apisix_lua as lua;
-
 use super::compile::{Cmp, Condition, Const, LogicOp, Node};
 use super::error::EvalError;
+use super::lua;
 use super::value::{Context, Value};
 
 pub(super) fn eval(node: &Node, ctx: &dyn Context) -> Result<bool, EvalError> {

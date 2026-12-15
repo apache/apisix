@@ -17,14 +17,11 @@
 
 [package]
 name = "apisix-ip"
-description = "IP address matching of Apache APISIX, compatible with lua-resty-ipmatcher 0.6.1"
+description = "Standard IP address and CIDR network matching of Apache APISIX"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-
-[dependencies]
-apisix-lua = { path = "../lua" }
 
 [dev-dependencies]
 serde_json = "1"

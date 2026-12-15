@@ -18,11 +18,11 @@
 //! Compiling rules, as `new()` of lua-resty-expr 1.3.2 does.
 
 use apisix_ip::IpMatcher;
-use apisix_lua as lua;
 use regex::bytes::Regex;
 use serde_json::Value as Json;
 
 use super::error::CompileError;
+use super::lua;
 use super::pcre;
 use super::value::json_number;
 
@@ -285,9 +285,8 @@ fn ip_matcher(value: Option<&Json>) -> Result<IpMatcher, CompileError> {
     if entries.is_empty() {
         return Err(CompileError::InvalidIpAddress(None));
     }
-    // lua-resty-ipmatcher reads the entries in order, and raises a Lua error
-    // at the first one that is not a string, unless an entry before it is
-    // invalid.
+    // The entries are read in order: an invalid entry before the first one
+    // that is not a string is reported first, as in lua-resty-expr.
     let strings: Vec<&str> = entries.iter().map_while(|entry| entry.as_str()).collect();
     let matcher = IpMatcher::new(&strings).map_err(|err| match err {
         apisix_ip::Error::InvalidAddress(ip) => {

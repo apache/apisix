@@ -43,7 +43,8 @@ pub enum CompileError {
     /// An `ipmatch` condition has no address, or has one that is not an IPv4
     /// or IPv6 address (`Some(address)`).
     InvalidIpAddress(Option<String>),
-    /// An `ipmatch` address has the prefix length `nan`.
+    /// An `ipmatch` network has a prefix length that is not an integer from
+    /// 0 to 32, or to 128 for IPv6, without leading zeros.
     InvalidIpMask(String),
     /// A part of the rule has a JSON type that APISIX 3.x cannot use.
     UnexpectedType {
