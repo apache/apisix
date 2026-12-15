@@ -119,32 +119,32 @@ function _M.etcd_route(id, waf_conf, opts)
 end
 
 
--- Waits until the routes of this worker are those in etcd: a write reaches
--- the worker through its etcd watch, a while later on a slow machine.
-function _M.wait_routes()
-    local res = assert(core.etcd.get("/routes", true))
-    local want, n = {}, 0
-    for _, item in ipairs(res.body.list or {}) do
-        want[item.key] = item.modifiedIndex
-        n = n + 1
-    end
-    local routes = core.config.fetch_created_obj("/routes")
-    for _ = 1, 1000 do
-        local have, synced = 0, true
-        -- a deleted route leaves false in values
-        for i = 1, #routes.values do
-            local route = routes.values[i]
-            if route then
-                have = have + 1
-                synced = synced and want[route.key] == route.modifiedIndex
+-- Waits until no rule set of the configurations in this worker is being
+-- built, as an async build finishes a while after its configuration reaches
+-- the worker. Raises an error after timeout seconds, by default 1.5: with
+-- wait_config_sync() of lib.test_admin, inside the 5s a test block gets by
+-- default.
+function _M.wait_builds(timeout)
+    ngx.update_time()
+    local deadline = ngx.now() + (timeout or 1.5)
+    local prepared = package.loaded["apisix.plugins.coraza-waf.state"].prepared
+    while true do
+        local building
+        for _, p in pairs(prepared) do
+            if p.rule_set and p.rule_set.state == "building" then
+                building = true
+                break
             end
         end
-        if synced and have == n then
+        if not building then
             return
+        end
+        ngx.update_time()
+        if ngx.now() >= deadline then
+            error("the rule sets of this worker were not built")
         end
         ngx.sleep(0.01)
     end
-    error("the routes of this worker did not reach those in etcd")
 end
 
 
@@ -225,6 +225,19 @@ function _M.prepared(pattern)
         end
     end
     return refs
+end
+
+
+-- Whether a configuration table whose directives contain pattern is alive,
+-- from the state of the plugin. A route can have more than one such table
+-- (prepared() returns one of them), and each keeps the rule set alive.
+function _M.conf_alive(pattern)
+    for _, p in pairs(package.loaded["apisix.plugins.coraza-waf.state"].prepared) do
+        if p.directives and p.directives:find(pattern, 1, true) then
+            return true
+        end
+    end
+    return false
 end
 
 

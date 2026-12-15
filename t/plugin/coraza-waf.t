@@ -677,16 +677,18 @@ rule sets: 1
                 ngx.say(body)
                 return
             end
-            waf.wait_routes()
+            require("lib.test_admin").wait_config_sync("/routes")
+            waf.wait_builds()
             waf.full_gc()
             ngx.say("rule sets: ", waf.stats().rule_sets)
             local route2 = waf.prepared("SecArgumentsLimit 4200")
             t("/apisix/admin/routes/2", ngx.HTTP_DELETE)
-            waf.wait_routes()
+            require("lib.test_admin").wait_config_sync("/routes")
+            waf.wait_builds()
             waf.full_gc()
             -- the etcd watcher of APISIX can keep the configuration table of
             -- route 2 alive a while; the rule set must not outlive it
-            local conf_alive = route2.conf ~= nil
+            local conf_alive = waf.conf_alive("SecArgumentsLimit 4200")
             ngx.say("after the delete: rule set freed unless its configuration is alive: ",
                     conf_alive or route2.rule_set == nil,
                     ", rule sets: ", waf.stats().rule_sets == (conf_alive and 2 or 1))
@@ -727,7 +729,8 @@ after the delete: rule set freed unless its configuration is alive: true, rule s
                 ngx.say(body)
                 return
             end
-            waf.wait_routes()
+            require("lib.test_admin").wait_config_sync("/routes")
+            waf.wait_builds()
             waf.full_gc()
             ngx.say("rule sets: ", waf.stats().rule_sets)
             -- the merged route holds a copy of the service configuration,
@@ -1073,7 +1076,8 @@ coraza-waf: runtime_error: failed to read the request body file: gone
             local waf = require("lib.coraza_waf")
             -- written by another node: no test build of the Admin API
             waf.etcd_route(1, waf.distinct(4949))
-            ngx.sleep(0.5)
+            require("lib.test_admin").wait_config_sync("/routes")
+            waf.wait_builds()
             waf.full_gc()
             ngx.say("before a request: ", waf.stats().rule_sets)
             local res = waf.request("/hello")
@@ -1505,7 +1509,8 @@ plugin_attr:
                     return
                 end
             end
-            ngx.sleep(0.5)
+            require("lib.test_admin").wait_config_sync("/routes")
+            waf.wait_builds()
             waf.request("/hello")
             waf.request("/hello1")
             waf.full_gc()
@@ -1513,7 +1518,8 @@ plugin_attr:
             -- the configuration table of route 2 and its rule set
             local route2 = waf.prepared("SecArgumentsLimit 6402")
             t("/apisix/admin/routes/2", ngx.HTTP_DELETE)
-            ngx.sleep(0.5)
+            require("lib.test_admin").wait_config_sync("/routes")
+            waf.wait_builds()
             -- rebuilds the router, which caches the matched routes
             waf.request("/hello")
             waf.full_gc()
@@ -1521,7 +1527,7 @@ plugin_attr:
             -- route 2 alive a while (a stale stack slot of its coroutine, as
             -- it waits for the next event). The plugin must keep the rule set
             -- only as long as that table.
-            local conf_alive = route2.conf ~= nil
+            local conf_alive = waf.conf_alive("SecArgumentsLimit 6402")
             ngx.say("route 2 deleted: rule set freed unless its configuration is alive: ",
                     conf_alive or route2.rule_set == nil,
                     ", rule sets: ", waf.stats().rule_sets == (conf_alive and 2 or 1))
@@ -1722,7 +1728,7 @@ built: true
             waf.full_gc()
             -- the etcd watcher of APISIX can keep the configuration table of
             -- route 2 alive a while; the rule set must not outlive it
-            local conf_alive = route2.conf ~= nil
+            local conf_alive = waf.conf_alive("SecArgumentsLimit 6702")
             ngx.say("rule set freed unless its configuration is alive: ",
                     conf_alive or route2.rule_set == nil,
                     ", rule sets: ", waf.stats().rule_sets == (conf_alive and 3 or 2))
