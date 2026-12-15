@@ -638,3 +638,70 @@ X-Token: not-a-token
 --- response_body_like: failed to match pattern
 --- error_log
 req schema validation failed
+
+
+
+=== TEST 16: set routes whose oas-validator specs have a lookahead and another pattern
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+            local core = require("apisix.core")
+            local function spec(path, name, pattern)
+                return core.json.encode({
+                    openapi = "3.0.0",
+                    info = {title = "t", version = "1"},
+                    paths = {[path] = {get = {
+                        parameters = {{name = name, ["in"] = "query", required = true,
+                                       schema = {type = "string", pattern = pattern}}},
+                        responses = {["200"] = {description = "ok"}},
+                    }}},
+                })
+            end
+            for id, route in ipairs({
+                {uri = "/hello", spec = spec("/hello", "name", "^(?!admin)")},
+                {uri = "/hello1", spec = spec("/hello1", "id", "^[a-z]+$")},
+            }) do
+                local code, body = t('/apisix/admin/routes/' .. id, ngx.HTTP_PUT, {
+                    plugins = {["oas-validator"] = {spec = route.spec, verbose_errors = true}},
+                    upstream = {nodes = {["127.0.0.1:1980"] = 1}, type = "roundrobin"},
+                    uri = route.uri,
+                })
+                if code >= 300 then
+                    ngx.status = code
+                end
+                ngx.say(body)
+            end
+        }
+    }
+--- response_body
+passed
+passed
+
+
+
+=== TEST 17: a schema of the spec that only jsonschema compiles fails the requests
+--- request
+GET /hello?name=bob
+--- error_code: 400
+--- response_body_like: unsupported regex '\^\(\?!admin\)': lookahead assertions
+--- error_log
+error occurred while validating request
+
+
+
+=== TEST 18: apisix-jsonschema checks the parameters of the spec
+--- request
+GET /hello1?id=Bob1
+--- error_code: 400
+--- response_body_like: failed to match pattern \\"\^\[a-z\]\+\$\\" with \\"Bob1\\"
+--- error_log
+error occurred while validating request
+
+
+
+=== TEST 19: a request that matches the spec
+--- request
+GET /hello1?id=bob
+--- response_body
+hello1 world

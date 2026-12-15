@@ -18,7 +18,8 @@
 local core = require("apisix.core")
 local secret = require("apisix.secret")
 local plugin = require("apisix.plugin")
-local ov   = require("resty.openapi_validator")
+-- the library compiles the schemas of the spec with apisix-jsonschema
+local ov   = require("apisix.native.jsonschema").require_library("resty.openapi_validator")
 local http = require("resty.http")
 local ngx_req = ngx.req
 local ngx_md5 = ngx.md5

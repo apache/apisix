@@ -19,7 +19,9 @@
 -- `generate_validator(schema, opts)` compiles a schema, and returns a
 -- function that validates a value, `validator(value)`, and returns true, or
 -- false and a message. Validation inserts the defaults of the schema into
--- the value.
+-- the value. `require_library(name)` requires a library that requires
+-- jsonschema itself, such as lua-resty-openapi-validator, so that it
+-- validates with this module too.
 --
 -- `apisix.enable_rust_module` chooses the engine. When it is true, the
 -- default, the CLI loads ngx_http_apisix_rs_module, and schemas are compiled
@@ -48,6 +50,7 @@
 -- reads and the table does not hold; the checks that walk the table with
 -- pairs() do not see them. A schema with such a table is invalid.
 local require      = require
+local package_loaded = package.loaded
 local ffi          = require("ffi")
 local cjson        = require("cjson.safe")
 local new_tab      = require("table.new")
@@ -449,6 +452,49 @@ local function lua_generate_validator(schema, opts)
         custom = {skip_validation = require("apisix.secret").is_secret_ref}
     end
     return require("jsonschema").generate_validator(schema, custom)
+end
+
+
+-- What a library that requires jsonschema itself gets in its place.
+local library = {}
+
+
+function library.generate_validator(schema, opts)
+    if not rust_engine() then
+        return lua_generate_validator(schema, opts)
+    end
+    local ok, validator = pcall(rust_generate_validator, schema, opts)
+    if ok then
+        return validator
+    end
+    -- A schema that only jsonschema compiles, such as one with a lookahead
+    -- in a pattern, fails every value with the reason: a library that skips
+    -- the schemas it cannot compile would otherwise not check the values.
+    if pcall(lua_generate_validator, schema, opts) then
+        local err = validator
+        return function ()
+            return false, err
+        end
+    end
+    error(validator, 0)
+end
+
+
+--- Requires a library that requires jsonschema itself, such as
+-- lua-resty-openapi-validator, with this module in the place of jsonschema,
+-- so that its schemas are compiled and its values validated as those of
+-- core.schema are. A schema that only jsonschema compiles fails every value.
+-- @param name the name of the library
+-- @return the library
+function _M.require_library(name)
+    local saved = package_loaded.jsonschema
+    package_loaded.jsonschema = library
+    local ok, mod = pcall(require, name)
+    package_loaded.jsonschema = saved
+    if not ok then
+        error(mod, 0)
+    end
+    return mod
 end
 
 
