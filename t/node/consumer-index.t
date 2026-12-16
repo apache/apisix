@@ -258,3 +258,86 @@ GET /t
 passed
 --- no_error_log
 [error]
+
+
+
+=== TEST 4: apisix.lru.consumer.count sizes the cache of constructed consumers
+--- yaml_config
+apisix:
+  lru:
+    consumer:
+      count: 1
+deployment:
+  role: data_plane
+  role_data_plane:
+    config_provider: yaml
+--- apisix_yaml
+consumers:
+  - username: alice
+    plugins:
+      key-auth:
+        key: alice-key
+  - username: bob
+    plugins:
+      key-auth:
+        key: bob-key
+#END
+--- config
+    location /t {
+        content_by_lua_block {
+            local find = require("apisix.consumer").find_consumer
+            local alice = find("key-auth", "key", "alice-key")
+            assert(find("key-auth", "key", "alice-key") == alice)
+            assert(find("key-auth", "key", "bob-key").consumer_name == "bob")
+            -- Bob evicted Alice from a single-entry cache.
+            local rebuilt = find("key-auth", "key", "alice-key")
+            assert(rebuilt ~= alice and rebuilt.consumer_name == "alice")
+            ngx.say("passed")
+        }
+    }
+--- request
+GET /t
+--- response_body
+passed
+--- error_log
+consumer lrucache count: 1
+--- no_error_log
+[error]
+
+
+
+=== TEST 5: the cache of constructed consumers keeps 4096 entries by default
+--- yaml_config
+deployment:
+  role: data_plane
+  role_data_plane:
+    config_provider: yaml
+--- apisix_yaml
+consumers:
+  - username: alice
+    plugins:
+      key-auth:
+        key: alice-key
+  - username: bob
+    plugins:
+      key-auth:
+        key: bob-key
+#END
+--- config
+    location /t {
+        content_by_lua_block {
+            local find = require("apisix.consumer").find_consumer
+            local alice = find("key-auth", "key", "alice-key")
+            assert(find("key-auth", "key", "bob-key").consumer_name == "bob")
+            assert(find("key-auth", "key", "alice-key") == alice)
+            ngx.say("passed")
+        }
+    }
+--- request
+GET /t
+--- response_body
+passed
+--- error_log
+consumer lrucache count: 4096
+--- no_error_log
+[error]

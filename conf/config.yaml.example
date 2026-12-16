@@ -221,6 +221,11 @@ apisix:
       count: 512        # Cache size
       neg_ttl: 60       # Negative cache TTL
       neg_count: 512    # Negative cache size
+    consumer:
+      count: 4096       # Size of each per-worker cache of Consumer and Credential authentication
+                        # entries. Set it above the number of entries that carry auth plugins.
+                        # It also bounds the pending changes the lookup index applies
+                        # incrementally before it rebuilds.
 
   tracing: false                    # Enable comprehensive request lifecycle tracing (SSL/SNI, rewrite, access, header_filter, body_filter, and log).
                                     # When disabled, OpenTelemetry collects only a single span per request.

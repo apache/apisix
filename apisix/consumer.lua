@@ -40,10 +40,12 @@ local lrucache = core.lrucache.new({
     ttl = 300, count = 512
 })
 
--- Please calculate and set the value of the "consumers_count_for_lrucache"
--- variable based on the number of consumers in the current environment,
--- taking into account the appropriate adjustment coefficient.
-local consumers_count_for_lrucache = 4096
+local consumers_count_for_lrucache = core.table.try_read_attr(config_local.local_conf(),
+                                        "apisix", "lru", "consumer", "count")
+if not consumers_count_for_lrucache then
+    consumers_count_for_lrucache = 4096
+end
+core.log.info("consumer lrucache count: ", consumers_count_for_lrucache)
 
 local function remove_etcd_prefix(key)
     local prefix = ""
