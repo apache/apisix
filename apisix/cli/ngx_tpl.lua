@@ -584,7 +584,7 @@ http {
     {% end %}
     uninitialized_variable_warn off;
 
-    access_log {* http.access_log *} main buffer={* http.access_log_buffer or 16384 *} flush=3;
+    access_log {* http.access_log *} main buffer={* http.access_log_buffer or 16384 *} flush=3{% if http.access_log_if and http.access_log_if ~= "" then %} if={* http.access_log_if *}{% end %};
     {% end %}
     open_file_cache  max=1000 inactive=60;
     client_max_body_size {* http.client_max_body_size *};
@@ -885,15 +885,15 @@ http {
         http3 on;
         {% end %}
         {% for _, item in ipairs(node_listen) do %}
-        listen {* item.ip *}:{* item.port *} default_server {% if enable_reuseport then %} reuseport {% end %};
+        listen {* item.ip *}:{* item.port *} default_server {% if enable_reuseport then %} reuseport {% end %}{% if item.backlog then %} backlog={* item.backlog *}{% end %};
         {% end %}
         {% if ssl.enable then %}
         {% for _, item in ipairs(ssl.listen) do %}
         {% if item.enable_http3 then %}
         listen {* item.ip *}:{* item.port *} quic default_server {% if enable_reuseport then %} reuseport {% end %};
-        listen {* item.ip *}:{* item.port *} ssl default_server;
+        listen {* item.ip *}:{* item.port *} ssl default_server{% if item.backlog then %} backlog={* item.backlog *}{% end %};
         {% else %}
-        listen {* item.ip *}:{* item.port *} ssl default_server {% if enable_reuseport then %} reuseport {% end %};
+        listen {* item.ip *}:{* item.port *} ssl default_server {% if enable_reuseport then %} reuseport {% end %}{% if item.backlog then %} backlog={* item.backlog *}{% end %};
         {% end %}
         {% end %}
         {% end %}
