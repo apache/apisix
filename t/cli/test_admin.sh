@@ -288,6 +288,95 @@ fi
 
 echo "pass: show WARNING message if the user uses empty key"
 
+# auto-generate CSPRNG admin keys for empty admin entries, preserve explicit/viewer keys, and keep stable across reload
+git checkout conf/config.yaml
+
+cat > conf/config.yaml <<'EOF'
+deployment:
+  admin:
+    admin_key:
+      - name: admin-1
+        key: ""
+        role: admin
+      - name: admin-2
+        key: ""
+        role: admin
+      - name: admin-explicit
+        key: "explicit-cli-admin-key"
+        role: admin
+      - name: viewer-empty
+        key: ""
+        role: viewer
+EOF
+
+make init
+make run
+
+set +x
+gen_key_1=$(yq '.deployment.admin.admin_key[0].key' conf/config.yaml | sed 's/"//g')
+gen_key_2=$(yq '.deployment.admin.admin_key[1].key' conf/config.yaml | sed 's/"//g')
+explicit_key=$(yq '.deployment.admin.admin_key[2].key' conf/config.yaml | sed 's/"//g')
+viewer_key=$(yq '.deployment.admin.admin_key[3].key' conf/config.yaml | sed 's/"//g')
+
+if ! printf '%s\n' "$gen_key_1" | grep -Eq '^[0-9a-f]{32}$' || [ "$gen_key_1" = "00000000000000000000000000000000" ]; then
+    set -x
+    make stop
+    echo "failed: first auto-generated admin key is not a valid non-zero 32-char lowercase hex string"
+    exit 1
+fi
+
+if ! printf '%s\n' "$gen_key_2" | grep -Eq '^[0-9a-f]{32}$' || [ "$gen_key_2" = "00000000000000000000000000000000" ]; then
+    set -x
+    make stop
+    echo "failed: second auto-generated admin key is not a valid non-zero 32-char lowercase hex string"
+    exit 1
+fi
+
+if [ "$gen_key_1" = "$gen_key_2" ]; then
+    set -x
+    make stop
+    echo "failed: multiple auto-generated admin keys must be independently generated"
+    exit 1
+fi
+
+if [ "$explicit_key" != "explicit-cli-admin-key" ] || [ -n "$viewer_key" ]; then
+    set -x
+    make stop
+    echo "failed: explicit admin key or empty viewer key was unexpectedly modified"
+    exit 1
+fi
+
+code_1=$(curl -s -m 20 -o /dev/null -w "%{http_code}" http://127.0.0.1:9180/apisix/admin/routes -H "X-API-KEY: $gen_key_1")
+code_2=$(curl -s -m 20 -o /dev/null -w "%{http_code}" http://127.0.0.1:9180/apisix/admin/routes -H "X-API-KEY: $gen_key_2")
+code_explicit=$(curl -s -m 20 -o /dev/null -w "%{http_code}" http://127.0.0.1:9180/apisix/admin/routes -H "X-API-KEY: $explicit_key")
+set -x
+
+if [ "$code_1" != "200" ] || [ "$code_2" != "200" ] || [ "$code_explicit" != "200" ]; then
+    make stop
+    echo "failed: Admin API rejected generated or explicit admin key"
+    exit 1
+fi
+
+make reload
+
+set +x
+reloaded_key_1=$(yq '.deployment.admin.admin_key[0].key' conf/config.yaml | sed 's/"//g')
+reloaded_key_2=$(yq '.deployment.admin.admin_key[1].key' conf/config.yaml | sed 's/"//g')
+code_after_reload=$(curl -s -m 20 -o /dev/null -w "%{http_code}" http://127.0.0.1:9180/apisix/admin/routes -H "X-API-KEY: $reloaded_key_1")
+if [ "$reloaded_key_1" != "$gen_key_1" ] || [ "$reloaded_key_2" != "$gen_key_2" ] || [ "$code_after_reload" != "200" ]; then
+    unset gen_key_1 gen_key_2 explicit_key viewer_key reloaded_key_1 reloaded_key_2
+    set -x
+    make stop
+    echo "failed: auto-generated admin keys changed or stopped authenticating after reload"
+    exit 1
+fi
+unset gen_key_1 gen_key_2 explicit_key viewer_key reloaded_key_1 reloaded_key_2
+set -x
+
+make stop
+
+echo "pass: auto-generate CSPRNG admin keys and preserve explicit/viewer entries"
+
 # admin_listen set
 echo '
 deployment:
