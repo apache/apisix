@@ -468,63 +468,66 @@ OIDC session revocation store unavailable
 
 
 
-=== TEST 6: a logout that fails on a Redis write is reported, and a copy of the cookie can retry it
---- timeout: 60
+=== TEST 6: a logout that fails on a Redis write is reported in both fail modes, and a copy of the cookie can retry it
+--- timeout: 90
 --- config
     location /t {
         content_by_lua_block {
             local oidc = require("lib.oidc_revocation")
 
-            local prefix = "oidc:revocation:retry:"
-            local cookie, httpc, err = oidc.start(oidc.session(prefix, {
-                rolling_timeout = 20,
-                revocation_fail_mode = "closed",
-            }))
-            if err then
-                return oidc.fail(err)
-            end
-
-            local red = oidc.redis()
-            local allow_writes = oidc.writes(red)
-
-            -- past 75% of rolling_timeout, where a request refreshes the session
-            local refreshed_cookie, refresh_err = oidc.refresh(httpc, cookie, 16)
-            if refresh_err then
-                return oidc.fail(refresh_err)
-            end
-
-            -- two distinct cookies of one login, both valid
-            for _, login_cookie in ipairs({ cookie, refreshed_cookie }) do
-                if oidc.status(httpc, "/uri", login_cookie) ~= 200 then
-                    return oidc.fail("cookie rejected before logout")
+            for _, fail_mode in ipairs({ "closed", "open" }) do
+                local prefix = "oidc:revocation:retry:" .. fail_mode .. ":"
+                local cookie, httpc, err = oidc.start(oidc.session(prefix, {
+                    rolling_timeout = 20,
+                    revocation_fail_mode = fail_mode,
+                }))
+                if err then
+                    return oidc.fail(err)
                 end
+
+                local red = oidc.redis()
+                local allow_writes = oidc.writes(red)
+
+                -- past 75% of rolling_timeout, where a request refreshes the session
+                local refreshed_cookie, refresh_err = oidc.refresh(httpc, cookie, 16)
+                if refresh_err then
+                    return oidc.fail(refresh_err)
+                end
+
+                -- two distinct cookies of one login, both valid
+                for _, login_cookie in ipairs({ cookie, refreshed_cookie }) do
+                    if oidc.status(httpc, "/uri", login_cookie) ~= 200 then
+                        return oidc.fail("cookie rejected before logout")
+                    end
+                end
+
+                -- the first logout cannot write its marks
+                allow_writes(false)
+                local res, get_err = oidc.get(httpc, "/logout", cookie)
+                allow_writes(true)
+                if not res then
+                    return oidc.fail(get_err)
+                end
+                local first_status = res.status
+                local cookie_cleared = res.headers["Set-Cookie"] ~= nil
+                local marks_after_failure = oidc.marks(red, prefix)
+
+                -- the failed logout cleared the cookie, but this browser still has a copy
+                local retry_status = oidc.status(httpc, "/logout", cookie)
+
+                -- both cookies would still be valid if the retry had not revoked them
+                ngx.say(fail_mode, ": first=", first_status, " cleared=", tostring(cookie_cleared),
+                        " marks_after_failure=", marks_after_failure,
+                        " retry=", retry_status,
+                        " marks_after_retry_ok=", tostring(oidc.marks(red, prefix) >= 1),
+                        " cookie=", oidc.status(httpc, "/uri", cookie),
+                        " refreshed=", oidc.status(httpc, "/uri", refreshed_cookie))
             end
-
-            -- the first logout cannot write its marks
-            allow_writes(false)
-            local res, get_err = oidc.get(httpc, "/logout", cookie)
-            allow_writes(true)
-            if not res then
-                return oidc.fail(get_err)
-            end
-            local first_status = res.status
-            local cookie_cleared = res.headers["Set-Cookie"] ~= nil
-            local marks_after_failure = oidc.marks(red, prefix)
-
-            -- the failed logout cleared the cookie, but this browser still has a copy
-            local retry_status = oidc.status(httpc, "/logout", cookie)
-
-            -- both cookies would still be valid if the retry had not revoked them
-            ngx.say("first=", first_status, " cleared=", tostring(cookie_cleared),
-                    " marks_after_failure=", marks_after_failure,
-                    " retry=", retry_status,
-                    " marks_after_retry_ok=", tostring(oidc.marks(red, prefix) >= 1),
-                    " cookie=", oidc.status(httpc, "/uri", cookie),
-                    " refreshed=", oidc.status(httpc, "/uri", refreshed_cookie))
         }
     }
 --- response_body
-first=503 cleared=true marks_after_failure=0 retry=302 marks_after_retry_ok=true cookie=302 refreshed=302
+closed: first=503 cleared=true marks_after_failure=0 retry=302 marks_after_retry_ok=true cookie=302 refreshed=302
+open: first=503 cleared=true marks_after_failure=0 retry=302 marks_after_retry_ok=true cookie=302 refreshed=302
 --- error_log
 failed to destroy session
 
@@ -745,110 +748,51 @@ refreshed=200 logout=302 replayed=302 plain=0 hashed=1
 
 
 
-=== TEST 10: a refresh that cannot write to the revocation store is rejected in closed fail mode
---- timeout: 60
+=== TEST 10: a refresh that cannot write to the revocation store is rejected in closed fail mode and skipped in open fail mode
+--- timeout: 90
 --- config
     location /t {
         content_by_lua_block {
             local oidc = require("lib.oidc_revocation")
 
-            local cookie, httpc, err = oidc.start(oidc.session("oidc:revocation:refresh:", {
-                rolling_timeout = 20,
-                revocation_fail_mode = "closed",
-            }))
-            if err then
-                return oidc.fail(err)
+            for _, fail_mode in ipairs({ "closed", "open" }) do
+                local cookie, httpc, err = oidc.start(oidc.session("oidc:revocation:refresh:" .. fail_mode .. ":", {
+                    rolling_timeout = 20,
+                    revocation_fail_mode = fail_mode,
+                }))
+                if err then
+                    return oidc.fail(err)
+                end
+
+                local allow_writes = oidc.writes(oidc.redis())
+
+                -- past 75% of rolling_timeout, where a request refreshes the session, which
+                -- needs to write the record of the exchange
+                ngx.sleep(16)
+                allow_writes(false)
+                local res, get_err = oidc.get(httpc, "/uri", cookie)
+                allow_writes(true)
+                if not res then
+                    return oidc.fail(get_err)
+                end
+                local failed = res.status
+                local cookie_replaced = res.headers["Set-Cookie"] ~= nil
+
+                -- the browser kept its cookie, and the store works again
+                ngx.say(fail_mode, ": status=", failed, " cookie_replaced=", tostring(cookie_replaced),
+                        " retried=", oidc.status(httpc, "/uri", cookie))
             end
-
-            local allow_writes = oidc.writes(oidc.redis())
-
-            -- past 75% of rolling_timeout, where a request refreshes the session, which
-            -- needs to write the record of the exchange
-            ngx.sleep(16)
-            allow_writes(false)
-            local res, get_err = oidc.get(httpc, "/uri", cookie)
-            allow_writes(true)
-            if not res then
-                return oidc.fail(get_err)
-            end
-            local failed = res.status
-            local cookie_replaced = res.headers["Set-Cookie"] ~= nil
-
-            -- the browser kept its cookie, and the store works again
-            ngx.say("failed=", failed, " cookie_replaced=", tostring(cookie_replaced),
-                    " retried=", oidc.status(httpc, "/uri", cookie))
         }
     }
 --- response_body
-failed=503 cookie_replaced=false retried=200
+closed: status=503 cookie_replaced=false retried=200
+open: status=200 cookie_replaced=false retried=200
 --- error_log
 OIDC session revocation store unavailable
 
 
 
-=== TEST 11: a logout that fails on a Redis write is reported in open fail mode too
---- timeout: 60
---- config
-    location /t {
-        content_by_lua_block {
-            local oidc = require("lib.oidc_revocation")
-
-            local prefix = "oidc:revocation:open:"
-            local cookie, httpc, err = oidc.start(oidc.session(prefix, {
-                rolling_timeout = 20,
-                revocation_fail_mode = "open",
-            }))
-            if err then
-                return oidc.fail(err)
-            end
-
-            local red = oidc.redis()
-            local allow_writes = oidc.writes(red)
-
-            -- past 75% of rolling_timeout, where a request refreshes the session
-            local refreshed_cookie, refresh_err = oidc.refresh(httpc, cookie, 16)
-            if refresh_err then
-                return oidc.fail(refresh_err)
-            end
-
-            -- two distinct cookies of one login, both valid
-            for _, login_cookie in ipairs({ cookie, refreshed_cookie }) do
-                if oidc.status(httpc, "/uri", login_cookie) ~= 200 then
-                    return oidc.fail("cookie rejected before logout")
-                end
-            end
-
-            -- the first logout cannot write its marks
-            allow_writes(false)
-            local res, get_err = oidc.get(httpc, "/logout", cookie)
-            allow_writes(true)
-            if not res then
-                return oidc.fail(get_err)
-            end
-            local first_status = res.status
-            local cookie_cleared = res.headers["Set-Cookie"] ~= nil
-            local marks_after_failure = oidc.marks(red, prefix)
-
-            -- the failed logout cleared the cookie, but this browser still has a copy
-            local retry_status = oidc.status(httpc, "/logout", cookie)
-
-            -- both cookies would still be valid if the retry had not revoked them
-            ngx.say("first=", first_status, " cleared=", tostring(cookie_cleared),
-                    " marks_after_failure=", marks_after_failure,
-                    " retry=", retry_status,
-                    " marks_after_retry_ok=", tostring(oidc.marks(red, prefix) >= 1),
-                    " cookie=", oidc.status(httpc, "/uri", cookie),
-                    " refreshed=", oidc.status(httpc, "/uri", refreshed_cookie))
-        }
-    }
---- response_body
-first=503 cleared=true marks_after_failure=0 retry=302 marks_after_retry_ok=true cookie=302 refreshed=302
---- error_log
-failed to destroy session
-
-
-
-=== TEST 12: a login needs the revocation store to be writable, in both fail modes
+=== TEST 11: a login needs the revocation store to be writable, in both fail modes
 --- config
     location /t {
         content_by_lua_block {
@@ -881,46 +825,7 @@ OIDC session revocation store unavailable
 
 
 
-=== TEST 13: a refresh that cannot write to the revocation store is skipped in open fail mode
---- timeout: 60
---- config
-    location /t {
-        content_by_lua_block {
-            local oidc = require("lib.oidc_revocation")
-
-            local cookie, httpc, err = oidc.start(oidc.session("oidc:revocation:refresh-open:", {
-                rolling_timeout = 20,
-                revocation_fail_mode = "open",
-            }))
-            if err then
-                return oidc.fail(err)
-            end
-
-            local allow_writes = oidc.writes(oidc.redis())
-
-            -- past 75% of rolling_timeout, where a request refreshes the session, which
-            -- needs to write the record of the exchange
-            ngx.sleep(16)
-            allow_writes(false)
-            local res, get_err = oidc.get(httpc, "/uri", cookie)
-            allow_writes(true)
-            if not res then
-                return oidc.fail(get_err)
-            end
-            local failed = res.status
-            local cookie_replaced = res.headers["Set-Cookie"] ~= nil
-
-            -- the request went through and the browser kept its cookie, and the store works again
-            ngx.say("status=", failed, " cookie_replaced=", tostring(cookie_replaced),
-                    " retried=", oidc.status(httpc, "/uri", cookie))
-        }
-    }
---- response_body
-status=200 cookie_replaced=false retried=200
-
-
-
-=== TEST 14: stateful sessions with Redis down, and with Redis that rejects writes
+=== TEST 12: stateful sessions with Redis down, and with Redis that rejects writes
 --- timeout: 90
 --- config
     location /t {
