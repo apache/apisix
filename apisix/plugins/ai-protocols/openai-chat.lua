@@ -478,7 +478,23 @@ end
 
 
 function _M.is_error_event(event, data)
-    return type(data) == "table" and type(data.error) == "table"
+    if type(data) ~= "table" then
+        return false
+    end
+    if type(data.error) == "table" or type(data.error) == "string" then
+        return true
+    end
+    if type(data.choices) == "table" then
+        for _, choice in ipairs(data.choices) do
+            if type(choice) == "table" and type(choice.finish_reason) == "string" then
+                local trimmed = choice.finish_reason:match("^%s*(.-)%s*$")
+                if trimmed == "error" then
+                    return true
+                end
+            end
+        end
+    end
+    return false
 end
 
 

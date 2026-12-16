@@ -130,6 +130,46 @@ local function push_content_block_delta(events, idx, delta)
     }))
 end
 
+local function build_stream_error(err_obj)
+    local err_type = "api_error"
+    local err_msg = ""
+    if type(err_obj) == "table" then
+        if type(err_obj.type) == "string" and err_obj.type ~= "" then
+            err_type = err_obj.type
+        elseif type(err_obj.code) == "string" and err_obj.code ~= "" then
+            err_type = err_obj.code
+        end
+        if type(err_obj.message) == "string" then
+            err_msg = err_obj.message
+        end
+    elseif type(err_obj) == "string" then
+        err_msg = err_obj
+    end
+    if err_msg == "" then
+        err_msg = "upstream stream error"
+    end
+    return make_sse_event("error", {
+        type = "error",
+        error = {
+            type = err_type,
+            message = err_msg,
+        },
+    })
+end
+
+local function has_stream_error(openai_chunk, choice)
+    if type(openai_chunk.error) == "table" or type(openai_chunk.error) == "string" then
+        return true
+    end
+    if type(choice) == "table" and type(choice.finish_reason) == "string" then
+        local trimmed = choice.finish_reason:match("^%s*(.-)%s*$")
+        if trimmed == "error" then
+            return true
+        end
+    end
+    return false
+end
+
 local openai_stop_reason_map = {
     stop = "end_turn",
     length = "max_tokens",
@@ -826,6 +866,17 @@ local function openai_to_anthropic_sse(openai_chunk, state, tool_name_map)
     local events = {}
     local choice = openai_chunk.choices and openai_chunk.choices[1]
 
+    if state.errored then
+        return events
+    end
+    if has_stream_error(openai_chunk, choice) then
+        state.errored = true
+        state.is_done = true
+        state.pending_stop = false
+        state.pending_message_delta = nil
+        return { build_stream_error(openai_chunk.error) }
+    end
+
     -- If finish_reason was seen, we deferred message_delta+message_stop to allow
     -- a trailing usage-only chunk to be merged in. Flush now.
     if state.is_done then
@@ -1025,6 +1076,9 @@ end
 --- Convert parsed SSE events (from openai-chat adapter) to Anthropic format.
 function _M.convert_sse_events(parsed, ctx, state)
     if not parsed or parsed.type == "skip" then
+        return nil
+    end
+    if state and state.errored then
         return nil
     end
 
