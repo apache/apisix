@@ -302,3 +302,51 @@ failing read: nil true
 failing read: nil true
 after the first caller went away: value2
 reads: 2, waited less than a second: true
+
+
+
+=== TEST 6: concurrent reads of fields in one vault entry share one request, reused for a second
+--- config
+    location /t {
+        content_by_lua_block {
+            local secret = require("apisix.secret")
+            -- wait for the secret config to sync
+            ngx.sleep(0.5)
+
+            local dict = ngx.shared.mock_vault
+            local uris = {
+                "$secret://vault/pair/pair/cert",
+                "$secret://vault/pair/pair/key",
+                "$secret://vault/pair/pair/cert",
+                "$secret://vault/pair/pair/key",
+            }
+            local threads = {}
+            for i, uri in ipairs(uris) do
+                threads[i] = ngx.thread.spawn(secret.fetch_by_uri, uri)
+            end
+            local vals = {}
+            for i = 1, #uris do
+                local _, val = ngx.thread.wait(threads[i])
+                vals[i] = val
+            end
+
+            local t = require("lib.test_admin")
+            local name = dict:get("reads") % 2 == 0 and "mtls_client" or "mtls_server"
+            ngx.say("pair matches: ", vals[1] == t.read_file("t/certs/" .. name .. ".crt")
+                                     and vals[2] == t.read_file("t/certs/" .. name .. ".key")
+                                     and vals[3] == vals[1] and vals[4] == vals[2])
+            ngx.say("reads after concurrent fetches: ", dict:get("reads"))
+
+            secret.fetch_by_uri("$secret://vault/pair/pair/key")
+            ngx.say("reads within the ttl: ", dict:get("reads"))
+
+            ngx.sleep(1.1)
+            secret.fetch_by_uri("$secret://vault/pair/pair/key")
+            ngx.say("reads after the ttl: ", dict:get("reads"))
+        }
+    }
+--- response_body
+pair matches: true
+reads after concurrent fetches: 1
+reads within the ttl: 1
+reads after the ttl: 2
