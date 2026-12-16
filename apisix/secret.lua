@@ -190,6 +190,7 @@ _M.fetch_by_uri = fetch_by_uri_secret
 local CONTAINER_TTL = 1
 
 local function read_container(premature, lru, inflight, key, pending, read, ...)
+    pending.started = true
     local ok, val, err, extra = pcall(read, ...)
     if not ok then
         val, err, extra = nil, "failed to read secret container: " .. tostring(val), nil
@@ -214,14 +215,24 @@ end
 -- for its own read: a provider's timeout bounds each step of a request, not the
 -- request as a whole, so no fixed limit is shorter than a read that can still
 -- succeed.
+--
+-- Returns the cache, and a function that returns a container read still cached
+-- without reading it.
 function _M.new_container_cache()
     local lru = lru_new(64)
     local inflight = {}
 
-    return function (key, ver, read, ...)
+    local function cached(key, ver)
         local hit = lru:get(key)
         if hit and hit.ver == ver then
             return hit.val
+        end
+    end
+
+    return function (key, ver, read, ...)
+        local val = cached(key, ver)
+        if val ~= nil then
+            return val
         end
 
         local pending = inflight[key]
@@ -237,10 +248,18 @@ function _M.new_container_cache()
         end
 
         while not pending.done do
-            pending.sema:wait(60)
+            -- A timer that is due runs before a later wait times out, unless
+            -- nginx drops it (lua_max_running_timers, worker_connections), in
+            -- which case it never runs.
+            if not pending.sema:wait(1) and not pending.started then
+                if inflight[key] == pending then
+                    inflight[key] = nil
+                end
+                return read(...)
+            end
         end
         return pending.val, pending.err, pending.extra
-    end
+    end, cached
 end
 
 

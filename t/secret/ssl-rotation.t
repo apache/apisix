@@ -445,3 +445,46 @@ second pair matches: true
 --- response_body
 slow
 slow
+
+
+
+=== TEST 9: callers read directly when nginx drops the timer of the shared read
+--- config
+    location /t {
+        content_by_lua_block {
+            -- a timer that is queued but dropped by nginx before it runs
+            local loaded = package.loaded["apisix.secret"]
+            local timer_at = ngx.timer.at
+            package.loaded["apisix.secret"] = nil
+            ngx.timer.at = function() return true end
+            local cache = require("apisix.secret").new_container_cache()
+            ngx.timer.at = timer_at
+            package.loaded["apisix.secret"] = loaded
+
+            local reads = 0
+            local function read()
+                reads = reads + 1
+                return "value"
+            end
+
+            local start = ngx.now()
+            local threads = {}
+            for i = 1, 2 do
+                threads[i] = ngx.thread.spawn(cache, "dropped", "v", read)
+            end
+            for i = 1, 2 do
+                local _, val = ngx.thread.wait(threads[i])
+                ngx.say("waiter: ", val)
+            end
+            ngx.say("later caller: ", cache("dropped", "v", read))
+
+            ngx.update_time()
+            ngx.say("reads: ", reads, ", waited less than three seconds: ", ngx.now() - start < 3)
+        }
+    }
+--- response_body
+waiter: value
+waiter: value
+later caller: value
+reads: 3, waited less than three seconds: true
+--- timeout: 10

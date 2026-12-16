@@ -56,7 +56,7 @@ local _M = {
     schema = schema
 }
 
-local container_cache = secret.new_container_cache()
+local container_cache, cached_container = secret.new_container_cache()
 
 local function make_request_to_aws(conf, key)
     if not aws_instance then
@@ -113,6 +113,16 @@ local function make_request_to_aws(conf, key)
     return res.body.SecretString
 end
 
+-- A missing secret is cached like a value, so that the full-key probe of a
+-- name/field reference is shared and reused like any other read.
+local function read_secret(conf, key)
+    local res, err, not_found = make_request_to_aws(conf, key)
+    if not_found then
+        return {not_found = err}
+    end
+    return res, err
+end
+
 -- key is the aws secretId, optionally followed by a JSON field name.
 -- As AWS secret names may contain slashes, the boundary between the secret
 -- name and the field name is ambiguous. Try the longest possible secret name
@@ -125,14 +135,31 @@ function _M.get(conf, key)
         return nil, "can't find main key, key: " .. key
     end
 
+    -- Shorter names already read are taken before the longer names are probed,
+    -- so fields of one secret resolved one after another come from the same
+    -- read however long the probes take.
+    local cached = {}
+    local pos = rfind_char(key, '/')
+    while pos do
+        local name = sub(key, 1, pos - 1)
+        cached[name] = cached_container(name, conf)
+        pos = rfind_char(name, '/')
+    end
+
     local main_key = key
     local sub_key
     local last_err
     while true do
         core.log.info("main: ", main_key, sub_key and ", sub: " .. sub_key or "")
 
-        local res, err, not_found = container_cache(main_key, conf, make_request_to_aws,
-                                                    conf, main_key)
+        local res, err = cached[main_key]
+        if res == nil then
+            res, err = container_cache(main_key, conf, read_secret, conf, main_key)
+        end
+        local not_found = type(res) == "table"
+        if not_found then
+            res, err = nil, res.not_found
+        end
         if res then
             if not sub_key then
                 return res
