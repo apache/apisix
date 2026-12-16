@@ -62,13 +62,7 @@ end
 
 
 local function newer(a, b)
-    if a.modifiedIndex ~= b.modifiedIndex then
-        return a.modifiedIndex > b.modifiedIndex
-    end
-
-    -- Entries in a YAML snapshot often share a revision. Keep the last
-    -- loaded entry first when there is no newer revision to distinguish them.
-    return a.position > b.position
+    return (tonumber(a.modifiedIndex) or 0) > (tonumber(b.modifiedIndex) or 0)
 end
 
 
@@ -86,13 +80,7 @@ local function refresh_candidates(source, bucket, key)
     local candidates = {}
     for _, id in ipairs(ids) do
         if bucket.by_id[id] == key then
-            local position = source.values_hash[id]
-            local item = source.values[position]
-            candidates[#candidates + 1] = {
-                id = id,
-                modifiedIndex = tonumber(item.modifiedIndex) or 0,
-                position = position,
-            }
+            candidates[#candidates + 1] = source:get(id)
         end
     end
 
@@ -102,8 +90,8 @@ local function refresh_candidates(source, bucket, key)
     end
 
     sort(candidates, newer)
-    for i, candidate in ipairs(candidates) do
-        ids[i] = candidate.id
+    for i, item in ipairs(candidates) do
+        ids[i] = item.value.id
     end
     for i = #ids, #candidates + 1, -1 do
         ids[i] = nil

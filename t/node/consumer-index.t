@@ -36,19 +36,19 @@ __DATA__
             end
             local source = {
                 values = {item("b", "same", "10"), item("a", "same", "9")},
-                values_hash = {b = 1, a = 2},
                 conf_version = 1,
             }
+            local slots = {b = 1, a = 2}
             local reads = 0
             function source:get(id)
                 reads = reads + 1
-                return self.values[self.values_hash[id]]
+                return self.values[slots[id]]
             end
 
             local consumer_index = require("apisix.consumer_index")
             local index = consumer_index.new(source, 1)
             local function change(id, key, revision)
-                source.values[source.values_hash[id]] = item(id, key, revision)
+                source.values[slots[id]] = item(id, key, revision)
                 source.conf_version = source.conf_version + 1
                 consumer_index.changed(index, id)
             end
@@ -60,24 +60,38 @@ __DATA__
             assert(table.concat(lookup("same"), ",") == "b,a")
             change("a", "same", 11)
             assert(table.concat(lookup("same"), ",") == "a,b")
+            change("a", "other")
+            assert(lookup("same")[1] == "b")
+
+            -- Read only the final value for a repeated ID.
             local before = reads
             change("a", "transient")
             change("a", "new")
-            assert(lookup("same")[1] == "b")
+            assert(not lookup("other"))
             assert(not lookup("transient"))
             assert(lookup("new")[1] == "a" and reads == before + 1)
 
-            -- Equal revisions retain the previous last-loaded-wins rule.
-            change("a", "again", 14)
+            -- Two distinct changes exceed the limit and rebuild from the snapshot.
+            change("a", "first", 14)
             change("b", "again", 14)
-            assert(table.concat(lookup("again"), ",") == "a,b" and reads == before + 1)
+            assert(lookup("first")[1] == "a" and reads == before + 1)
+
+            -- A tie keeps both IDs without prescribing their order.
+            change("a", "again", 14)
+            local tied = table.concat(lookup("again"), ",")
+            assert(tied == "a,b" or tied == "b,a")
+            change("a", "again")
+            assert(table.concat(lookup("again"), ",") == "b,a")
+            change("b", "again")
+            tied = table.concat(lookup("again"), ",")
+            assert(tied == "a,b" or tied == "b,a")
             change("a", "$ENV://INDEX_TEST")
             local _, count = lookup("again")
             assert(count == nil)
             change("a", "literal")
             assert(lookup("again")[1] == "b")
 
-            source.values, source.values_hash = {}, {}
+            source.values, slots = {}, {}
             local ids, remaining = lookup("again")
             assert(not ids and remaining == 0)
             ngx.say("passed")
