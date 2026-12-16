@@ -14,8 +14,9 @@
 -- See the License for the specific language governing permissions and
 -- limitations under the License.
 --
-local secret = require("apisix.secret")
+local secret_keys = require("apisix.consumer_secret_keys")
 local ipairs = ipairs
+local next = next
 local pairs = pairs
 local sort = table.sort
 local tonumber = tonumber
@@ -100,13 +101,6 @@ end
 
 
 local function add_key(bucket, id, key)
-    bucket.by_id[id] = key
-    bucket.count = bucket.count + 1
-    if secret.is_secret_ref(key) then
-        bucket.refs = bucket.refs + 1
-        return
-    end
-
     local ids = bucket.by_key[key] or {}
     bucket.by_key[key] = ids
     ids[#ids + 1] = id
@@ -127,14 +121,16 @@ local function update_key(bucket, id, key)
         return
     end
 
-    if old then
-        bucket.by_id[id] = nil
+    -- An unresolved reference (false) still counts as a configured entry.
+    -- Only a deletion (nil) removes the ID from the index.
+    bucket.by_id[id] = key
+    if old == nil then
+        bucket.count = bucket.count + 1
+    elseif key == nil then
         bucket.count = bucket.count - 1
-        if secret.is_secret_ref(old) then
-            bucket.refs = bucket.refs - 1
-        else
-            bucket.touched[old] = true
-        end
+    end
+    if old then
+        bucket.touched[old] = true
     end
     if key then
         add_key(bucket, id, key)
@@ -147,7 +143,7 @@ local function update_entry(index, id, item)
     for name, bucket in pairs(index.buckets) do
         local conf = plugins and plugins[name]
         local key = conf and conf[_M.fields[name]] or nil
-        update_key(bucket, id, key)
+        update_key(bucket, id, secret_keys.track(bucket, id, key))
     end
 end
 
@@ -155,7 +151,7 @@ end
 local function rebuild(index)
     index.buckets = {}
     for name in pairs(_M.fields) do
-        index.buckets[name] = {by_key = {}, by_id = {}, count = 0, refs = 0, touched = {}}
+        index.buckets[name] = {by_key = {}, by_id = {}, count = 0, generation = 0, touched = {}}
     end
     for _, item in ipairs(index.source.values or {}) do
         if item and item.value.plugins then
@@ -172,6 +168,15 @@ local function apply_pending(index)
 end
 
 
+local function finish_changes(source, bucket)
+    -- Process each affected key once, even when several IDs changed together.
+    for key in pairs(bucket.touched) do
+        refresh_candidates(source, bucket, key)
+    end
+    bucket.touched = {}
+end
+
+
 local function sync(index)
     local source = index.source
     if index.buckets and index.values == source.values and index.version == source.conf_version then
@@ -184,12 +189,8 @@ local function sync(index)
         apply_pending(index)
     end
 
-    -- Process each affected key once, even when several IDs changed together.
     for _, bucket in pairs(index.buckets) do
-        for key in pairs(bucket.touched) do
-            refresh_candidates(source, bucket, key)
-        end
-        bucket.touched = {}
+        finish_changes(source, bucket)
     end
 
     index.version = source.conf_version
@@ -199,16 +200,52 @@ local function sync(index)
 end
 
 
+local function refresh_keys(index, name, bucket)
+    local state = bucket.secrets
+    local ok, changed = secret_keys.refresh(state)
+    if not changed then
+        return ok
+    end
+
+    -- Providers may yield. Sync first so only IDs still referencing the URI
+    -- receive its value. A replacement snapshot needs its own refresh.
+    sync(index)
+    if index.buckets[name] ~= bucket or bucket.secrets ~= state then
+        return false
+    end
+    for _, record in ipairs(changed) do
+        for id in pairs(record.ids) do
+            update_key(bucket, id, record.key)
+        end
+    end
+    if #changed > 0 then
+        finish_changes(index.source, bucket)
+        bucket.generation = bucket.generation + 1
+    end
+    return not next(state.pending)
+end
+
+
 function _M.lookup(index, name, key)
     sync(index)
 
+    -- A reference can resolve to the same value as a literal key, so refresh
+    -- it before a hit as well as a miss.
     local bucket = index.buckets[name]
-    -- A reference can resolve to any literal key, including a duplicate.
-    -- Delegate the entire plugin to the existing map in that case.
-    if bucket.refs > 0 then
+    if bucket.secrets and not refresh_keys(index, name, bucket) then
         return nil, nil
     end
-    return bucket.by_key[key], bucket.count
+    return bucket.by_key[key], bucket.count, bucket.generation
+end
+
+
+function _M.key(index, name, id)
+    return index.buckets[name].by_id[id]
+end
+
+
+function _M.current(index, name, generation)
+    return index.buckets and index.buckets[name].generation == generation
 end
 
 

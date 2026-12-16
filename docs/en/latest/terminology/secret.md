@@ -52,7 +52,9 @@ Secret references (`$secret://...`, `$env://...`, `$ENV://...`) can be used in t
 - **SSL certificates**: The `cert`, `key`, `certs`, and `keys` fields in SSL resources. Secret references are resolved during TLS handshake, including stream (L4) TLS mode.
 - **Consumer auth configurations**: Any string field in a Consumer or Credential authentication plugin configuration. APISIX skips an entry if a reference in its authentication configuration cannot be resolved.
 
-For `key-auth` (`key`), `basic-auth` (`username`), `hmac-auth` (`key_id`), and `jwt-auth` (`key`), APISIX indexes literal lookup keys. For example, when all `basic-auth` usernames are literal, APISIX looks up the username first and resolves the matching password through the Secret cache. An unknown username does not trigger a password lookup. If any lookup key for a plugin is a Secret reference, APISIX resolves references when building that plugin's full lookup table.
+For `key-auth` (`key`), `basic-auth` (`username`), `hmac-auth` (`key_id`), and `jwt-auth` (`key`), each worker indexes literal and resolved lookup keys together per plugin. APISIX resolves other fields through the Secret cache only for matching candidates. For example, an unknown `basic-auth` username does not trigger a password lookup.
+
+Before matching a request, the worker resolves new and expired lookup key references for that plugin, once per distinct URI. The first lookup after a rebuild or a Secret manager configuration change can wait for multiple provider calls, even for a literal key. If a value changes at the provider, the first lookup after `apisix.lru.secret.ttl` seconds refreshes the key. A failed refresh removes the old key for that reference. APISIX retries after `apisix.lru.secret.neg_ttl` seconds or when the Secret manager configuration changes.
 
 :::tip
 

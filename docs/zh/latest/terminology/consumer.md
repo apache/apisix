@@ -61,7 +61,7 @@ Consumer 可以配置插件，也可以引用 Consumer Group 以共享插件配�
 
 在 APISIX 中启用的认证插件可以配置在 Consumer 上，例如 `basic-auth`、`hmac-auth`、`jwt-auth`、`key-auth`、`ldap-auth` 和 `wolf-rbac`。
 
-请确保 Consumer 和 Credential 之间的查找键唯一。如果[明文查找键索引](./secret.md#支持范围)中出现重复键，APISIX 会优先尝试 `modifiedIndex` 最大的记录。即使查找键保持不变，更新记录也可能改变匹配到的 Consumer。Credential 使用自身的版本号。缺失的版本号按 0 处理，版本号相同的记录不保证先后顺序。
+请确保 Consumer 和 Credential 之间的查找键唯一。如果[同一索引](./secret.md#支持范围)中出现重复键，包括密钥引用解析后产生的重复键，APISIX 会优先尝试 `modifiedIndex` 最大的记录。即使查找键保持不变，更新记录也可能改变匹配到的 Consumer。Credential 使用自身的版本号。缺失的版本号按 0 处理，版本号相同的记录不保证先后顺序。
 
 你可以参考 [key-auth](../plugins/key-auth.md) 认证授权插件的调用逻辑，进一步理解 Consumer 概念和使用。
 

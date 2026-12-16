@@ -280,11 +280,17 @@ local function get_by_id(name, id)
         return consumer
     end
 
-    -- Resolve only this candidate. The shared secret cache owns expiry,
-    -- negative caching and invalidation on changes to /secrets.
+    -- Use the exact key that selected this candidate. Only the other fields
+    -- need to go through the shared secret cache.
     local _, version = secret.secrets()
     local resolved = core.table.clone(consumer)
-    resolved.auth_conf = secret.fetch_secrets(consumer.auth_conf, true)
+    local auth = consumer.auth_conf
+    local field = consumer_index.fields[name]
+    if secret.is_secret_ref(auth[field]) then
+        auth = core.table.clone(auth)
+        auth[field] = consumer_index.key(index, name, id)
+    end
+    resolved.auth_conf = secret.fetch_secrets(auth, true)
     local _, current = secret.secrets()
     if current ~= version then
         return nil, true
@@ -299,9 +305,12 @@ end
 
 
 local function find_indexed(name, key_value, retry)
-    local ids, count = consumer_index.lookup(index, name, key_value)
+    local ids, count, generation = consumer_index.lookup(index, name, key_value)
     if not count then
-        return nil, nil, nil
+        if retry then
+            return find_indexed(name, key_value, false)
+        end
+        return nil, nil, "Consumer key refresh interrupted"
     end
     local obj = plugin.get(name)
     if count == 0 or not obj or obj.type ~= "auth" then
@@ -314,7 +323,8 @@ local function find_indexed(name, key_value, retry)
             local consumer, changed = get_by_id(name, id)
             -- A secret provider may yield across a watch update. Repeat the
             -- lookup once using the new order and the new configuration.
-            if changed or conf.conf_version ~= consumers.conf_version then
+            if changed or conf.conf_version ~= consumers.conf_version
+                   or not consumer_index.current(index, name, generation) then
                 if retry then
                     return find_indexed(name, key_value, false)
                 end
@@ -331,10 +341,7 @@ end
 
 function _M.find_consumer(plugin_name, key, key_value)
     if index and key and consumer_index.fields[plugin_name] == key then
-        local consumer, conf, err = find_indexed(plugin_name, key_value, true)
-        if conf or err then
-            return consumer, conf, err
-        end
+        return find_indexed(plugin_name, key_value, true)
     end
 
     local consumer_conf = _M.plugin(plugin_name)
@@ -348,7 +355,7 @@ end
 
 -- The auth plugins below match the consumer by a unique key attribute, which is
 -- the attribute that find_consumer() is called with at runtime. Duplicate
--- keys make the runtime matching ambiguous. The literal-key index prefers
+-- keys make the runtime matching ambiguous. The incremental index prefers
 -- the most recently modified valid entry. The full map uses load order.
 local plugin_unique_key_attrs = core.table.clone(consumer_index.fields)
 plugin_unique_key_attrs["ldap-auth"] = "user_dn"
