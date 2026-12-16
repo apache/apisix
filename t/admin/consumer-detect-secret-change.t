@@ -186,9 +186,9 @@ qr/{\"message\":\"Missing API key in request\"}/, qr/{\"message\":\"Invalid API 
 --- pipelined_requests eval
 ["GET /hello", "GET /t", "GET /hello", "GET /hello", "GET /hello"]
 --- more_headers eval
-["apikey: vjm6BXK", "", "apikey: vjm6BXK", "apikey: Tq8rWnB", "apikey: tom-key"]
+["apikey: vjm6BXK", "", "apikey: tom-key", "apikey: vjm6BXK", "apikey: Tq8rWnB"]
 --- error_code eval
-[200, 200, 200, 401, 200]
+[200, 200, 200, 200, 401]
 --- response_body eval
-[qr/hello world/, qr/passed/, qr/hello world/,
-qr/{\"message\":\"Invalid API key in request\"}/, qr/hello world/]
+[qr/hello world/, qr/passed/, qr/hello world/, qr/hello world/,
+qr/{\"message\":\"Invalid API key in request\"}/]
