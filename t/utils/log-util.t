@@ -291,12 +291,32 @@ pushed_count: 0
 
 
 
-=== TEST 4: route with http-logger and non-matching match does not fail log phase or send a log
+=== TEST 4: route with http-logger and non-matching match only sends the matching request log
+--- http_config
+    lua_shared_dict log_receiver 1m;
 --- config
+    location = /log-receiver {
+        content_by_lua_block {
+            ngx.req.read_body()
+            local json = require("toolkit.json")
+            local payload = json.decode(ngx.req.get_body_data())
+            local list = payload[1] and payload or { payload }
+            local dict = ngx.shared.log_receiver
+            for _, entry in ipairs(list) do
+                dict:incr("count", 1, 0)
+                local prev = dict:get("req_ids")
+                local req_id = tostring(entry.req_id or "")
+                dict:set("req_ids", prev and (prev .. "," .. req_id) or req_id)
+            end
+            ngx.say("ok")
+        }
+    }
     location /t {
         content_by_lua_block {
             local http = require("resty.http")
             local t = require("lib.test_admin").test
+            local dict = ngx.shared.log_receiver
+            dict:flush_all()
 
             local code, body = t('/apisix/admin/routes/1', ngx.HTTP_PUT, {
                 uri = "/hello",
@@ -308,12 +328,13 @@ pushed_count: 0
                 },
                 plugins = {
                     ["http-logger"] = {
-                        uri = "http://127.0.0.1:1980/log",
+                        uri = "http://127.0.0.1:" .. ngx.var.server_port .. "/log-receiver",
                         batch_max_size = 1,
                         match = {
                             { { "arg_log", "==", "yes" } },
                         },
                         log_format_extra = {
+                            req_id = "$http_x_req_id",
                             custom_host = "$host",
                         },
                     }
@@ -326,28 +347,33 @@ pushed_count: 0
             end
 
             local base = "http://127.0.0.1:" .. ngx.var.server_port
-            local res, err = http.new():request_uri(base .. "/hello?log=no")
+            local res, err = http.new():request_uri(base .. "/hello?log=no", {
+                headers = {
+                    ["X-Req-Id"] = "req-log-no",
+                },
+            })
             if not res or res.status ~= 200 then
                 ngx.say("non-matching request failed: ", err or res.status)
                 return
             end
-            res, err = http.new():request_uri(base .. "/hello?log=yes")
+            res, err = http.new():request_uri(base .. "/hello?log=yes", {
+                headers = {
+                    ["X-Req-Id"] = "req-log-yes",
+                },
+            })
             if not res or res.status ~= 200 then
                 ngx.say("matching request failed: ", err or res.status)
                 return
             end
             ngx.sleep(1)
-            ngx.say("done")
+            ngx.say("received_count: ", dict:get("count") or 0)
+            ngx.say("received_ids: ", dict:get("req_ids") or "")
         }
     }
 --- response_body
-done
---- error_log
-request log:
+received_count: 1
+received_ids: req-log-yes
 --- no_error_log
+[error]
 failed to run log_by_lua
---- grep_error_log eval
-qr/request log:/
---- grep_error_log_out
-request log:
 --- timeout: 10
