@@ -1308,3 +1308,142 @@ successfully processed the entries
 successfully processed the entries
 successfully processed the entries
 --- timeout: 10
+
+
+
+=== TEST 31: a route on Elasticsearch 6 whose first bulk response returns 200 without `errors`
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+            local code, body = t('/apisix/admin/routes/1', ngx.HTTP_PUT, {
+                uri = "/hello",
+                upstream = {
+                    type = "roundrobin",
+                    nodes = {
+                        ["127.0.0.1:1980"] = 1
+                    }
+                },
+                plugins = {
+                    ["elasticsearch-logger"] = {
+                        endpoint_addrs = {"http://127.0.0.1:1984/es6-unconfirmed-bulk"},
+                        field = {
+                            index = "services"
+                        },
+                        auth = {
+                            username = "elastic",
+                            password = "123456"
+                        },
+                        batch_max_size = 1,
+                    }
+                }
+            })
+            if code >= 300 then
+                ngx.status = code
+                ngx.say(body)
+                return
+            end
+
+            ngx.say("passed")
+        }
+    }
+--- response_body
+passed
+
+
+
+=== TEST 32: a 200 bulk response without `errors == false` keeps probing, and `_type` resumes after recovery
+--- http_config
+    lua_shared_dict es_probe_test 1m;
+--- config
+    location = /es6-unconfirmed-bulk {
+        access_by_lua_block {
+            local dict = ngx.shared.es_probe_test
+            local n = dict:incr("unconfirmed_probes", 1, 0)
+            if n == 1 then
+                ngx.status = 503
+                ngx.say("temporarily unavailable")
+                return ngx.exit(ngx.HTTP_OK)
+            end
+        }
+        proxy_pass http://127.0.0.1:9501/;
+    }
+    location = /es6-unconfirmed-bulk/_bulk {
+        access_by_lua_block {
+            ngx.req.read_body()
+            local body = ngx.req.get_body_data() or ""
+            local action_line = body:match("^([^\n]+)") or "{}"
+            local dict = ngx.shared.es_probe_test
+            local n = dict:incr("unconfirmed_bulks", 1, 0)
+            dict:set("bulk_action_" .. n, action_line)
+            if n == 1 then
+                ngx.header["Content-Type"] = "application/json"
+                ngx.say("{}")
+                return ngx.exit(ngx.HTTP_OK)
+            end
+        }
+        proxy_pass http://127.0.0.1:9501/_bulk;
+    }
+    location /t {
+        content_by_lua_block {
+            local http = require("resty.http")
+            local json = require("toolkit.json")
+            local uri = "http://127.0.0.1:" .. ngx.var.server_port .. "/hello"
+            local dict = ngx.shared.es_probe_test
+
+            -- 1st request: initial probe returns 503; bulk returns 200 with `{}` (no `errors` field)
+            local res, err = http.new():request_uri(uri)
+            if not res or res.status ~= 200 then
+                ngx.say("request 1 failed: ", err or res.status)
+                return
+            end
+            ngx.sleep(1.2)
+
+            -- 2nd request after backoff: probe retries and discovers ES 6, restoring `_type`
+            res, err = http.new():request_uri(uri)
+            if not res or res.status ~= 200 then
+                ngx.say("request 2 failed: ", err or res.status)
+                return
+            end
+            ngx.sleep(0.8)
+
+            -- 3rd request: uses cached ES 6 version without probing again and keeps `_type`
+            res, err = http.new():request_uri(uri)
+            if not res or res.status ~= 200 then
+                ngx.say("request 3 failed: ", err or res.status)
+                return
+            end
+            ngx.sleep(0.8)
+
+            local function action_type(idx)
+                local raw = dict:get("bulk_action_" .. idx)
+                if not raw then
+                    return "missing"
+                end
+                local decoded = json.decode(raw)
+                return tostring(decoded and decoded.index and decoded.index._type)
+            end
+
+            ngx.say("probes_total: ", dict:get("unconfirmed_probes") or 0)
+            ngx.say("bulks_total: ", dict:get("unconfirmed_bulks") or 0)
+            ngx.say("bulk_1_type: ", action_type(1))
+            ngx.say("bulk_2_type: ", action_type(2))
+            ngx.say("bulk_3_type: ", action_type(3))
+        }
+    }
+--- response_body
+probes_total: 2
+bulks_total: 3
+bulk_1_type: nil
+bulk_2_type: _doc
+bulk_3_type: _doc
+--- grep_error_log eval
+qr/failed to get Elasticsearch version|successfully processed the entries/
+--- grep_error_log_out
+failed to get Elasticsearch version
+successfully processed the entries
+successfully processed the entries
+successfully processed the entries
+--- no_error_log
+failed to process entries
+--- timeout: 12

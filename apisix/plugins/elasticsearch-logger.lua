@@ -406,9 +406,9 @@ local function send_to_elasticsearch(conf, entries)
 
     if conf._es_version == nil and conf._es_version_probe ~= nil then
         local resp_body = resp.body and core.json.decode(resp.body)
-        if not (type(resp_body) == "table" and resp_body.errors == true) then
-            -- The cluster accepted a bulk request without `_type`, so it does not
-            -- need Elasticsearch 5/6 handling; stop retrying failed version probes.
+        if type(resp_body) == "table" and resp_body.errors == false then
+            -- The cluster confirmed a bulk write without `_type` (`errors == false`),
+            -- so it does not need Elasticsearch 5/6 handling; stop retrying failed probes.
             set_runtime_state(conf, "_es_version", false)
             set_runtime_state(conf, "_es_version_probe", nil)
         end
