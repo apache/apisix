@@ -715,15 +715,11 @@ local function resolve_upstream_client_cert(api_ctx)
     core.log.info("matched upstream client ssl object, id: ", cert_id,
                   ", type: ", upstream_ssl.type)
 
-    -- avoid the per-request deepcopy done by fetch_secrets when the ssl object
-    -- holds plain cert/key
-    if apisix_secret.has_secret_ref(upstream_ssl) then
-        local err
-        upstream_ssl, err = apisix_secret.fetch_ssl_secrets(upstream_ssl)
-        if not upstream_ssl then
-            core.log.error("failed to get ssl cert: ", err)
-            return false
-        end
+    local err
+    upstream_ssl, err = apisix_secret.fetch_ssl_secrets(upstream_ssl)
+    if not upstream_ssl then
+        core.log.error("failed to get ssl cert: ", err)
+        return false
     end
 
     api_ctx.upstream_ssl = upstream_ssl

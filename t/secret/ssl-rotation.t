@@ -37,6 +37,17 @@ add_block_preprocessor(sub {
     server {
         listen 18200;
 
+        # the same path under another prefix, as a second config sees it
+        location /v1/kv/other/pair {
+            content_by_lua_block {
+                ngx.shared.mock_vault:incr("other_reads", 1, 0)
+                ngx.say(require("toolkit.json").encode({data = {
+                    cert = "other-cert",
+                    key = "other-key",
+                }}))
+            }
+        }
+
         # a second pair in its own entry, read slowly
         location /v1/kv/apisix/pair/ecdsa {
             content_by_lua_block {
@@ -222,9 +233,8 @@ successfully refresh stale obj for key
             dict:set("pinned", 0)
             require("apisix.secret").fetch_secrets({key = "$secret://vault/pair/pair/key"}, true)
 
-            -- rotate, and outlive the short-lived copy of the vault entry
+            -- rotate
             dict:set("pinned", 1)
-            ngx.sleep(1.5)
 
             local sock = ngx.socket.tcp()
             sock:settimeout(2000)
@@ -301,7 +311,7 @@ successfully refresh stale obj for key
             local start = ngx.now()
             local threads = {}
             for i = 1, 3 do
-                threads[i] = ngx.thread.spawn(cache, "failing", "v", failing_read)
+                threads[i] = ngx.thread.spawn(cache, "failing", "v", nil, failing_read)
             end
             for i = 1, 3 do
                 local _, val, err = ngx.thread.wait(threads[i])
@@ -309,8 +319,8 @@ successfully refresh stale obj for key
             end
 
             -- the first caller is killed while the read is in flight
-            local first = ngx.thread.spawn(cache, "slow", "v", slow_read)
-            local second = ngx.thread.spawn(cache, "slow", "v", slow_read)
+            local first = ngx.thread.spawn(cache, "slow", "v", nil, slow_read)
+            local second = ngx.thread.spawn(cache, "slow", "v", nil, slow_read)
             ngx.thread.kill(first)
             local _, val = ngx.thread.wait(second)
             ngx.say("after the first caller went away: ", val)
@@ -328,7 +338,7 @@ reads: 2, waited less than a second: true
 
 
 
-=== TEST 6: concurrent reads of fields in one vault entry share one request, reused for a second
+=== TEST 6: concurrent reads of fields in one vault entry share one request, and a completed read is not reused
 --- config
     location /t {
         content_by_lua_block {
@@ -361,18 +371,13 @@ reads: 2, waited less than a second: true
             ngx.say("reads after concurrent fetches: ", dict:get("reads"))
 
             secret.fetch_by_uri("$secret://vault/pair/pair/key")
-            ngx.say("reads within the ttl: ", dict:get("reads"))
-
-            ngx.sleep(1.1)
-            secret.fetch_by_uri("$secret://vault/pair/pair/key")
-            ngx.say("reads after the ttl: ", dict:get("reads"))
+            ngx.say("reads after a later fetch: ", dict:get("reads"))
         }
     }
 --- response_body
 pair matches: true
 reads after concurrent fetches: 1
-reads within the ttl: 1
-reads after the ttl: 2
+reads after a later fetch: 2
 
 
 
@@ -470,13 +475,13 @@ slow
             local start = ngx.now()
             local threads = {}
             for i = 1, 2 do
-                threads[i] = ngx.thread.spawn(cache, "dropped", "v", read)
+                threads[i] = ngx.thread.spawn(cache, "dropped", "v", nil, read)
             end
             for i = 1, 2 do
                 local _, val = ngx.thread.wait(threads[i])
                 ngx.say("waiter: ", val)
             end
-            ngx.say("later caller: ", cache("dropped", "v", read))
+            ngx.say("later caller: ", (cache("dropped", "v", nil, read)))
 
             ngx.update_time()
             ngx.say("reads: ", reads, ", waited less than three seconds: ", ngx.now() - start < 3)
@@ -488,3 +493,88 @@ waiter: value
 later caller: value
 reads: 3, waited less than three seconds: true
 --- timeout: 10
+
+
+
+=== TEST 10: a phase that cannot yield does not wait for a shared read
+--- config
+    location /t {
+        content_by_lua_block {
+            -- wait for the secret config to sync
+            ngx.sleep(0.5)
+
+            -- a shared read of the slow entry is in flight
+            ngx.timer.at(0, function()
+                require("apisix.secret").fetch_by_uri("$secret://vault/slow/slow/value")
+            end)
+            ngx.sleep(0.1)
+
+            ngx.say("done")
+        }
+        header_filter_by_lua_block {
+            -- it reads on its own, which fails here as it did before reads were shared
+            local ok, val, err = pcall(require("apisix.secret").fetch_by_uri,
+                                       "$secret://vault/slow/slow/value")
+            ngx.header["X-Value"] = ok and tostring(val) or "nil"
+            ngx.header["X-Err"] = ok and err or val
+        }
+    }
+--- response_body
+done
+--- response_headers_like
+X-Value: nil
+X-Err: .*API disabled in the context of header_filter_by_lua.*
+
+
+
+=== TEST 11: two configs with the same path share nothing
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+            local code, body = t('/apisix/admin/secrets/vault/other',
+                ngx.HTTP_PUT,
+                [[{
+                    "uri": "http://127.0.0.1:18200",
+                    "prefix": "kv/other",
+                    "token": "root"
+                }]]
+            )
+            if code >= 300 then
+                ngx.status = code
+                return ngx.say(body)
+            end
+            -- wait for the secret config to sync
+            ngx.sleep(0.5)
+
+            local secret = require("apisix.secret")
+            local uris = {
+                "$secret://vault/pair/pair/cert",
+                "$secret://vault/other/pair/cert",
+                "$secret://vault/pair/pair/key",
+                "$secret://vault/other/pair/key",
+            }
+            local threads = {}
+            for i, uri in ipairs(uris) do
+                threads[i] = ngx.thread.spawn(secret.fetch_by_uri, uri)
+            end
+            local vals = {}
+            for i = 1, #uris do
+                local _, val = ngx.thread.wait(threads[i])
+                vals[i] = val
+            end
+
+            local lib = require("lib.test_admin")
+            local name = ngx.shared.mock_vault:get("reads") % 2 == 0
+                         and "mtls_client" or "mtls_server"
+            ngx.say("pair: ", vals[1] == lib.read_file("t/certs/" .. name .. ".crt")
+                              and vals[3] == lib.read_file("t/certs/" .. name .. ".key"))
+            ngx.say("other: ", vals[2], " ", vals[4])
+            ngx.say("reads: ", ngx.shared.mock_vault:get("reads"),
+                    ", other reads: ", ngx.shared.mock_vault:get("other_reads"))
+        }
+    }
+--- response_body
+pair: true
+other: other-cert other-key
+reads: 1, other reads: 1

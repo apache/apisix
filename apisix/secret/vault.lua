@@ -87,7 +87,7 @@ local function make_request_to_vault(conf, method, key, data)
 end
 
 -- key is the vault kv engine path
-local function get(conf, key)
+local function get(conf, key, reads)
     core.log.info("fetching data from vault for key: ", key)
 
     local idx = rfind_char(key, '/')
@@ -106,7 +106,7 @@ local function get(conf, key)
 
     core.log.info("main: ", main_key, " sub: ", sub_key)
 
-    local res, err = container_cache(main_key, conf, make_request_to_vault,
+    local res, err = container_cache(main_key, conf, reads, make_request_to_vault,
                                      conf, "GET", main_key)
     if not res then
         return nil, "failed to retrtive data from vault kv engine: " .. err

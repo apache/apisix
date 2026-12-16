@@ -90,28 +90,57 @@ run_tests;
 
 __DATA__
 
-=== TEST 1: fields of one secret resolved one after another come from the same read
+=== TEST 1: a secret config pointing at the mock
 --- config
     location /t {
         content_by_lua_block {
-            local aws = require("apisix.secret.aws")
-            local conf = {
-                endpoint_url = "http://127.0.0.1:18201",
-                region = "us-east-1",
-                access_key_id = "access",
-                secret_access_key = "secret",
-            }
+            local t = require("lib.test_admin").test
+            local code, body = t('/apisix/admin/secrets/aws/mock',
+                ngx.HTTP_PUT,
+                [[{
+                    "endpoint_url": "http://127.0.0.1:18201",
+                    "region": "us-east-1",
+                    "access_key_id": "access",
+                    "secret_access_key": "secret"
+                }]]
+            )
+            if code >= 300 then
+                ngx.status = code
+            end
+            ngx.say(body)
+        }
+    }
+--- response_body
+passed
 
-            -- the probe of site/pair/key outlasts the cached read of site/pair
-            ngx.say(aws.get(conf, "site/pair/cert"), " ", aws.get(conf, "site/pair/key"))
+
+
+=== TEST 2: a cert and key resolved together come from the same read however slow the probes
+--- config
+    location /t {
+        content_by_lua_block {
+            -- wait for the secret config to sync
+            ngx.sleep(0.5)
+
+            -- the probe of site/pair/key takes longer than a second
+            local conf, err = require("apisix.secret").fetch_ssl_secrets({
+                cert = "$secret://aws/mock/site/pair/cert",
+                key = "$secret://aws/mock/site/pair/key",
+            })
+            if not conf then
+                return ngx.say("failed to fetch: ", err)
+            end
+            ngx.say(conf.cert, " ", conf.key)
+            ngx.say("reads: ", ngx.shared.mock_aws:get("requests:site/pair"))
         }
     }
 --- response_body
 cert-1 key-1
+reads: 1
 
 
 
-=== TEST 2: the not-found probe of a full key is shared and reused like a read
+=== TEST 3: concurrent not-found probes of a full key share one request
 --- config
     location /t {
         content_by_lua_block {
@@ -132,8 +161,11 @@ cert-1 key-1
                 local _, val = ngx.thread.wait(threads[i])
                 ngx.say(val)
             end
-            ngx.say(aws.get(conf, "site/pair/cert"))
+            ngx.say("probes: ", dict:get("requests:site/pair/cert"),
+                    ", reads: ", dict:get("requests:site/pair"))
 
+            -- a completed probe is not reused
+            ngx.say(aws.get(conf, "site/pair/cert"))
             ngx.say("probes: ", dict:get("requests:site/pair/cert"),
                     ", reads: ", dict:get("requests:site/pair"))
         }
@@ -142,5 +174,6 @@ cert-1 key-1
 cert-1
 cert-1
 cert-1
-cert-1
 probes: 1, reads: 1
+cert-2
+probes: 2, reads: 2

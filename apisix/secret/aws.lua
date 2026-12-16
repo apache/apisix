@@ -56,7 +56,7 @@ local _M = {
     schema = schema
 }
 
-local container_cache, cached_container = secret.new_container_cache()
+local container_cache = secret.new_container_cache()
 
 local function make_request_to_aws(conf, key)
     if not aws_instance then
@@ -113,8 +113,8 @@ local function make_request_to_aws(conf, key)
     return res.body.SecretString
 end
 
--- A missing secret is cached like a value, so that the full-key probe of a
--- name/field reference is shared and reused like any other read.
+-- A missing secret is returned like a value, so that the full-key probe of a
+-- name/field reference is shared like any other read.
 local function read_secret(conf, key)
     local res, err, not_found = make_request_to_aws(conf, key)
     if not_found then
@@ -128,22 +128,11 @@ end
 -- name and the field name is ambiguous. Try the longest possible secret name
 -- first, then on ResourceNotFoundException move path segments from the right into the
 -- field position, e.g. for "a/b/c": ("a/b/c"), ("a/b", "c"), ("a", "b/c").
-function _M.get(conf, key)
+function _M.get(conf, key, reads)
     core.log.info("fetching data from aws for key: ", key)
 
     if key == "" or find(key, '/') == 1 then
         return nil, "can't find main key, key: " .. key
-    end
-
-    -- Shorter names already read are taken before the longer names are probed,
-    -- so fields of one secret resolved one after another come from the same
-    -- read however long the probes take.
-    local cached = {}
-    local pos = rfind_char(key, '/')
-    while pos do
-        local name = sub(key, 1, pos - 1)
-        cached[name] = cached_container(name, conf)
-        pos = rfind_char(name, '/')
     end
 
     local main_key = key
@@ -152,10 +141,7 @@ function _M.get(conf, key)
     while true do
         core.log.info("main: ", main_key, sub_key and ", sub: " .. sub_key or "")
 
-        local res, err = cached[main_key]
-        if res == nil then
-            res, err = container_cache(main_key, conf, read_secret, conf, main_key)
-        end
+        local res, err = container_cache(main_key, conf, reads, read_secret, conf, main_key)
         local not_found = type(res) == "table"
         if not_found then
             res, err = nil, res.not_found

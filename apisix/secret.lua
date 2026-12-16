@@ -19,7 +19,6 @@ local require   = require
 local core      = require("apisix.core")
 local string    = require("apisix.core.string")
 local tracer    = require("apisix.tracer")
-local lru_new   = require("resty.lrucache").new
 local semaphore = require("ngx.semaphore")
 
 local local_conf = require("apisix.core.config_local").local_conf()
@@ -32,6 +31,7 @@ local type      = type
 local pcall     = pcall
 local tostring  = tostring
 local timer_at  = ngx.timer.at
+local setmetatable = setmetatable
 local pairs     = pairs
 local ipairs    = ipairs
 local sort      = table.sort
@@ -146,14 +146,27 @@ local function parse_secret_uri(secret_uri)
 end
 
 
-local function fetch_by_uri_secret(secret_uri)
+-- `reads`, when given, lives for one resolution: each secret manager config is
+-- looked up once in it, and providers that support it read each container once
+-- in it.
+local function fetch_by_uri_secret(secret_uri, reads)
     core.log.info("fetching data from secret uri: ", secret_uri)
     local opts, err = parse_secret_uri(secret_uri)
     if not opts then
         return nil, err
     end
 
-    local conf = secret_kv(opts.manager, opts.confid)
+    local conf
+    if reads then
+        local conf_id = opts.manager .. "/" .. opts.confid
+        conf = reads.confs[conf_id]
+        if not conf then
+            conf = secret_kv(opts.manager, opts.confid)
+            reads.confs[conf_id] = conf
+        end
+    else
+        conf = secret_kv(opts.manager, opts.confid)
+    end
     if not conf then
         return nil, "no secret conf, secret_uri: " .. secret_uri
     end
@@ -164,7 +177,7 @@ local function fetch_by_uri_secret(secret_uri)
     end
 
     local span = tracer.start(ngx.ctx, "fetch_secret", tracer.kind.client)
-    local value, err = sm.get(conf, opts.key)
+    local value, err = sm.get(conf, opts.key, reads)
     if err then
         span:set_status(tracer.status.ERROR, err)
         span:finish(ngx.ctx)
@@ -180,86 +193,134 @@ _M.fetch_by_uri = fetch_by_uri_secret
 
 
 -- A provider resolves one field per call but reads the whole container (a
--- vault path, a JSON secret, ...) to do it, so a certificate and its key are
--- two reads that a rotation can fall between. This cache keeps a container read
--- for a moment and makes concurrent readers in the worker share the read in
--- flight, so fields resolved together come from the same read.
+-- vault path, a JSON secret, ...) to do it. This cache makes concurrent readers
+-- of one container in the worker share the read in flight. Nothing is kept
+-- once the read completes.
 --
 -- The read runs in a timer rather than in the first caller, so a caller whose
 -- request is aborted (a client leaving mid-handshake) cannot strand the others.
-local CONTAINER_TTL = 1
+local YIELDABLE_PHASES = {
+    rewrite = true,
+    server_rewrite = true,
+    access = true,
+    content = true,
+    timer = true,
+    ssl_cert = true,
+    ssl_client_hello = true,
+    ssl_session_fetch = true,
+    preread = true,
+}
 
-local function read_container(premature, lru, inflight, key, pending, read, ...)
-    pending.started = true
-    local ok, val, err, extra = pcall(read, ...)
-    if not ok then
-        val, err, extra = nil, "failed to read secret container: " .. tostring(val), nil
-    end
-
-    pending.val, pending.err, pending.extra = val, err, extra
-    pending.done = true
-    if inflight[key] == pending then
-        inflight[key] = nil
-    end
-    if val ~= nil and not premature then
-        lru:set(key, {val = val, ver = pending.ver}, CONTAINER_TTL)
-    end
-
+local function release(pending)
     local waiting = -pending.sema:count()
     if waiting > 0 then
         pending.sema:post(waiting)
     end
 end
 
+local function read_container(premature, inflight, key, pending, read, ...)
+    pending.started = true
+    local ok, val, err = pcall(read, ...)
+    if not ok then
+        val, err = nil, "failed to read secret container: " .. tostring(val)
+    end
+
+    pending.val, pending.err = val, err
+    pending.done = true
+    if inflight[key] == pending then
+        inflight[key] = nil
+    end
+    release(pending)
+end
+
 -- A caller waits for as long as the shared read runs, as it would have waited
 -- for its own read: a provider's timeout bounds each step of a request, not the
 -- request as a whole, so no fixed limit is shorter than a read that can still
 -- succeed.
---
--- Returns the cache, and a function that returns a container read still cached
--- without reading it.
-function _M.new_container_cache()
-    local lru = lru_new(64)
-    local inflight = {}
-
-    local function cached(key, ver)
-        local hit = lru:get(key)
-        if hit and hit.ver == ver then
-            return hit.val
-        end
+local function read_shared(all_inflight, key, conf, read, ...)
+    -- a phase that cannot yield cannot wait, so it reads as it did on its own
+    if not YIELDABLE_PHASES[ngx.get_phase()] then
+        return read(...)
     end
 
-    return function (key, ver, read, ...)
-        local val = cached(key, ver)
-        if val ~= nil then
-            return val
-        end
+    local inflight = all_inflight[conf]
+    if not inflight then
+        inflight = {}
+        all_inflight[conf] = inflight
+    end
 
-        local pending = inflight[key]
-        if not pending or pending.ver ~= ver then
-            pending = {ver = ver, sema = semaphore.new()}
-            local ok, err = timer_at(0, read_container, lru, inflight, key, pending,
-                                     read, ...)
-            if not ok then
-                core.log.warn("failed to create timer to read secret container: ", err)
-                return read(...)
+    local pending = inflight[key]
+    if not pending then
+        pending = {sema = semaphore.new()}
+        local ok, err = timer_at(0, read_container, inflight, key, pending, read, ...)
+        if not ok then
+            core.log.warn("failed to create timer to read secret container: ", err)
+            return read(...)
+        end
+        inflight[key] = pending
+    end
+
+    while not pending.done do
+        local ok, err = pending.sema:wait(1)
+        if not ok then
+            if err ~= "timeout" then
+                return nil, "failed to wait for the secret container read: " .. err
             end
-            inflight[key] = pending
-        end
 
-        while not pending.done do
             -- A timer that is due runs before a later wait times out, unless
             -- nginx drops it (lua_max_running_timers, worker_connections), in
             -- which case it never runs.
-            if not pending.sema:wait(1) and not pending.started then
+            if not pending.started then
+                pending.dropped = true
                 if inflight[key] == pending then
                     inflight[key] = nil
                 end
-                return read(...)
+                release(pending)
             end
         end
-        return pending.val, pending.err, pending.extra
-    end, cached
+
+        if pending.dropped then
+            return read(...)
+        end
+    end
+    return pending.val, pending.err
+end
+
+-- Returns function(key, conf, reads, read, ...) that reads the container `key`
+-- of the secret manager config `conf` with read(...).
+--
+-- `reads` is optional and lives for one resolution, such as the certificates
+-- and keys of one ssl object: a container read once in it is not read again,
+-- so the fields resolved in it come from the same read.
+function _M.new_container_cache()
+    local all_inflight = setmetatable({}, {__mode = "k"})
+
+    return function (key, conf, reads, read, ...)
+        local seen
+        if reads then
+            local by_conf = reads[all_inflight]
+            if not by_conf then
+                by_conf = {}
+                reads[all_inflight] = by_conf
+            end
+            seen = by_conf[conf]
+            if not seen then
+                seen = {}
+                by_conf[conf] = seen
+            end
+
+            local val = seen[key]
+            if val ~= nil then
+                return val
+            end
+        end
+
+        local val, err = read_shared(all_inflight, key, conf, read, ...)
+        if seen and val ~= nil then
+            seen[key] = val
+        end
+        return val, err
+    end
 end
 
 
@@ -370,8 +431,16 @@ end
 
 local function fetch_all(uris)
     local vals = {}
+    -- the certificates and keys share their container reads, so a pair is read
+    -- from one version of its secret whatever happens between the two fields
+    local reads = {confs = {}}
     for _, uri in ipairs(uris) do
-        local val, err = fetch(uri, false)
+        local val, err
+        if string.has_prefix(uri, PREFIX) then
+            val, err = fetch_by_uri_secret(uri, reads)
+        else
+            val, err = fetch(uri, false)
+        end
         if val == nil then
             return nil, "failed to resolve secret reference: " .. uri
                         .. ", err: " .. (err or "no value")
