@@ -815,6 +815,87 @@ function _M.convert_response(res_body, ctx)
 end
 
 
+local function open_tool_use_block(events, state, key, id, name, tool_name_map)
+    if state.current_open_block ~= nil then
+        push_content_block_stop(events, state.current_open_block)
+    end
+    local idx = state.next_content_index
+    state.next_content_index = idx + 1
+    state.tool_call_indices[key] = idx
+    state.current_open_block = idx
+    state.current_block_type = "tool_use"
+
+    local tool_name = name or ""
+    if tool_name_map and tool_name_map[tool_name] then
+        tool_name = tool_name_map[tool_name]
+    end
+    push_content_block_start(events, idx, {
+        type  = "tool_use",
+        id    = id or "",
+        name  = tool_name,
+        input = {},
+    })
+end
+
+
+-- Open the content block of an index-less tool call, with whatever id, name
+-- and arguments have been collected for it so far.
+local function start_unindexed_tool_call(events, state, call, tool_name_map)
+    if state.tool_call_indices[call.key] then
+        return
+    end
+    open_tool_use_block(events, state, call.key, call.id, call.name, tool_name_map)
+    for _, args in ipairs(call.args) do
+        push_content_block_delta(events, state.tool_call_indices[call.key], {
+            type         = "input_json_delta",
+            partial_json = args,
+        })
+    end
+    call.args = {}
+end
+
+
+-- Some OpenAI-compatible backends (e.g. Gemini) omit "index". Match such a
+-- delta to its call: a known id continues that call, and a new id or a new
+-- function name opens another one. Returns the call's key, or nil while the
+-- delta is held back because content_block_start needs the id and name.
+local function resolve_unindexed_tool_call(events, state, tc_delta, tool_name_map)
+    local fn = type(tc_delta["function"]) == "table" and tc_delta["function"] or {}
+    local id = type(tc_delta.id) == "string" and tc_delta.id ~= "" and tc_delta.id or nil
+    local name = type(fn.name) == "string" and fn.name ~= "" and fn.name or nil
+    local args = type(fn.arguments) == "string" and fn.arguments ~= "" and fn.arguments or nil
+
+    local call = state.unindexed_tool_call
+    if id and state.unindexed_tool_call_ids[id] then
+        call = state.unindexed_tool_call_ids[id]
+    elseif not call or (id and call.id) or (name and call.name) then
+        if call then
+            start_unindexed_tool_call(events, state, call, tool_name_map)
+        end
+        state.unindexed_tool_calls = state.unindexed_tool_calls + 1
+        call = { key = "unindexed-" .. state.unindexed_tool_calls, args = {} }
+    end
+
+    state.unindexed_tool_call = call
+    if id then
+        call.id = call.id or id
+        state.unindexed_tool_call_ids[id] = call
+    end
+    call.name = call.name or name
+
+    if state.tool_call_indices[call.key] then
+        return call.key
+    end
+    if args then
+        call.args[#call.args + 1] = args
+    end
+    if call.name and (call.id or args) then
+        start_unindexed_tool_call(events, state, call, tool_name_map)
+    end
+    return nil
+end
+
+
 --- Convert an OpenAI SSE chunk to Anthropic SSE events.
 local function openai_to_anthropic_sse(openai_chunk, state, tool_name_map)
     if type(openai_chunk) ~= "table" then
@@ -877,7 +958,8 @@ local function openai_to_anthropic_sse(openai_chunk, state, tool_name_map)
         state.current_block_type = nil
         state.tool_call_indices = {}
         state.unindexed_tool_calls = 0
-        state.last_unindexed_tool_call = nil
+        state.unindexed_tool_call = nil
+        state.unindexed_tool_call_ids = {}
     end
 
     -- Normalize finish_reason: nil, empty, "null", whitespace → no finish
@@ -945,41 +1027,16 @@ local function openai_to_anthropic_sse(openai_chunk, state, tool_name_map)
             end
             local tc_idx = tc_delta.index
             if tc_idx == nil then
-                -- Some OpenAI-compatible backends (Gemini, Mistral) omit "index".
-                -- A delta carrying an id or a function name opens a new call;
-                -- one carrying only arguments continues the previous call.
-                local tc_fn = tc_delta["function"]
-                local opens_call = (type(tc_delta.id) == "string" and tc_delta.id ~= "")
-                    or (type(tc_fn) == "table" and type(tc_fn.name) == "string"
-                        and tc_fn.name ~= "")
-                if opens_call or not state.last_unindexed_tool_call then
-                    state.unindexed_tool_calls = (state.unindexed_tool_calls or 0) + 1
-                    state.last_unindexed_tool_call = "unindexed-" .. state.unindexed_tool_calls
+                tc_idx = resolve_unindexed_tool_call(events, state, tc_delta, tool_name_map)
+                if tc_idx == nil then
+                    goto continue_tc
                 end
-                tc_idx = state.last_unindexed_tool_call
             end
 
             if not state.tool_call_indices[tc_idx] then
-                if state.current_open_block ~= nil then
-                    push_content_block_stop(events, state.current_open_block)
-                end
-                local idx = state.next_content_index
-                state.next_content_index = idx + 1
-                state.tool_call_indices[tc_idx] = idx
-                state.current_open_block = idx
-                state.current_block_type = "tool_use"
-
                 local fn = tc_delta["function"] or {}
-                local tool_name = fn.name or ""
-                if tool_name_map and tool_name_map[tool_name] then
-                    tool_name = tool_name_map[tool_name]
-                end
-                push_content_block_start(events, idx, {
-                    type  = "tool_use",
-                    id    = tc_delta.id or "",
-                    name  = tool_name,
-                    input = {},
-                })
+                open_tool_use_block(events, state, tc_idx, tc_delta.id, fn.name,
+                                    tool_name_map)
             end
 
             local fn = tc_delta["function"]
@@ -997,6 +1054,9 @@ local function openai_to_anthropic_sse(openai_chunk, state, tool_name_map)
 
     -- 5. Handle stream completion (only when finish_reason is valid)
     if finish_reason then
+        if state.unindexed_tool_call then
+            start_unindexed_tool_call(events, state, state.unindexed_tool_call, tool_name_map)
+        end
         if state.current_open_block ~= nil then
             push_content_block_stop(events, state.current_open_block)
             state.current_open_block = nil
