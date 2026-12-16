@@ -2117,7 +2117,6 @@ resp=$(seq 5 | xargs -I{} curl "http://127.0.0.1:9080/anything" -o /dev/null -s 
 200:    1, 429:    4
 ```
 
-
 ### 通过 JWT Header 中的 Claim 认证消费者
 
 以下示例演示当识别性 claim 仅放置在 JWT **Header** 而非 Payload 中时，如何对消费者进行身份验证。这是许多身份提供商的默认行为。

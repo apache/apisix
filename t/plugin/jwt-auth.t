@@ -1603,3 +1603,58 @@ Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJub2JvZHkiL
 --- error_code: 401
 --- response_body
 {"message":"missing user key in JWT token"}
+
+
+
+=== TEST 67: enable jwt-auth on route with a custom key_claim_name "kid"
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+            local code, body = t('/apisix/admin/routes/1',
+                ngx.HTTP_PUT,
+                [[{
+                    "plugins": {
+                        "jwt-auth": {
+                            "key_claim_name": "kid"
+                        }
+                    },
+                    "upstream": {
+                        "nodes": {
+                            "127.0.0.1:1980": 1
+                        },
+                        "type": "roundrobin"
+                    },
+                    "uri": "/hello"
+                }]]
+                )
+
+            if code >= 300 then
+                ngx.status = code
+            end
+            ngx.say(body)
+        }
+    }
+--- response_body
+passed
+
+
+
+=== TEST 68: verify custom key_claim_name "kid" in JWT header only — consumer is found, request succeeds
+--- request
+GET /hello
+--- more_headers
+Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6InVzZXIta2V5In0.eyJleHAiOjE4NzkzMTg1NDF9.JC6jBvyLz4-eM3d2THXZJvoviExlw1-rtlcFMiHYwAo
+--- response_body
+hello world
+
+
+
+=== TEST 69: verify custom key_claim_name "kid" ignores the default "key" header claim — returns "missing user key in JWT token"
+--- request
+GET /hello
+--- more_headers
+Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCIsImtleSI6InVzZXIta2V5In0.eyJleHAiOjE4NzkzMTg1NDF9.mfdV56taaBg98nlxspmAKc8FTrfM3LeyaXfU6v8hi5k
+--- error_code: 401
+--- response_body
+{"message":"missing user key in JWT token"}
