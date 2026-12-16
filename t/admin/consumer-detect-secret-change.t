@@ -146,3 +146,49 @@ passed
 --- response_body eval
 [qr/{\"message\":\"Missing API key in request\"}/, qr/hello world/, qr/passed/,
 qr/{\"message\":\"Missing API key in request\"}/, qr/{\"message\":\"Invalid API key in request\"}/, qr/hello world/]
+
+
+
+=== TEST 4: an unrelated consumer change does not fetch the secret again
+--- config
+    location /t {
+        content_by_lua_block {
+            -- rotate the key in vault without changing the secret config
+            local httpc = require("resty.http").new()
+            local res, err = httpc:request_uri("http://127.0.0.1:8200/v1/kv/rose/key-auth", {
+                method = "POST",
+                headers = {["X-Vault-Token"] = "root"},
+                body = [[{"key": "Tq8rWnB"}]],
+            })
+            if not res or res.status >= 300 then
+                ngx.status = 500
+                return ngx.say("failed to write vault: ", err or res.status)
+            end
+
+            local t = require("lib.test_admin").test
+            local code, body = t('/apisix/admin/consumers',
+                ngx.HTTP_PUT,
+                [[{
+                    "username": "tom",
+                    "plugins": {
+                        "key-auth": {
+                            "key": "tom-key"
+                        }
+                    }
+                }]]
+            )
+            if code >= 300 then
+                ngx.status = code
+            end
+            ngx.say(body)
+        }
+    }
+--- pipelined_requests eval
+["GET /hello", "GET /t", "GET /hello", "GET /hello", "GET /hello"]
+--- more_headers eval
+["apikey: vjm6BXK", "", "apikey: vjm6BXK", "apikey: Tq8rWnB", "apikey: tom-key"]
+--- error_code eval
+[200, 200, 200, 401, 200]
+--- response_body eval
+[qr/hello world/, qr/passed/, qr/hello world/,
+qr/{\"message\":\"Invalid API key in request\"}/, qr/hello world/]

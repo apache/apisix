@@ -211,9 +211,9 @@ do
             count = consumers_count_for_lrucache
         })
 
-local function fill_consumer_secret(consumer)
+local function fill_consumer_secret(consumer, use_cache)
     local new_consumer = core.table.clone(consumer)
-    new_consumer.auth_conf = secret.fetch_secrets(new_consumer.auth_conf, false)
+    new_consumer.auth_conf = secret.fetch_secrets(new_consumer.auth_conf, use_cache)
     return new_consumer
 end
 
@@ -227,9 +227,11 @@ function create_consume_cache(consumers_conf, key_attr)
             -- consumers_kv rebuilds this map when the secrets config
             -- changes, and caching the resolved copy would shadow that -- the
             -- consumer table is unchanged, so the cache would keep answering
-            -- with the value resolved under the old secret config. Covered by
-            -- t/admin/consumer-detect-secret-change.t
-            new_consumer = fill_consumer_secret(consumer)
+            -- with the value resolved under the old secret config. The secret
+            -- cache is versioned by the secrets config instead, so a rebuild
+            -- caused by an unrelated consumer change does not fetch again.
+            -- Covered by t/admin/consumer-detect-secret-change.t
+            new_consumer = fill_consumer_secret(consumer, true)
         else
             new_consumer = consumer_lrucache(consumer, nil,
                                     fill_consumer_secret, consumer)
