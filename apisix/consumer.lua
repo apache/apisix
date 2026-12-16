@@ -26,7 +26,6 @@ local pairs          = pairs
 local type           = type
 local tostring       = tostring
 local string_sub     = string.sub
-local next           = next
 local setmetatable   = setmetatable
 local rawget         = rawget
 local rawset         = rawset
@@ -90,20 +89,55 @@ local function filter_consumers_list(data_list)
 end
 
 -- Per-worker index of the consumers carrying each auth plugin and of the
--- `key -> consumer` map of those plugins. It is maintained per entry (the
--- etcd key of a consumer or a credential): one change re-derives only that
--- entry, plus the credentials of a changed consumer, instead of rebuilding
--- every plugin's map.
+-- `key -> consumer` map of those plugins. An entry, keyed by its eid (the etcd
+-- key of a consumer or a credential), is indexed and unindexed on its own, so
+-- one change re-derives that entry, plus the credentials of a changed consumer.
+--
+-- Tables, written by the functions in brackets:
+--   entries      eid -> {item, name, cred_id, parent, indexed, keys, resolved,
+--                due}; keys/resolved/due are keyed by plugin name [apply]
+--   consumer_eid consumer name -> eid [apply]
+--   creds_of     consumer name -> {credential eid -> true}, count in creds_n [apply]
+--   plugin_eids  plugin -> {eid -> true} of the indexed entries carrying the
+--                plugin, count in counts [index, unindex]
+--   key_attrs    plugin -> key attribute; only these plugins get a key map
+--                [build_kv, on the first consumers_kv() of the plugin]
+--   kvs          plugin -> {key -> consumer node of the key's winner}
+--                [add_owner, remove_owner]
+--   owners       plugin -> {key -> eid}, or {key -> {eids, n, winner}} when
+--                several entries share the key [add_owner, remove_owner]
+--   pending      plugin -> {eid -> true} of the secret refs waiting for a
+--                lookup miss, count in pending_n [index_key, unindex,
+--                resolve_pending]
+--   secret_eids  {eid -> true} of the indexed entries with a secret ref in a
+--                keyed auth conf [index_key, unindex]
+--   dirty        eid -> last item the config filter saw [mark_dirty]
+-- sync_index applies dirty to the tables, or reconciles a new `values` table
+-- by modifiedIndex, re-indexes secret_eids when /secrets changes, and
+-- rebuilds everything after a plugin reload. resolve_pending (a lookup miss)
+-- and refresh_due (a timer) commit fetched secret values.
+--
+-- Invariants:
+--   * entry.keys[plugin] is set iff the entry is an owner of that key, and
+--     kvs[plugin][key] is the node of the key's winner, the owner created last;
+--   * entry.resolved[plugin] is set iff that key came from a fetched secret;
+--   * a keyed secret-ref entry is in exactly one state per plugin: pending,
+--     resolved (keys set), or failed (neither); resolved and failed ones
+--     have due[plugin] set;
+--   * a credential is indexed only while entry.parent is its consumer's entry;
+--   * applying changes never yields, so no lookup sees a half-applied index.
+--
+-- Lifecycle of a secret-ref entry: index() queues it in pending. A lookup
+-- miss fetches it and commits the key, or leaves it failed; either way it is
+-- due SECRET_REFRESH_INTERVAL later. The first lookup after that starts
+-- refresh_due, which commits a new value, or keeps the old one on failure.
+-- An update or a delete unindexes the entry first, so its old keys leave the
+-- map (fail closed), then indexes the new item, which queues its refs again.
+-- A result fetched for an entry, consumer or /secrets version that changed
+-- meanwhile is dropped.
+--
 -- It relies on the config providers: a full reload builds a new `values`
 -- table, and an incremental change calls the filter before conf_version moves.
---
--- Applying changes never yields, so no lookup sees a half-applied index. An
--- auth conf holding a secret ref is left out of the key map and queued; the
--- queue of a plugin is resolved by a lookup that misses in its map.
--- SECRET_REFRESH_INTERVAL after each attempt to resolve it, a secret ref is
--- fetched again in a background timer started by the next lookup: a value
--- rotated in the backend is picked up, a failed resolution is retried, and a
--- failed refresh keeps the previous value.
 local sync_index
 local mark_dirty
 local plugin_count
@@ -115,20 +149,18 @@ do
     local MAX_DIRTY = 4096
     local EMPTY = {}
 
-    local entries = {}       -- eid -> entry
-    local consumer_eid = {}  -- consumer name -> eid
-    local creds_of = {}      -- consumer name -> { credential eid -> true }
-    local plugin_eids = {}   -- plugin name -> { eid -> true }, the indexed entries carrying it
-    local counts = {}        -- plugin name -> number of eids in plugin_eids
-    local key_attrs = {}     -- plugin name -> key attribute of the plugins whose map is built
-    local kvs = {}           -- plugin name -> { key -> consumer of the winning entry }
-    -- plugin name -> { key -> eid }, or { key -> { eid -> true } } for a shared key
+    local entries = {}
+    local consumer_eid = {}
+    local creds_of, creds_n = {}, {}
+    local plugin_eids, counts = {}, {}
+    local key_attrs = {}
+    local kvs = {}
     local owners = {}
-    local pending = {}       -- plugin name -> { eid -> true }, secret refs not resolved yet
-    local secret_eids = {}   -- eid -> true, entries holding a secret ref in a keyed auth_conf
+    local pending, pending_n = {}, {}
+    local secret_eids = {}
     local next_refresh       -- earliest due time of a secret ref, may be early
-    local refreshing = false
-    local dirty, dirty_n, dirty_overflow = {}, 0, false  -- eid -> item last passed to the filter
+    local refreshing = false -- a refresh timer is pending or running
+    local dirty, dirty_n, dirty_overflow = {}, 0, false
     local seen_values, seen_version, seen_secret_ver, seen_load_times
 
 
@@ -195,13 +227,9 @@ do
     end
 
 
-    local function winner_of(key_owners)
-        if type(key_owners) ~= "table" then
-            return key_owners
-        end
-
+    local function winner_of(eids)
         local best
-        for eid in pairs(key_owners) do
+        for eid in pairs(eids) do
             if not best or outranks(eid, best) then
                 best = eid
             end
@@ -218,13 +246,14 @@ do
             return
         end
 
-        local winner = winner_of(key_owners)
-        if type(key_owners) == "table" then
-            key_owners[eid] = true
-        else
-            owners[name][key] = {[key_owners] = true, [eid] = true}
+        if type(key_owners) ~= "table" then
+            key_owners = {eids = {[key_owners] = true}, n = 1, winner = key_owners}
+            owners[name][key] = key_owners
         end
-        if outranks(eid, winner) then
+        key_owners.eids[eid] = true
+        key_owners.n = key_owners.n + 1
+        if outranks(eid, key_owners.winner) then
+            key_owners.winner = eid
             kvs[name][key] = key_node(eid, name)
         end
     end
@@ -238,16 +267,15 @@ do
             return
         end
 
-        key_owners[eid] = nil
-        local rest = next(key_owners)
-        if next(key_owners, rest) == nil then
-            key_owners = rest
-            owners[name][key] = rest
+        key_owners.eids[eid] = nil
+        key_owners.n = key_owners.n - 1
+        -- only the winner leaving needs a scan of the other owners
+        if key_owners.winner == eid then
+            key_owners.winner = winner_of(key_owners.eids)
+            kvs[name][key] = key_node(key_owners.winner, name)
         end
-
-        local winner = winner_of(key_owners)
-        if outranks(eid, winner) then
-            kvs[name][key] = key_node(winner, name)
+        if key_owners.n == 1 then
+            owners[name][key] = key_owners.winner
         end
     end
 
@@ -301,11 +329,10 @@ do
 
         secret_eids[eid] = true
         local queued = pending[name]
-        if not queued then
-            queued = {}
-            pending[name] = queued
+        if not queued[eid] then
+            queued[eid] = true
+            pending_n[name] = pending_n[name] + 1
         end
-        queued[eid] = true
     end
 
 
@@ -350,8 +377,9 @@ do
                 if key ~= nil then
                     remove_owner(name, key, eid)
                 end
-                if pending[name] then
+                if pending[name] and pending[name][eid] then
                     pending[name][eid] = nil
+                    pending_n[name] = pending_n[name] - 1
                 end
             end
         end
@@ -379,10 +407,10 @@ do
             entries[eid] = nil
             if not item then
                 if old.cred_id then
-                    local creds = creds_of[old.name]
-                    creds[eid] = nil
-                    if not next(creds) then
-                        creds_of[old.name] = nil
+                    creds_of[old.name][eid] = nil
+                    creds_n[old.name] = creds_n[old.name] - 1
+                    if creds_n[old.name] == 0 then
+                        creds_of[old.name], creds_n[old.name] = nil, nil
                     end
                 else
                     consumer_eid[old.name] = nil
@@ -403,9 +431,12 @@ do
             local creds = creds_of[entry.name]
             if not creds then
                 creds = {}
-                creds_of[entry.name] = creds
+                creds_of[entry.name], creds_n[entry.name] = creds, 0
             end
-            creds[eid] = true
+            if not creds[eid] then
+                creds[eid] = true
+                creds_n[entry.name] = creds_n[entry.name] + 1
+            end
 
             local parent_eid = consumer_eid[entry.name]
             entry.parent = parent_eid and entries[parent_eid]
@@ -482,9 +513,9 @@ do
     -- a plugin reload changes which plugins are auth plugins, so everything
     -- is derived again from scratch
     local function reset()
-        entries, consumer_eid, creds_of = {}, {}, {}
+        entries, consumer_eid, creds_of, creds_n = {}, {}, {}, {}
         plugin_eids, counts, key_attrs = {}, {}, {}
-        kvs, owners, pending, secret_eids = {}, {}, {}, {}
+        kvs, owners, pending, pending_n, secret_eids = {}, {}, {}, {}, {}
         next_refresh = nil
     end
 
@@ -500,7 +531,7 @@ do
 
     local function build_kv(name, key_attr)
         key_attrs[name] = key_attr
-        owners[name], pending[name] = {}, {}
+        owners[name], pending[name], pending_n[name] = {}, {}, 0
         -- a lookup that misses resolves the plugin's queued secret refs
         -- and looks the key up once more
         kvs[name] = setmetatable({}, {
@@ -576,10 +607,11 @@ do
     -- entry, its consumer and the secrets config are still the ones it was
     -- fetched for. Returns false when nothing was queued.
     function resolve_pending(name)
-        local queued = pending[name]
-        if not queued or not next(queued) then
+        if (pending_n[name] or 0) == 0 then
             return false
         end
+
+        local queued = pending[name]
 
         local jobs, n = {}, 0
         for eid in pairs(queued) do
@@ -601,6 +633,7 @@ do
                    and secret_version() == secret_ver
                 then
                     queued[eid] = nil
+                    pending_n[name] = pending_n[name] - 1
                     commit_key(eid, entry, name, auth_conf)
                 end
             end
