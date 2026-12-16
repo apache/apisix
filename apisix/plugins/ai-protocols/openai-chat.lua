@@ -31,6 +31,7 @@ local ngx_time = ngx.time
 local _M = {}
 
 local JSON_DECODE_OPTS = { null_as_nil = true }
+-- Shared across frames; callers must treat SKIP_RESULT as read-only.
 local SKIP_RESULT = { type = "skip" }
 
 
@@ -153,7 +154,8 @@ function _M.parse_sse_event(event, ctx, state)
         -- Extract text content and detect tool calls from choices
         if type(data.choices) == "table" and #data.choices > 0 then
             local texts = {}
-            -- Numeric loop avoids LuaJIT BC_ITERL aborts on 1-choice deltas
+            -- Numeric loop avoids LuaJIT BC_ITERL aborts on 1-choice deltas;
+            -- break on nil to match ipairs at JSON null gaps.
             for i = 1, #data.choices do
                 local choice = data.choices[i]
                 if choice == nil then

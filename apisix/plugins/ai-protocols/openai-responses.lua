@@ -30,6 +30,7 @@ local string_sub = string.sub
 local _M = {}
 
 local JSON_DECODE_OPTS = { null_as_nil = true }
+-- Shared across frames; callers must treat SKIP_RESULT as read-only.
 local SKIP_RESULT = { type = "skip" }
 
 
@@ -88,6 +89,7 @@ function _M.parse_sse_event(event, ctx, state)
                 result.raw_usage = usage
             end
             if type(resp.output) == "table" then
+                -- Break on nil to match ipairs at JSON null gaps.
                 for i = 1, #resp.output do
                     local item = resp.output[i]
                     if item == nil then

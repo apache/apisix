@@ -34,6 +34,7 @@ local pairs = pairs
 local _M = {}
 
 local JSON_DECODE_OPTS = { null_as_nil = true }
+-- Shared across frames; callers must treat SKIP_RESULT as read-only.
 local SKIP_RESULT = { type = "skip" }
 
 
