@@ -2172,6 +2172,7 @@ curl "http://127.0.0.1:9180/apisix/admin/routes" -X PUT \
 签发一个 `key` claim 仅在 **Header** 中、Payload 中不含 `key` 的 JWT。令牌的 Header 和 Payload 应类似如下所示：
 
 Header：
+
 ```json
 {
   "alg": "HS256",
@@ -2181,6 +2182,7 @@ Header：
 ```
 
 Payload：
+
 ```json
 {
   "nbf": 1729132271

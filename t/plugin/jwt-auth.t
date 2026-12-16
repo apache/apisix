@@ -1591,7 +1591,7 @@ GET /hello
 Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCIsImtleSI6InVzZXIta2V5In0.eyJrZXkiOiJ3cm9uZy1rZXkiLCJleHAiOjE4NzkzMTg1NDF9.WYH4_8p30eBrTjoV234YrVvjHWnJOlMueyKHfMfaRmU
 --- error_code: 401
 --- response_body
-{"message":"failed to find consumer"}
+{"message":"Invalid user key in JWT token"}
 
 
 

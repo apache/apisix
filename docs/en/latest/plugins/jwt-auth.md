@@ -2171,6 +2171,7 @@ curl "http://127.0.0.1:9180/apisix/admin/routes" -X PUT \
 Issue a JWT where the `key` claim is in the **Header** only, with no `key` in the Payload. Your token header and payload should look similar to the following:
 
 Header:
+
 ```json
 {
   "alg": "HS256",
@@ -2180,6 +2181,7 @@ Header:
 ```
 
 Payload:
+
 ```json
 {
   "nbf": 1729132271
