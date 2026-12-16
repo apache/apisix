@@ -52,9 +52,7 @@ APISIX 目前支持通过以下方式存储密钥：
 - **SSL 证书**：SSL 资源的 `cert`、`key`、`certs` 和 `keys` 字段。密钥引用在 TLS 握手时解析。
 - **消费者认证配置**：消费者或凭据的认证插件配置中的任意字符串字段。若认证配置中的密钥引用无法解析，APISIX 会跳过该条记录。
 
-对于 `key-auth`（`key`）、`basic-auth`（`username`）、`hmac-auth`（`key_id`）和 `jwt-auth`（`key`），每个 worker 都会按插件为明文查找键和密钥引用解析出的查找键建立同一份索引。APISIX 只通过密钥缓存解析候选记录的其他字段。例如，`basic-auth` 用户名不存在时不会查询密码。
-
-匹配请求前，worker 会解析该插件新增和已过期的查找键引用，每个不同的 URI 只解析一次。重建索引或密钥管理器配置变更后的首次查找，即使查的是明文键，也可能需要等待多次外部调用。如果只在密钥管理器中轮换了值，APISIX 会在 `apisix.lru.secret.ttl` 秒到期后的首次查找时刷新该键。刷新失败时，APISIX 会移除该引用对应的旧键，等 `apisix.lru.secret.neg_ttl` 秒到期或密钥管理器配置变更后再尝试解析。
+对于 `key-auth`（`key`）、`basic-auth`（`username`）、`hmac-auth`（`key_id`）和 `jwt-auth`（`key`），APISIX 会为直接配置的查找键建立索引。例如，当所有 `basic-auth` 用户名都直接配置时，APISIX 先查找用户名，再通过密钥缓存解析匹配的密码。用户名不存在时不会查询密码。如果某个插件的任一查找键使用密钥引用，APISIX 会在构建该插件的完整查找表时解析引用。
 
 :::tip
 

@@ -171,17 +171,20 @@ end
 _M.fetch_by_uri = fetch_by_uri_secret
 
 
-function _M.cache_ttls()
-    local policy = core.table.try_read_attr(local_conf, "apisix", "lru", "secret") or {}
-    return policy.ttl or 300, policy.neg_ttl or 60
-end
-
-
 local function new_lrucache()
-    local ttl, neg_ttl = _M.cache_ttls()
+    local ttl = core.table.try_read_attr(local_conf, "apisix", "lru", "secret", "ttl")
+    if not ttl then
+        ttl = 300
+    end
+
     local count = core.table.try_read_attr(local_conf, "apisix", "lru", "secret", "count")
     if not count then
         count = 512
+    end
+
+    local neg_ttl = core.table.try_read_attr(local_conf, "apisix", "lru", "secret", "neg_ttl")
+    if not neg_ttl then
+        neg_ttl = 60  -- 1 minute default for failures
     end
 
     local neg_count = core.table.try_read_attr(local_conf, "apisix", "lru", "secret", "neg_count")

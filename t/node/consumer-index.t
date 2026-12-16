@@ -85,17 +85,11 @@ __DATA__
             change("b", "again")
             tied = table.concat(lookup("again"), ",")
             assert(tied == "a,b" or tied == "b,a")
-            local env = require("apisix.core").env
-            local fetch = env.fetch_by_uri
-            env.fetch_by_uri = function () return "resolved" end
             change("a", "$ENV://INDEX_TEST")
-            local mixed, count = lookup("again")
-            assert(count == 2 and mixed[1] == "b")
-            assert(lookup("resolved")[1] == "a")
+            local _, count = lookup("again")
+            assert(count == nil)
             change("a", "literal")
-            assert(not lookup("resolved"))
             assert(lookup("again")[1] == "b")
-            env.fetch_by_uri = fetch
 
             source.values, slots = {}, {}
             local ids, remaining = lookup("again")
@@ -194,47 +188,6 @@ passed
             core.env.fetch_by_uri = fetch
             assert(consumer.find_consumer("basic-auth", "username", "after"))
             write("carol", nil)
-
-            local calls = 0
-            core.env.fetch_by_uri = function ()
-                calls = calls + 1
-                return "shared"
-            end
-            local ref = "$env://INDEX_SHARED"
-            write("alice", {username = "alice", plugins = plugins("shared")})
-            assert(find("shared").consumer_name == "alice")
-            write(child, {id = "one", plugins = plugins(ref)})
-            assert(find("shared").credential_id == "one")
-            write("bob", {username = "bob", plugins = plugins(ref)})
-            assert(find("shared").consumer_name == "bob")
-            assert(not find(ref))
-            write("bob", nil)
-            assert(find("shared").credential_id == "one")
-            write(child, nil)
-            assert(not find("shared").credential_id and calls == 1)
-
-            -- Drop a late result if the entry changed while the provider yielded.
-            write("bob", {username = "bob", plugins = plugins(ref)})
-            core.env.fetch_by_uri = function ()
-                write("bob", {username = "bob", plugins = plugins("replacement")})
-                return "obsolete"
-            end
-            assert(not find("obsolete"))
-            assert(find("replacement").consumer_name == "bob")
-
-            -- Keep a completed read across an unrelated Consumer update.
-            calls = 0
-            core.env.fetch_by_uri = function ()
-                calls = calls + 1
-                write("alice", {username = "alice", plugins = plugins("updated")})
-                return "current"
-            end
-            write("bob", {username = "bob", plugins = plugins(ref)})
-            assert(find("current").consumer_name == "bob")
-            assert(find("updated").consumer_name == "alice" and calls == 1)
-            core.env.fetch_by_uri = fetch
-            write("bob", nil)
-            write("alice", nil)
             ngx.say("passed")
         }
     }
@@ -247,7 +200,7 @@ passed
 
 
 
-=== TEST 3: resolve lookup keys per plugin and other fields only for matching IDs
+=== TEST 3: a literal lookup resolves only the selected fields and caches by secret URI
 --- yaml_config
 deployment:
   role: data_plane
@@ -262,12 +215,6 @@ consumers:
         password: $env://INDEX_FIRST
       key-auth:
         key: $env://INDEX_KEY
-      hmac-auth:
-        key_id: $env://INDEX_HMAC
-        secret_key: $env://INDEX_HMAC_SECRET
-      jwt-auth:
-        key: $env://INDEX_JWT
-        secret: jwt-test
   - username: bob
     plugins:
       basic-auth:
@@ -275,18 +222,12 @@ consumers:
         password: $env://INDEX_SECOND
       key-auth:
         key: literal
-  - username: carol
-    plugins:
-      basic-auth:
-        username: $env://INDEX_USER
-        password: $env://INDEX_PASSWORD
 #END
 --- config
     location /t {
         content_by_lua_block {
             local core = require("apisix.core")
-            local consumer = require("apisix.consumer")
-            local find = consumer.find_consumer
+            local find = require("apisix.consumer").find_consumer
             local fetch = core.env.fetch_by_uri
             local calls = {}
             core.env.fetch_by_uri = function (uri)
@@ -294,84 +235,20 @@ consumers:
                 return "resolved"
             end
 
-            local plugin = consumer.plugin
-            consumer.plugin = function () error("unexpected full map") end
             assert(not find("basic-auth", "username", "unknown"))
-            assert(#calls == 1 and calls[1] == "$env://INDEX_USER")
+            assert(#calls == 0)
             local first = find("basic-auth", "username", "first")
             assert(first.auth_conf.password == "resolved")
             first.auth_conf.password = "changed"
             assert(find("basic-auth", "username", "first").auth_conf.password == "resolved")
-            assert(#calls == 2 and calls[2] == "$env://INDEX_FIRST")
-            local user = find("basic-auth", "username", "resolved")
-            assert(user.consumer_name == "carol" and user.auth_conf.username == "resolved")
-            assert(#calls == 3 and calls[3] == "$env://INDEX_PASSWORD")
+            assert(#calls == 1 and calls[1] == "$env://INDEX_FIRST")
 
+            -- The lookup key itself is a reference for one key-auth entry.
+            -- Only this plugin needs the existing full map.
+            assert(find("key-auth", "key", "resolved").consumer_name == "alice")
             assert(find("key-auth", "key", "literal").consumer_name == "bob")
-            local matched = find("key-auth", "key", "resolved")
-            matched.auth_conf.key = "changed"
-            assert(find("key-auth", "key", "resolved").auth_conf.key == "resolved")
-            assert(#calls == 4 and calls[4] == "$env://INDEX_KEY")
-            assert(not find("hmac-auth", "key_id", "unknown"))
-            assert(#calls == 5 and calls[5] == "$env://INDEX_HMAC")
-            assert(find("hmac-auth", "key_id", "resolved").auth_conf.key_id == "resolved")
-            assert(#calls == 6 and calls[6] == "$env://INDEX_HMAC_SECRET")
-            assert(find("jwt-auth", "key", "resolved").auth_conf.key == "resolved")
-            assert(#calls == 7 and calls[7] == "$env://INDEX_JWT")
-            consumer.plugin = plugin
+            assert(#calls == 2 and calls[2] == "$env://INDEX_KEY")
             core.env.fetch_by_uri = fetch
-            ngx.say("passed")
-        }
-    }
---- request
-GET /t
---- response_body
-passed
---- no_error_log
-[error]
-
-
-
-=== TEST 4: recheck the selected ID if its lookup key rotates during a password read
---- yaml_config
-apisix:
-  lru:
-    secret:
-      ttl: 1
-deployment:
-  role: data_plane
-  role_data_plane:
-    config_provider: yaml
---- apisix_yaml
-consumers:
-  - username: alice
-    plugins:
-      basic-auth:
-        username: $env://INDEX_LOGIN
-        password: $env://INDEX_PASSWORD
-#END
---- config
-    location /t {
-        content_by_lua_block {
-            local env = require("apisix.core").env
-            local consumer = require("apisix.consumer")
-            local function find(key)
-                return consumer.find_consumer("basic-auth", "username", key)
-            end
-            local fetch, login = env.fetch_by_uri, "old"
-            env.fetch_by_uri = function (uri)
-                if uri == "$env://INDEX_LOGIN" then
-                    return login
-                end
-                ngx.sleep(1.1)
-                login = "new"
-                -- Another lookup refreshes the index while the first is suspended.
-                assert(not find("unknown"))
-                return "resolved"
-            end
-            assert(not find("old"))
-            assert(find("new").auth_conf.password == "resolved")
-            env.fetch_by_uri = fetch
             ngx.say("passed")
         }
     }
