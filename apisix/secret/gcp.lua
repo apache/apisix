@@ -26,7 +26,6 @@ local str_find      = core.string.find
 local decode_base64 = ngx.decode_base64
 
 local lrucache = core.lrucache.new({ ttl = 300, count = 8 })
-local container_cache = secret.new_container_cache()
 
 local schema = {
     type = "object",
@@ -183,8 +182,8 @@ function _M.get(conf, key, reads)
 
     core.log.info("main: ", main_key, sub_key and ", sub: " .. sub_key or "")
 
-    local res, err = container_cache(main_key, conf, reads, make_request_to_gcp, conf,
-                                     main_key)
+    local res, err = secret.read_container(reads, conf, main_key, make_request_to_gcp,
+                                           conf, main_key)
     if not res then
         return nil, "failed to retrtive data from gcp secret manager: " .. err
     end

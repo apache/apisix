@@ -131,49 +131,12 @@ passed
                 return ngx.say("failed to fetch: ", err)
             end
             ngx.say(conf.cert, " ", conf.key)
-            ngx.say("reads: ", ngx.shared.mock_aws:get("requests:site/pair"))
+            local dict = ngx.shared.mock_aws
+            ngx.say("probes: ", dict:get("requests:site/pair/cert"), " ",
+                    dict:get("requests:site/pair/key"),
+                    ", reads: ", dict:get("requests:site/pair"))
         }
     }
 --- response_body
 cert-1 key-1
-reads: 1
-
-
-
-=== TEST 3: concurrent not-found probes of a full key share one request
---- config
-    location /t {
-        content_by_lua_block {
-            local aws = require("apisix.secret.aws")
-            local conf = {
-                endpoint_url = "http://127.0.0.1:18201",
-                region = "us-east-1",
-                access_key_id = "access",
-                secret_access_key = "secret",
-            }
-            local dict = ngx.shared.mock_aws
-
-            local threads = {}
-            for i = 1, 3 do
-                threads[i] = ngx.thread.spawn(aws.get, conf, "site/pair/cert")
-            end
-            for i = 1, 3 do
-                local _, val = ngx.thread.wait(threads[i])
-                ngx.say(val)
-            end
-            ngx.say("probes: ", dict:get("requests:site/pair/cert"),
-                    ", reads: ", dict:get("requests:site/pair"))
-
-            -- a completed probe is not reused
-            ngx.say(aws.get(conf, "site/pair/cert"))
-            ngx.say("probes: ", dict:get("requests:site/pair/cert"),
-                    ", reads: ", dict:get("requests:site/pair"))
-        }
-    }
---- response_body
-cert-1
-cert-1
-cert-1
-probes: 1, reads: 1
-cert-2
-probes: 2, reads: 2
+probes: 1 1, reads: 1

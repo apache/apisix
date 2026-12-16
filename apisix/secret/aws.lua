@@ -56,8 +56,6 @@ local _M = {
     schema = schema
 }
 
-local container_cache = secret.new_container_cache()
-
 local function make_request_to_aws(conf, key)
     if not aws_instance then
         aws_instance = aws()
@@ -113,16 +111,6 @@ local function make_request_to_aws(conf, key)
     return res.body.SecretString
 end
 
--- A missing secret is returned like a value, so that the full-key probe of a
--- name/field reference is shared like any other read.
-local function read_secret(conf, key)
-    local res, err, not_found = make_request_to_aws(conf, key)
-    if not_found then
-        return {not_found = err}
-    end
-    return res, err
-end
-
 -- key is the aws secretId, optionally followed by a JSON field name.
 -- As AWS secret names may contain slashes, the boundary between the secret
 -- name and the field name is ambiguous. Try the longest possible secret name
@@ -141,11 +129,8 @@ function _M.get(conf, key, reads)
     while true do
         core.log.info("main: ", main_key, sub_key and ", sub: " .. sub_key or "")
 
-        local res, err = container_cache(main_key, conf, reads, read_secret, conf, main_key)
-        local not_found = type(res) == "table"
-        if not_found then
-            res, err = nil, res.not_found
-        end
+        local res, err, not_found = secret.read_container(reads, conf, main_key,
+                                                          make_request_to_aws, conf, main_key)
         if res then
             if not sub_key then
                 return res
