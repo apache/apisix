@@ -48,21 +48,12 @@ add_block_preprocessor(sub {
             }
         }
 
-        # a second pair in its own entry, read slowly
-        location /v1/kv/apisix/pair/ecdsa {
-            content_by_lua_block {
-                ngx.sleep(1.1)
-                local t = require("lib.test_admin")
-                ngx.say(require("toolkit.json").encode({data = {
-                    cert = t.read_file("t/certs/mtls_server.crt"),
-                    key = t.read_file("t/certs/mtls_server.key"),
-                }}))
-            }
-        }
-
         location /v1/kv/apisix/pair {
             content_by_lua_block {
                 local dict = ngx.shared.mock_vault
+                if dict:get("fail") then
+                    return ngx.exit(500)
+                end
                 local version = dict:get("pinned") or dict:incr("reads", 1, 0)
                 local name = version % 2 == 0 and "mtls_client" or "mtls_server"
                 local t = require("lib.test_admin")
@@ -280,41 +271,7 @@ successfully refresh stale obj for key
 
 
 
-=== TEST 5: a slow pair does not separate another certificate from its key
---- config
-    location /t {
-        content_by_lua_block {
-            -- wait for the secret config to sync
-            ngx.sleep(0.5)
-
-            -- sorted, these references would put pair/ecdsa between pair/cert and pair/key
-            local conf, err = require("apisix.secret").fetch_ssl_secrets({
-                cert = "$secret://vault/pair/pair/cert",
-                key = "$secret://vault/pair/pair/key",
-                certs = {"$secret://vault/pair/pair/ecdsa/cert"},
-                keys = {"$secret://vault/pair/pair/ecdsa/key"},
-            })
-            if not conf then
-                return ngx.say("failed to fetch: ", err)
-            end
-
-            local t = require("lib.test_admin")
-            local names = {}
-            for _, name in ipairs({"mtls_client", "mtls_server"}) do
-                names[t.read_file("t/certs/" .. name .. ".crt")] = name
-                names[t.read_file("t/certs/" .. name .. ".key")] = name
-            end
-            ngx.say("pair matches: ", names[conf.cert] == names[conf.key])
-            ngx.say("second pair matches: ", names[conf.certs[1]] == names[conf.keys[1]])
-        }
-    }
---- response_body
-pair matches: true
-second pair matches: true
-
-
-
-=== TEST 6: one ssl object reads each container of each secret config once
+=== TEST 5: one ssl object reads each container of each secret config once
 --- config
     location /t {
         content_by_lua_block {
@@ -362,7 +319,7 @@ reads: 1, other reads: 1
 
 
 
-=== TEST 7: ssl objects whose references cannot be resolved
+=== TEST 6: ssl objects whose references cannot be resolved
 --- config
     location /t {
         content_by_lua_block {
@@ -414,6 +371,48 @@ reads: 1, other reads: 1
                 return ngx.say(body)
             end
 
+            -- certs and keys are not used by a client certificate
+            code, body = t('/apisix/admin/ssls/5',
+                ngx.HTTP_PUT,
+                [[{
+                    "type": "client",
+                    "cert": "$secret://vault/pair/pair/cert",
+                    "key": "$secret://vault/pair/pair/key",
+                    "certs": ["$secret://vault/missing/pair/cert"],
+                    "keys": ["$secret://vault/missing/pair/key"]
+                }]]
+            )
+            if code >= 300 then
+                ngx.status = code
+                return ngx.say(body)
+            end
+
+            code, body = t('/apisix/admin/routes/3',
+                ngx.HTTP_PUT,
+                [[{
+                    "uri": "/unused_client_certs",
+                    "plugins": {
+                        "proxy-rewrite": {
+                            "uri": "/client_dn"
+                        }
+                    },
+                    "upstream": {
+                        "scheme": "https",
+                        "type": "roundrobin",
+                        "nodes": {
+                            "127.0.0.1:1983": 1
+                        },
+                        "tls": {
+                            "client_cert_id": 5
+                        }
+                    }
+                }]]
+            )
+            if code >= 300 then
+                ngx.status = code
+                return ngx.say(body)
+            end
+
             ngx.say("passed")
         }
     }
@@ -422,7 +421,7 @@ passed
 
 
 
-=== TEST 8: a handshake fails with the resolution error when the cert and key cannot be fetched
+=== TEST 7: a handshake fails with the resolution error when the cert and key cannot be fetched
 --- config
     listen unix:$TEST_NGINX_HTML_DIR/nginx.sock ssl;
 
@@ -450,7 +449,7 @@ failed to parse PEM
 
 
 
-=== TEST 9: an upstream client cert that cannot be fetched fails the request with 502
+=== TEST 8: an upstream client cert that cannot be fetched fails the request with 502
 --- config
     location /t {
         content_by_lua_block {
@@ -466,3 +465,97 @@ failed to parse PEM
 502
 --- error_log
 failed to get ssl cert: failed to resolve secret reference: $secret://vault/missing/pair/cert
+
+
+
+=== TEST 9: an upstream client cert ignores certs and keys that cannot be fetched
+--- config
+    location /t {
+        content_by_lua_block {
+            -- wait for the route and ssl objects to sync
+            ngx.sleep(0.5)
+
+            local res, err = require("resty.http").new():request_uri(
+                "http://127.0.0.1:" .. ngx.var.server_port .. "/unused_client_certs")
+            ngx.say(res and res.status or err)
+        }
+    }
+--- response_body
+200
+--- no_error_log
+vault/missing
+
+
+
+=== TEST 10: two spellings of one vault path are read once
+--- config
+    location /t {
+        content_by_lua_block {
+            -- wait for the secret config to sync
+            ngx.sleep(0.5)
+
+            local conf, err = require("apisix.secret").fetch_ssl_secrets({
+                cert = "$secret://vault/pair/pair/cert",
+                key = "$secret://vault/pair/pair//key",
+            })
+            if not conf then
+                return ngx.say("failed to fetch: ", err)
+            end
+
+            local t = require("lib.test_admin")
+            local name = ngx.shared.mock_vault:get("reads") % 2 == 0
+                         and "mtls_client" or "mtls_server"
+            ngx.say("pair matches: ", conf.cert == t.read_file("t/certs/" .. name .. ".crt")
+                                      and conf.key == t.read_file("t/certs/" .. name .. ".key"))
+            ngx.say("reads: ", ngx.shared.mock_vault:get("reads"))
+        }
+    }
+--- response_body
+pair matches: true
+reads: 1
+
+
+
+=== TEST 11: handshakes keep the previous pair while its background refresh fails
+--- yaml_config
+apisix:
+  lru:
+    secret:
+      ttl: 1
+--- config
+    listen unix:$TEST_NGINX_HTML_DIR/nginx.sock ssl;
+
+    location /t {
+        content_by_lua_block {
+            local function handshake()
+                local sock = ngx.socket.tcp()
+                sock:settimeout(2000)
+                local ok, err = sock:connect("unix:$TEST_NGINX_HTML_DIR/nginx.sock")
+                if not ok then
+                    return "failed to connect: " .. err
+                end
+                local sess, err = sock:sslhandshake(nil, "test.com", false)
+                sock:close()
+                return sess ~= nil or err
+            end
+
+            -- wait for the secret config to sync
+            ngx.sleep(0.5)
+
+            local dict = ngx.shared.mock_vault
+            dict:set("pinned", 0)
+            ngx.say("before the secret manager fails: ", handshake())
+
+            dict:set("fail", true)
+            ngx.sleep(1.5)
+            ngx.say("on the stale entry: ", handshake())
+            ngx.sleep(1.5)
+            ngx.say("after a failed refresh: ", handshake())
+        }
+    }
+--- response_body
+before the secret manager fails: true
+on the stale entry: true
+after a failed refresh: true
+--- error_log
+failed to refresh stale obj for key

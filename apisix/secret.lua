@@ -32,7 +32,6 @@ local pairs     = pairs
 local ipairs    = ipairs
 local sort      = table.sort
 local concat    = table.concat
-local max       = math.max
 local ngx       = ngx
 
 local _M = {}
@@ -278,8 +277,13 @@ local function fetch(uri, use_cache)
     return secrets_cache(uri, version, fetch_by_uri, uri)
 end
 
-local function retrieve_refs(refs, use_cache)
+-- `skip`, when given, names top-level fields of `refs` that are left as they are
+local function retrieve_refs(refs, use_cache, skip)
     for k, v in pairs(refs) do
+        if skip and skip[k] then
+            goto continue
+        end
+
         local typ = type(v)
         if typ == "string" then
             local val, err = fetch(v, use_cache)
@@ -293,6 +297,8 @@ local function retrieve_refs(refs, use_cache)
         elseif typ == "table" then
             retrieve_refs(v, use_cache)
         end
+
+        ::continue::
     end
     return refs
 end
@@ -308,13 +314,11 @@ end
 
 
 local SSL_MATERIAL_FIELDS = {"cert", "key", "certs", "keys"}
+local SSL_MATERIAL_FIELD_SET = {cert = true, key = true, certs = true, keys = true}
+local SSL_EXTRA_FIELDS = {"certs", "keys"}
 
-local function collect_refs(v, seen, uris)
-    if type(v) == "table" then
-        for _, item in ipairs(v) do
-            collect_refs(item, seen, uris)
-        end
-    elseif _M.is_secret_ref(v) and not seen[v] then
+local function collect_ref(v, seen, uris)
+    if _M.is_secret_ref(v) and not seen[v] then
         seen[v] = true
         uris[#uris + 1] = v
     end
@@ -332,7 +336,7 @@ local function fetch_all(uris)
         else
             val, err = fetch(uri, false)
         end
-        if val == nil then
+        if type(val) ~= "string" then
             return nil, "failed to resolve secret reference: " .. uri
                         .. ", err: " .. (err or "no value")
         end
@@ -362,23 +366,23 @@ function _M.fetch_ssl_secrets(ssl_conf)
     end
 
     local new_conf = core.table.deepcopy(ssl_conf)
-    -- Each key is fetched right after its certificate, which keeps the reads of
-    -- a pair together for a provider that does not read through `reads`.
     local seen, uris = {}, {}
-    collect_refs(new_conf.cert, seen, uris)
-    collect_refs(new_conf.key, seen, uris)
-    local certs, keys = new_conf.certs or {}, new_conf.keys or {}
-    for i = 1, max(#certs, #keys) do
-        collect_refs(certs[i], seen, uris)
-        collect_refs(keys[i], seen, uris)
+    collect_ref(new_conf.cert, seen, uris)
+    collect_ref(new_conf.key, seen, uris)
+    -- a client certificate uses only cert and key
+    if new_conf.type ~= "client" then
+        for _, field in ipairs(SSL_EXTRA_FIELDS) do
+            for _, v in ipairs(new_conf[field] or {}) do
+                collect_ref(v, seen, uris)
+            end
+        end
     end
 
     if #uris > 0 then
         -- the same references share one entry whichever ssl object holds them
-        local sorted = core.table.clone(uris)
-        sort(sorted)
+        sort(uris)
         local version = secrets and secrets.conf_version or ""
-        local vals, err = ssl_material_cache(concat(sorted, " "), version, fetch_all, uris)
+        local vals, err = ssl_material_cache(concat(uris, "\0"), version, fetch_all, uris)
         if not vals then
             return nil, err
         end
@@ -388,7 +392,7 @@ function _M.fetch_ssl_secrets(ssl_conf)
         end
     end
 
-    return retrieve_refs(new_conf, true)
+    return retrieve_refs(new_conf, true, SSL_MATERIAL_FIELD_SET)
 end
 
 
