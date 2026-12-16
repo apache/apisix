@@ -583,7 +583,7 @@ GET /hello
 --- more_headers
 project: kubernetes
 --- error_log eval
-qr/limit key: \/apisix\/routes\/limit-count-rules-1:[^:]+:kubernetes/
+qr/limit key: \/apisix\/routes\/limit-count-rules-1:[^:]+:1:kubernetes/
 
 
 
@@ -591,7 +591,7 @@ qr/limit key: \/apisix\/routes\/limit-count-rules-1:[^:]+:kubernetes/
 --- request
 GET /hello
 --- error_log eval
-qr/limit key: \/apisix\/routes\/limit-count-rules-1:[^:]+:apisix/
+qr/limit key: \/apisix\/routes\/limit-count-rules-1:[^:]+:1:apisix/
 
 
 
@@ -974,3 +974,62 @@ u29b 2: 200 2 1
 u29b 2: 200 2 0
 u29b 2: 503 2 0
 u29c -: 200 3 2
+
+
+
+=== TEST 30: rules resolving to the same value keep separate counters
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+            local http = require("resty.http")
+            local code, body = t('/apisix/admin/routes/1', ngx.HTTP_PUT, [[{
+                "plugins": {
+                    "limit-count": {
+                        "rejected_code": 503,
+                        "rules": [
+                            {
+                                "key": "${http_x_client_id}",
+                                "count": 1000,
+                                "time_window": 1
+                            },
+                            {
+                                "key": "${remote_addr}",
+                                "count": 2,
+                                "time_window": 60
+                            }
+                        ]
+                    }
+                },
+                "upstream": {
+                    "nodes": {"127.0.0.1:1980": 1},
+                    "type": "roundrobin"
+                },
+                "uri": "/hello"
+            }]])
+            if code >= 300 then
+                ngx.say(body)
+                return
+            end
+            ngx.sleep(0.5)
+
+            for i = 1, 3 do
+                local httpc = http.new()
+                local res, err = httpc:request_uri(
+                    "http://127.0.0.1:" .. ngx.var.server_port .. "/hello",
+                    {headers = {["X-Client-Id"] = "127.0.0.1"}})
+                if not res then
+                    ngx.say("failed: ", err)
+                    return
+                end
+                ngx.say(i, ": ", res.status, " ", res.headers["X-2-RateLimit-Remaining"])
+                -- let the first rule's window expire
+                ngx.sleep(1.1)
+            end
+        }
+    }
+--- response_body
+1: 200 1
+2: 200 0
+3: 503 0
+--- timeout: 10

@@ -119,15 +119,16 @@ function _M.rewrite(conf, ctx)
     local method = ctx.var.method
     local headers = core.request.headers(ctx)
     local username = headers[conf.username] or "anonymous"
+    local enforcer = conf._casbin_enforcer or casbin_enforcer
 
-    if conf._casbin_enforcer then
-        if not conf._casbin_enforcer:enforce(username, path, method) then
-            return 403, {message = "Access Denied"}
-        end
-    else
-        if not casbin_enforcer:enforce(username, path, method) then
-            return 403, {message = "Access Denied"}
-        end
+    if not enforcer:enforce(username, path, method) then
+        return 403, {message = "Access Denied"}
+    end
+
+    -- the route and the upstream see %2F kept, so check that form too
+    local encoded_uri = ctx.encoded_slash_uri
+    if encoded_uri and not enforcer:enforce(username, encoded_uri, method) then
+        return 403, {message = "Access Denied"}
     end
 end
 

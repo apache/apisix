@@ -312,10 +312,7 @@ function _M.check_schema(conf, schema_type)
         end
     end
 
-    -- Each rule writes its own counter, but the runtime counter key is derived
-    -- only from the resolved key (not the rule index/window). Two rules sharing
-    -- the same key would therefore read/write the same counter, double-counting
-    -- a request and polluting each other's window/TTL. Reject duplicates instead.
+    -- reject rules that share a key template
     local keys = {}
     for _, rule in ipairs(conf.rules or {}) do
         if keys[rule.key] then
@@ -359,7 +356,7 @@ local function create_limit_obj(conf, rule, plugin_name)
 end
 
 
-local function gen_limit_key(conf, ctx, key)
+local function gen_limit_key(conf, ctx, key, rule)
     if conf.group then
         return conf.group .. ':' .. key
     end
@@ -379,7 +376,13 @@ local function gen_limit_key(conf, ctx, key)
         prefix = parent.resource_key .. ':' .. apisix_plugin.conf_version(conf) .. ':'
         limit_key_prefix[conf] = prefix
     end
-    local new_key = prefix .. key
+    local new_key
+    if conf.rules then
+        -- each rule keeps its own counter, even when keys resolve to the same value
+        new_key = prefix .. rule.idx .. ':' .. key
+    else
+        new_key = prefix .. key
+    end
     if conf._vid then
         -- conf has _vid means it's from workflow plugin, add _vid to the key
         -- so that the counter is unique per action.
@@ -604,7 +607,7 @@ local function run_rate_limit(conf, rule, ctx, name, cost, dry_run)
         key = ctx.var["remote_addr"]
     end
 
-    key = gen_limit_key(conf, ctx, key)
+    key = gen_limit_key(conf, ctx, key, rule)
     if not key then
         return 500
     end
