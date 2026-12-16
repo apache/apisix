@@ -402,41 +402,26 @@ Each worker caches up to 1024 lookups and 1024 store errors; `session.revocation
 
 #### Choosing a session mode
 
-By default a cookie session lives only in the cookie and needs no Redis, and a logout only clears the cookie, so a copied cookie stays valid until it times out. To revoke sessions, either keep the session in the cookie and add `session.revocation` (stateless), where `revocation_fail_mode` decides what happens when Redis cannot be read, or set `session.storage` to `redis` (stateful), which keeps the session in Redis. The tables below compare the three.
+By default a cookie session lives in the cookie and needs no Redis. To revoke sessions, add `session.revocation` (stateless: the session stays in the cookie and Redis holds small revocation records) or set `session.storage` to `redis` (stateful: the session lives in Redis).
 
-**Requests**
-
-| | Stateless, `open` | Stateless, `closed` | Stateful (`session.storage: redis`) |
+| | Stateless, `open` | Stateless, `closed` | Stateful |
 |---|---|---|---|
-| Request with a valid session, Redis down | Accepted, with a warning in the log | Rejected with `503` | Fails with `500` |
-| Request without a cookie, Redis down | Sent to login | Sent to login, not `503` | Fails with `500` |
-| Request with a bearer token only (`bearer_only`) | Unaffected | Unaffected | Unaffected |
-| Login, Redis down or unwritable | `503` | `503` | Fails |
-| Refresh of the session cookie (rolling timeout), Redis unwritable | The request goes through; the refresh is skipped and the old cookie is kept | `503`, the old cookie is kept | The request goes through |
-| Cookie copied before a logout, used after it | Rejected; other workers may accept it for up to `revocation_cache_ttl` seconds | Rejected; other workers may accept it for up to `revocation_cache_ttl` seconds | Rejected |
-| Concurrent token refreshes of one session across instances | Per instance, see below | Per instance | Per instance |
+| Session data | In the cookie, encrypted | In the cookie, encrypted | In Redis, encrypted |
+| Redis down, valid session | Accepted | `503` | `500` |
+| Redis down, revoked cookie | Accepted | Rejected | Rejected |
+| Login, Redis unwritable | `503` | `503` | Fails |
+| Session refresh, Redis unwritable | Skipped, old cookie kept | `503` | Goes through |
+| Logout, Redis unwritable | `503`, cookie cleared | `503`, cookie cleared | Deleted; with Redis down, kept |
+| Cookie copy after a logout | Rejected within `revocation_cache_ttl` | Rejected within `revocation_cache_ttl` | Rejected |
+| Cookie copy while active | Valid; `session.revoke_reuse` detects reuse | Valid; `session.revoke_reuse` detects reuse | Valid; no reuse detection |
+| Redis loses its data | Revoked cookies are valid again | Revoked cookies are valid again | Everyone is logged out |
+| Reading Redis gives | Revocation records, no tokens | Revocation records, no tokens | Encrypted session data |
 
-**Logout, data and cost**
+* **Stateless, `open`:** Requests go through without Redis, so a revoked cookie can be accepted while Redis is down.
+* **Stateless, `closed`:** Requests need Redis, as with stateful sessions, but the tokens stay in the cookie and an outage loses nothing.
+* **Stateful:** The tokens stay on the server, and a logout deletes the session. Every request needs Redis.
 
-| | Stateless, `open` | Stateless, `closed` | Stateful (`session.storage: redis`) |
-|---|---|---|---|
-| Session data and tokens | In the encrypted cookie | In the encrypted cookie | In Redis; the cookie holds an ID |
-| Redis holds | Revocation and exchange records | Revocation and exchange records | The whole session |
-| Logout that cannot write | `503`, the cookie is cleared; a copied cookie stays valid until it times out, or until the logout is repeated with a copy | `503`, the cookie is cleared; a copied cookie stays valid until it times out, or until the logout is repeated with a copy | Redis down: redirects to the identity provider, but keeps the cookie and the session, which stays valid. Redis that only rejects writes: deletes the session and logs out |
-| Redis loses its data | Revoked cookies are accepted again | Revoked cookies are accepted again | All users are logged out |
-| Redis lookups | One per request, softened by the worker cache | One per request, softened by the worker cache | At least one per request |
-| Redis memory | A few small records per login | A few small records per login | The session, for its lifetime |
-
-**Security**
-
-| | Stateless, `open` | Stateless, `closed` | Stateful (`session.storage: redis`) |
-|---|---|---|---|
-| Where the tokens are | In the browser, in an AES-256-GCM encrypted cookie with a key derived from `session.secret`; large tokens split the cookie into chunks | In the browser, in an AES-256-GCM encrypted cookie with a key derived from `session.secret`; large tokens split the cookie into chunks | On the server; the cookie holds only an ID |
-| A cookie that is copied or stolen while the session is active | Works until the session ends; with `session.revoke_reuse`, a copy used after `stale_ttl` is detected and every cookie saved from it is revoked | Works until the session ends; with `session.revoke_reuse`, a copy used after `stale_ttl` is detected and every cookie saved from it is revoked | Works until the session ends; there is no reuse detection |
-| A revoked cookie while Redis is down | Accepted until Redis is back, unless the worker still has the revocation cached | Rejected | Rejected |
-| What someone who can read Redis sees | Revocation and exchange records, with hashed session IDs by default; no tokens | Revocation and exchange records, with hashed session IDs by default; no tokens | The encrypted session data |
-
-`open` favors availability: requests go through without Redis. `closed` refuses what it cannot check, so Redis is needed for every request as with stateful sessions, but the session data still lives in the cookie and an outage loses nothing. Use stateful sessions when the tokens must not reach the browser, or when a logout must delete the session on the server. A copy of a cookie stays valid until it times out whenever a logout cannot revoke it, so keep `session.absolute_timeout` and `session.rolling_timeout` short, and keep `session.secret` secret: changing it logs everyone out. See [Logout behavior and limitations](#logout-behavior-and-limitations) for the details of a failed logout.
+A copy of a cookie stays valid until it times out whenever a logout cannot revoke it, so keep the timeouts short. Changing `session.secret` logs everyone out. See [Logout behavior and limitations](#logout-behavior-and-limitations).
 
 #### Concurrent refreshes
 

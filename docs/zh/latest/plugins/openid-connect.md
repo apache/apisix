@@ -401,41 +401,26 @@ Cookie 会话存储在客户端，APISIX 通常无法单独将其失效。要启
 
 #### 选择会话模式
 
-默认情况下，Cookie 会话只保存在 Cookie 中，不需要 Redis，登出只会清除 Cookie，因此被复制的 Cookie 在超时之前仍然有效。要吊销会话，可以让会话保留在 Cookie 中并启用 `session.revocation`（无状态），由 `revocation_fail_mode` 决定无法读取 Redis 时的行为；也可以将 `session.storage` 设为 `redis`（有状态），把会话保存在 Redis 中。下表对这三种方式做了比较。
+默认情况下，Cookie 会话保存在 Cookie 中，不需要 Redis。要吊销会话，可以启用 `session.revocation`（无状态：会话仍在 Cookie 中，Redis 只保存很小的吊销记录），或将 `session.storage` 设为 `redis`（有状态：会话保存在 Redis 中）。
 
-**请求**
-
-| | 无状态，`open` | 无状态，`closed` | 有状态（`session.storage: redis`） |
+| | 无状态，`open` | 无状态，`closed` | 有状态 |
 |---|---|---|---|
-| Redis 不可用时，带有效会话的请求 | 被接受，日志中有警告 | 返回 `503` 并拒绝 | 返回 `500` 失败 |
-| Redis 不可用时，不带 Cookie 的请求 | 发送到登录 | 发送到登录，而不是 `503` | 返回 `500` 失败 |
-| 只带 Bearer 令牌的请求（`bearer_only`） | 不受影响 | 不受影响 | 不受影响 |
-| Redis 不可用或无法写入时的登录 | `503` | `503` | 失败 |
-| Redis 无法写入时的会话 Cookie 刷新（滚动超时） | 请求通过；跳过刷新并保留旧 Cookie | `503`，保留旧 Cookie | 请求通过 |
-| 登出前被复制、登出后使用的 Cookie | 被拒绝；其他 worker 最多可能在 `revocation_cache_ttl` 秒内仍接受 | 被拒绝；其他 worker 最多可能在 `revocation_cache_ttl` 秒内仍接受 | 被拒绝 |
-| 多个实例对同一会话并发刷新令牌 | 每个实例各自协调，见下文 | 每个实例各自协调 | 每个实例各自协调 |
+| 会话数据 | 在 Cookie 中，已加密 | 在 Cookie 中，已加密 | 在 Redis 中，已加密 |
+| Redis 不可用，有效会话 | 被接受 | `503` | `500` |
+| Redis 不可用，已吊销的 Cookie | 被接受 | 被拒绝 | 被拒绝 |
+| 登录，Redis 无法写入 | `503` | `503` | 失败 |
+| 会话刷新，Redis 无法写入 | 跳过，保留旧 Cookie | `503` | 通过 |
+| 登出，Redis 无法写入 | `503`，Cookie 被清除 | `503`，Cookie 被清除 | 会话被删除；Redis 不可用时保留 |
+| 登出后的 Cookie 副本 | 在 `revocation_cache_ttl` 内被拒绝 | 在 `revocation_cache_ttl` 内被拒绝 | 被拒绝 |
+| 会话有效期间的 Cookie 副本 | 有效；`session.revoke_reuse` 可检测重用 | 有效；`session.revoke_reuse` 可检测重用 | 有效；没有重用检测 |
+| Redis 丢失数据 | 已吊销的 Cookie 再次有效 | 已吊销的 Cookie 再次有效 | 所有用户被登出 |
+| 读取 Redis 得到 | 吊销记录，没有令牌 | 吊销记录，没有令牌 | 加密的会话数据 |
 
-**登出、数据和开销**
+* **无状态，`open`：** 请求无需 Redis 即可通过，因此 Redis 不可用时已吊销的 Cookie 可能被接受。
+* **无状态，`closed`：** 与有状态会话一样，请求需要 Redis，但令牌仍在 Cookie 中，故障不会丢失任何数据。
+* **有状态：** 令牌保存在服务器上，登出会删除会话。每个请求都需要 Redis。
 
-| | 无状态，`open` | 无状态，`closed` | 有状态（`session.storage: redis`） |
-|---|---|---|---|
-| 会话数据和令牌 | 在加密的 Cookie 中 | 在加密的 Cookie 中 | 在 Redis 中，Cookie 只保存 ID |
-| Redis 保存的内容 | 吊销记录和交换记录 | 吊销记录和交换记录 | 整个会话 |
-| 无法写入的登出 | 返回 `503`，Cookie 被清除；被复制的 Cookie 在超时之前仍然有效，除非使用副本再次登出 | 返回 `503`，Cookie 被清除；被复制的 Cookie 在超时之前仍然有效，除非使用副本再次登出 | Redis 不可用：重定向到身份提供方，但保留 Cookie 和会话，会话仍然有效。Redis 仅拒绝写入：删除会话并登出 |
-| Redis 丢失数据 | 已吊销的 Cookie 会再次被接受 | 已吊销的 Cookie 会再次被接受 | 所有用户被登出 |
-| Redis 查询 | 每个请求一次，worker 缓存可减少查询 | 每个请求一次，worker 缓存可减少查询 | 每个请求至少一次 |
-| Redis 内存 | 每次登录几条很小的记录 | 每次登录几条很小的记录 | 会话在其生命周期内占用 |
-
-**安全**
-
-| | 无状态，`open` | 无状态，`closed` | 有状态（`session.storage: redis`） |
-|---|---|---|---|
-| 令牌的位置 | 在浏览器中，位于 AES-256-GCM 加密的 Cookie 内，密钥由 `session.secret` 派生；较大的令牌会使 Cookie 被拆分成多个分块 | 在浏览器中，位于 AES-256-GCM 加密的 Cookie 内，密钥由 `session.secret` 派生；较大的令牌会使 Cookie 被拆分成多个分块 | 在服务器上；Cookie 只保存 ID |
-| 会话有效期间被复制或窃取的 Cookie | 在会话结束前有效；启用 `session.revoke_reuse` 后，在 `stale_ttl` 之后使用的副本会被检测到，并吊销由它保存出的所有 Cookie | 在会话结束前有效；启用 `session.revoke_reuse` 后，在 `stale_ttl` 之后使用的副本会被检测到，并吊销由它保存出的所有 Cookie | 在会话结束前有效；没有重用检测 |
-| Redis 不可用时已吊销的 Cookie | 在 Redis 恢复之前会被接受，除非 worker 仍缓存着该吊销记录 | 被拒绝 | 被拒绝 |
-| 能读取 Redis 的人看到的内容 | 吊销记录和交换记录，默认使用会话 ID 的哈希；没有令牌 | 吊销记录和交换记录，默认使用会话 ID 的哈希；没有令牌 | 加密的会话数据 |
-
-`open` 优先保证可用性：请求无需 Redis 即可通过。`closed` 拒绝无法检查的会话，因此与有状态会话一样每个请求都需要 Redis，但会话数据仍在 Cookie 中，Redis 故障不会丢失任何数据。如果令牌不应到达浏览器，或登出必须在服务器上删除会话，请使用有状态会话。只要登出无法吊销某个 Cookie，它的副本在超时之前就一直有效，因此请将 `session.absolute_timeout` 和 `session.rolling_timeout` 设置得较短，并妥善保管 `session.secret`：更改它会使所有用户登出。失败登出的细节请参见[登出行为与限制](#登出行为与限制)。
+只要登出无法吊销某个 Cookie，它的副本在超时之前就一直有效，因此请将超时设置得较短。更改 `session.secret` 会使所有用户登出。参见[登出行为与限制](#登出行为与限制)。
 
 #### 并发刷新
 
