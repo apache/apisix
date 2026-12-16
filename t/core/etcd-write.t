@@ -1233,6 +1233,7 @@ deployment:
         content_by_lua_block {
             local config_local = require("apisix.core.config_local")
             local t = require("lib.test_admin").test
+            local etcd = require("apisix.core.etcd")
             local origin_local_conf = config_local.local_conf
             local fail = false
             config_local.local_conf = function(...)
@@ -1241,10 +1242,6 @@ deployment:
                 end
                 return origin_local_conf(...)
             end
-
-            -- reload so that the module picks up the patched local_conf
-            package.loaded["apisix.core.etcd"] = nil
-            local etcd = require("apisix.core.etcd")
 
             -- the first Admin API write succeeds and caches the etcd client
             local code, body = t('/apisix/admin/routes/1',
@@ -1283,7 +1280,6 @@ deployment:
 
             t('/apisix/admin/routes/1', ngx.HTTP_DELETE)
             config_local.local_conf = origin_local_conf
-            package.loaded["apisix.core.etcd"] = nil
         }
     }
 --- request
@@ -1433,8 +1429,6 @@ etcd write is only allowed in control plane admin context
                 return copy
             end
 
-            package.loaded["apisix.core.etcd"] = nil
-
             local code = t('/apisix/admin/routes/disabled-admin',
                 ngx.HTTP_PUT,
                 [[{
@@ -1448,7 +1442,6 @@ etcd write is only allowed in control plane admin context
                 }]])
 
             config_local.local_conf = origin_local_conf
-            package.loaded["apisix.core.etcd"] = nil
 
             local got = assert(etcd.get("/routes/disabled-admin"))
             ngx.say("blocked: ", code >= 500, ", key: ", got.status)
