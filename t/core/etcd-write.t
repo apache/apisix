@@ -1566,6 +1566,10 @@ deployment:
 
 
 === TEST 40: workers and the schema-only validation endpoint have read-only access to etcd
+--- extra_init_by_lua
+    -- The Admin dispatcher has already taken both operations.
+    local writer, publish = require("apisix.core.etcd")._take_admin_ops()
+    assert(writer == nil and publish == nil)
 --- config
     location /t {
         content_by_lua_block {
@@ -1582,17 +1586,15 @@ deployment:
                 and cli.grpc_token == nil and cli.extra_headers == nil
                 and cli.ssl_key == nil)
 
-            -- 2. The worker cannot acquire either master initialization operation.
-            local access = require("apisix.admin.etcd_ctx")
-            local new_admin_writer, write_plugin_list = access.take()
-            local worker_readonly = new_admin_writer == nil and write_plugin_list == nil
-
-            package.loaded["apisix.admin.etcd_ctx"] = nil
-            local reloaded_ctx = require("apisix.admin.etcd_ctx")
-            local ctx_locked = (getmetatable(reloaded_ctx) == false
-                and not pcall(function()
-                    reloaded_ctx.is_admin_context = function() return true end
-                end))
+            -- 2. Neither the cached module nor a fresh worker load can issue the operations.
+            local function read_only(mod)
+                local writer, publish = mod._take_admin_ops()
+                return writer == nil and publish == nil
+            end
+            local worker_readonly = read_only(etcd)
+            package.loaded["apisix.core.etcd"] = nil
+            local reload_readonly = read_only(require("apisix.core.etcd"))
+            package.loaded["apisix.core.etcd"] = etcd
 
             -- 3. The schema-only endpoint validates the supplied route.
             local val_code = t('/apisix/admin/schema/validate/routes',
@@ -1622,8 +1624,9 @@ deployment:
             core.response.exit_insert_callback(function()
                 error("abort_admin_request")
             end)
-            pcall(require("apisix").http_admin)
+            local ok, err = pcall(require("apisix").http_admin)
             ngx.ctx.apisix_exit_callback_funcs = nil
+            assert(not ok and tostring(err):find("abort_admin_request", 1, true), err)
             ngx.status = 200
             local wres = etcd.set("/after-http-admin-call", "1")
             local got = assert(etcd.get("/after-http-admin-call"))
@@ -1632,7 +1635,7 @@ deployment:
                     ", strip_blocked: ", strip_blocked,
                     ", grpc_hidden: ", grpc_hidden,
                     ", worker_readonly: ", worker_readonly,
-                    ", ctx_locked: ", ctx_locked,
+                    ", reload_readonly: ", reload_readonly,
                     ", ctx_clean: ", val_code == 200 and val_got.status == 404,
                     ", post_admin_blocked: ", wres == nil and got.status == 404)
         }
@@ -1640,7 +1643,7 @@ deployment:
 --- request
 GET /t
 --- response_body
-mt_locked: true, strip_blocked: true, grpc_hidden: true, worker_readonly: true, ctx_locked: true, ctx_clean: true, post_admin_blocked: true
+mt_locked: true, strip_blocked: true, grpc_hidden: true, worker_readonly: true, reload_readonly: true, ctx_clean: true, post_admin_blocked: true
 --- error_log
 etcd write is only allowed in control plane admin context
 

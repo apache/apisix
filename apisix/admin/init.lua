@@ -16,7 +16,7 @@
 --
 local require = require
 local core = require("apisix.core")
-local new_admin_writer, write_plugin_list = require("apisix.admin.etcd_ctx").take()
+local new_admin_writer, write_plugin_list = core.etcd._take_admin_ops()
 local get_uri_args = ngx.req.get_uri_args
 local route = require("apisix.utils.router")
 local plugin = require("apisix.plugin")

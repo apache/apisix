@@ -15,132 +15,69 @@
 -- limitations under the License.
 --
 local config_local = require("apisix.core.config_local")
-local v3_adapter   = require("apisix.admin.v3_adapter")
+local core_etcd    = require("apisix.core.etcd")
 local etcd         = require("resty.etcd")
-local clone_tab    = require("table.clone")
+local assert       = assert
+local tonumber     = tonumber
 
 
 local _M = {}
 
 
-local function close_cli(etcd_cli)
-    if etcd_cli and etcd_cli.close then
-        etcd_cli:close()
-    end
-end
-
-
-local function new_raw_cli()
-    local local_conf, err = config_local.local_conf()
-    if not local_conf then
+-- Fixtures may need to store data that the Admin API would reject.
+function _M.new()
+    local conf, err = config_local.local_conf()
+    if not conf then
         return nil, nil, err
     end
 
-    local etcd_conf = clone_tab(local_conf.etcd)
-    local prefix = etcd_conf.prefix
-    etcd_conf.http_host = etcd_conf.host
-    etcd_conf.host = nil
-    etcd_conf.prefix = nil
-    etcd_conf.protocol = "v3"
-    etcd_conf.api_prefix = "/v3"
-
-    if local_conf.apisix.ssl and local_conf.apisix.ssl.ssl_trusted_certificate then
-        etcd_conf.trusted_ca = local_conf.apisix.ssl.ssl_trusted_certificate
-    end
-
-    etcd_conf.ssl_verify = true
-    if etcd_conf.tls then
-        if etcd_conf.tls.verify == false then
-            etcd_conf.ssl_verify = false
-        end
-
-        if etcd_conf.tls.cert then
-            etcd_conf.ssl_cert_path = etcd_conf.tls.cert
-            etcd_conf.ssl_key_path = etcd_conf.tls.key
-        end
-
-        if etcd_conf.tls.sni then
-            etcd_conf.sni = etcd_conf.tls.sni
-        end
-    end
-
-    local cli, cli_err = etcd.new(etcd_conf)
+    local opts, prefix = core_etcd.client_options(conf)
+    local cli, err = etcd.new(opts)
     if not cli then
-        return nil, nil, cli_err
+        return nil, nil, err
     end
-
     return cli, prefix
 end
-_M.new = new_raw_cli
 
 
-function _M.set(key, value)
-    local etcd_cli, prefix, err = new_raw_cli()
-    if not etcd_cli then
+local function write(method, key, ...)
+    local cli, prefix, err = _M.new()
+    if not cli then
         return nil, err
     end
 
-    local res, err = etcd_cli:set(prefix .. key, value, {prev_kv = true})
-    close_cli(etcd_cli)
+    local res, err = cli[method](cli, prefix .. key, ...)
+    if cli.close then
+        cli:close()
+    end
     if not res then
         return nil, err
     end
-
     if res.body.error then
         return nil, res.body.error
     end
-
     if not (res.body.header and res.body.header.revision) then
         return nil, "etcd response missing header.revision"
     end
-    res.headers["X-Etcd-Index"] = res.body.header.revision
+    return res
+end
 
-    v3_adapter.to_v3(res.body, "set")
-    res.body.node = {
-        key = prefix .. key,
-        value = value,
-    }
-    res.status = 201
-    if res.body.prev_kv then
-        res.status = 200
-        res.body.prev_kv = nil
-    end
 
-    return res, nil
+function _M.set(key, value)
+    return write("set", key, value)
 end
 
 
 function _M.delete(key)
-    local etcd_cli, prefix, err = new_raw_cli()
-    if not etcd_cli then
-        return nil, err
-    end
+    return write("delete", key)
+end
 
-    local full_key = prefix .. key
-    local res, err = etcd_cli:delete(full_key)
-    close_cli(etcd_cli)
-    if not res then
-        return nil, err
-    end
 
-    if not (res.body.header and res.body.header.revision) then
-        return nil, "etcd response missing header.revision"
-    end
-    res.headers["X-Etcd-Index"] = res.body.header.revision
-
-    if not res.body.deleted then
-        res.body.kvs = nil
-        res.body.message = "Key not found"
-        res.reason = "Not found"
-        res.status = 404
-        return res, nil
-    end
-
-    v3_adapter.to_v3(res.body, "delete")
-    res.body.node = {}
-    res.body.key = full_key
-
-    return res, nil
+function _M.set_and_get(key, value)
+    local put = assert(_M.set(key, value))
+    local got = assert(core_etcd.get(key))
+    assert(got.body.node and got.body.node.modifiedIndex == tonumber(put.body.header.revision))
+    return got
 end
 
 

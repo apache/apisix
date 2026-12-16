@@ -108,6 +108,21 @@ plugins_key=/apisix-stream-sync/plugins
 plugin_version() {
     etcdctl get "$plugins_key" -w json | jq -er '.kvs[0].version'
 }
+wait_for_plugins() {
+    local before=$1
+    for _ in $(seq 1 50); do
+        if [ "$(plugin_version)" -gt "$before" ]; then
+            break
+        fi
+        sleep 0.2
+    done
+    test "$(plugin_version)" -eq "$((before + 1))"
+    etcdctl get "$plugins_key" --print-value-only | jq -es '
+        any(.[]; sort_by(.stream // false) ==
+                 [{"name":"ip-restriction"}, {"name":"ip-restriction","stream":true}])'
+}
+
+stream_only='[{"name":"ip-restriction","stream":true}]'
 for mode in stream 'http&stream'; do
     cat > conf/config.yaml <<EOF
 apisix:
@@ -116,6 +131,8 @@ apisix:
     stream_proxy:
         tcp:
             - addr: 9100
+nginx_config:
+    worker_processes: 2
 plugins: [ip-restriction]
 stream_plugins: [ip-restriction]
 deployment:
@@ -126,21 +143,27 @@ deployment:
         prefix: /apisix-stream-sync
         host: ["http://127.0.0.1:2379"]
 EOF
-    etcdctl put "$plugins_key" '[{"name":"ip-restriction","stream":true}]'
+    etcdctl put "$plugins_key" "$stream_only"
     before=$(plugin_version)
     make run
-    for _ in $(seq 1 50); do
-        if [ "$(plugin_version)" -gt "$before" ]; then
-            break
-        fi
-        sleep 0.2
-    done
+    wait_for_plugins "$before"
+    echo "passed: $mode startup reconciled both plugin entries in a single write"
+
+    if [ "$mode" = 'http&stream' ]; then
+        # The Admin API returns before worker 0 publishes the local list.
+        wait_for_tcp 127.0.0.1 9180
+        admin_key=$(yq '.deployment.admin.admin_key[0].key' conf/config.yaml | sed 's/"//g')
+        etcdctl put "$plugins_key" "$stream_only"
+        before=$(plugin_version)
+        curl -fsS --max-time 5 -X PUT http://127.0.0.1:9180/apisix/admin/plugins/reload \
+            -H "X-API-KEY: $admin_key"
+        wait_for_plugins "$before"
+        # Leave the one-second reconciliation timer time to catch a missed broadcast.
+        sleep 2
+    fi
+
     make stop
     test "$(plugin_version)" -eq "$((before + 1))"
-    etcdctl get "$plugins_key" --print-value-only | jq -es '
-        any(.[]; sort_by(.stream // false) ==
-                 [{"name":"ip-restriction"}, {"name":"ip-restriction","stream":true}])'
-    echo "passed: $mode startup reconciled both plugin entries in a single write"
 done
 
 echo '

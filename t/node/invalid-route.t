@@ -31,12 +31,7 @@ __DATA__
     location /t {
         content_by_lua_block {
             local test_etcd = require("lib.test_etcd")
-            local res, err = test_etcd.set("/routes/1", [[mexxxxxxxxxxxxxxx]])
-
-            if res.status >= 300 then
-                res.status = code
-            end
-
+            local res = test_etcd.set_and_get("/routes/1", [[mexxxxxxxxxxxxxxx]])
             ngx.print(require("toolkit.json").encode(res.body))
             ngx.sleep(1)
         }

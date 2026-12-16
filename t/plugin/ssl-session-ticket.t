@@ -615,7 +615,7 @@ deployment:
                 keys = {de.MARKER .. de.aes_cbc_encrypt(old, h.b64(n))},
             }))
             -- the config watcher of this process has received it
-            local revision = tonumber(res.headers["X-Etcd-Index"])
+            local revision = tonumber(res.body.header.revision)
             local plugin = require("apisix.plugin")
             local item
             local deadline = ngx.now() + 5

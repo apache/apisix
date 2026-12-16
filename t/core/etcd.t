@@ -445,7 +445,7 @@ abc
             local dir = "/watch-handle/"
             local key = dir .. "event"
             local res = assert(test_etcd.set(key, "observed"))
-            local opts = {start_revision = res.headers["X-Etcd-Index"], need_cancel = true,
+            local opts = {start_revision = res.body.header.revision, need_cancel = true,
                           timeout = 2}
             for method, path in pairs({watch = key, watchdir = dir}) do
                 local read, err, handle = cli[method](cli, prefix .. path, opts)

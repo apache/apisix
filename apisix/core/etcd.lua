@@ -191,7 +191,13 @@ local function readonly_client(client, prefix, err)
 end
 
 
-local function _new(etcd_conf)
+-- Build client options without modifying the caller's configuration.
+local function client_options(local_conf)
+    local etcd_conf = clone_tab(local_conf.etcd)
+    if local_conf.apisix.ssl and local_conf.apisix.ssl.ssl_trusted_certificate then
+        etcd_conf.trusted_ca = local_conf.apisix.ssl.ssl_trusted_certificate
+    end
+
     local prefix = etcd_conf.prefix
     etcd_conf.http_host = etcd_conf.host
     etcd_conf.host = nil
@@ -216,24 +222,15 @@ local function _new(etcd_conf)
         end
     end
 
-    local etcd_cli, err = etcd.new(etcd_conf)
-    if not etcd_cli then
-        return nil, nil, err
-    end
-
-    return etcd_cli, prefix
+    return etcd_conf, prefix
 end
+_M.client_options = client_options
 
 
 local function new_client(enable_health_check)
     local local_conf, err = config_local.local_conf()
     if not local_conf then
         return nil, nil, err
-    end
-
-    local etcd_conf = clone_tab(local_conf.etcd)
-    if local_conf.apisix.ssl and local_conf.apisix.ssl.ssl_trusted_certificate then
-        etcd_conf.trusted_ca = local_conf.apisix.ssl.ssl_trusted_certificate
     end
 
     if enable_health_check and not health_check.conf then
@@ -243,7 +240,13 @@ local function new_client(enable_health_check)
         })
     end
 
-    return _new(etcd_conf)
+    local etcd_conf, prefix = client_options(local_conf)
+    local etcd_cli, err = etcd.new(etcd_conf)
+    if not etcd_cli then
+        return nil, nil, err
+    end
+
+    return etcd_cli, prefix
 end
 
 
@@ -805,7 +808,15 @@ local function write_plugin_list(plugins, revision)
 end
 
 
-require("apisix.admin.etcd_ctx").install(new_admin_writer, write_plugin_list)
+-- Hand both operations to the Admin dispatcher once during master initialization.
+function _M._take_admin_ops()
+    if not ngx_get_phase or ngx_get_phase() ~= "init" then
+        return
+    end
+    local writer, publish = new_admin_writer, write_plugin_list
+    new_admin_writer, write_plugin_list = nil, nil
+    return writer, publish
+end
 
 for name in pairs(admin_writes) do
     _M[name] = deny_write

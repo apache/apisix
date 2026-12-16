@@ -219,7 +219,7 @@ qr/\{"error_msg":"invalid configuration: property \\"status\\" validation failed
         content_by_lua_block {
             local core = require("apisix.core")
             local test_etcd = require("lib.test_etcd")
-            local res, err = test_etcd.set("/routes/1", core.json.decode([[{
+            local res = test_etcd.set_and_get("/routes/1", core.json.decode([[{
                     "uri": "/hello",
                     "priority": 0,
                     "id": "1",
@@ -232,9 +232,6 @@ qr/\{"error_msg":"invalid configuration: property \\"status\\" validation failed
                         "type": "roundrobin"
                     }
                 }]]))  ---mock old route data in etcd
-            if res.status >= 300 then
-                res.status = code
-            end
             ngx.print(require("toolkit.json").encode(res.body))
             ngx.sleep(1)
         }
