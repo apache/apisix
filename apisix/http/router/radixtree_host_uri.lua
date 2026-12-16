@@ -19,6 +19,7 @@ local router = require("apisix.utils.router")
 local core = require("apisix.core")
 local event = require("apisix.core.event")
 local apisix_expr = require("apisix.native.expr")
+local native_ip = require("apisix.native.ip")
 local get_services = require("apisix.http.service").services
 local service_fetch = require("apisix.http.service").get
 local ipairs = ipairs
@@ -65,6 +66,18 @@ local function push_host_router(route, host_routes, only_uri_routes)
         vars = nil
     end
 
+    -- checked before vars, as radixtree does
+    local remote_addrs = route.value.remote_addrs or route.value.remote_addr
+    if remote_addrs and native_ip.active() then
+        filter_fun, err = native_ip.radixtree_filter(remote_addrs, filter_fun)
+        if not filter_fun then
+            core.log.error("failed to create the 'remote_addrs' matcher: ", err,
+                            " route id: ", route.value.id)
+            return
+        end
+        remote_addrs = nil
+    end
+
     local hosts = route.value.hosts
     if not hosts then
         if route.value.host then
@@ -86,8 +99,7 @@ local function push_host_router(route, host_routes, only_uri_routes)
         paths = route.value.uris or route.value.uri,
         methods = route.value.methods,
         priority = route.value.priority,
-        remote_addrs = route.value.remote_addrs
-                       or route.value.remote_addr,
+        remote_addrs = remote_addrs,
         vars = vars,
         filter_fun = filter_fun,
         handler = function (api_ctx, match_opts)

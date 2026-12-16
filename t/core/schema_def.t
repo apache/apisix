@@ -61,6 +61,14 @@ __DATA__
                 "127.0.0.1/21",
                 "127.0.0.1/30",
                 "127.0.0.1/32",
+                "::1/0",
+                "::1/9",
+                "::1/64",
+                "::1/99",
+                "::1/100",
+                "::1/119",
+                "::1/120",
+                "::1/128",
             }
             for _, c in ipairs(cases) do
                 local ok, err = core.schema.check(schema, {ip = c})
@@ -70,6 +78,10 @@ __DATA__
 
             local cases = {
                 "127.0.0.1/33",
+                "127.0.0.1/08",
+                "::1/129",
+                "::1/200",
+                "::1/064",
             }
             for _, c in ipairs(cases) do
                 local ok, err = core.schema.check(schema, {ip = c})

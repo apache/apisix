@@ -76,7 +76,8 @@ local ip_def = {
     {title = "IPv4", type = "string", format = "ipv4"},
     {title = "IPv4/CIDR", type = "string", pattern = "^" .. ipv4_def .. "/([12]?[0-9]|3[0-2])$"},
     {title = "IPv6", type = "string", format = "ipv6"},
-    {title = "IPv6/CIDR", type = "string", pattern = "^" .. ipv6_def .. "/[0-9]{1,3}$"},
+    {title = "IPv6/CIDR", type = "string",
+     pattern = "^" .. ipv6_def .. "/(12[0-8]|1[01][0-9]|[1-9]?[0-9])$"},
 }
 _M.ip_def = ip_def
 

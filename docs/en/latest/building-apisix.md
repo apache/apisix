@@ -73,7 +73,7 @@ make install
 
 This will install the runtime-dependent Lua libraries and `apisix-runtime` the `apisix` CLI tool.
 
-`make rust-module` builds `ngx_http_apisix_rs_module`, which APISIX loads by default, against `apisix-runtime-dev`. It needs a Rust toolchain, a C compiler and libclang. With the module, the `vars` of routes and the `_meta.filter` of plugins are evaluated by apisix-expr, and the Admin API rejects a rule that apisix-expr does not support. To run APISIX without the module, set `apisix.enable_rust_module` to `false` in `conf/config.yaml`: lua-resty-expr then evaluates them.
+`make rust-module` builds `ngx_http_apisix_rs_module`, which APISIX loads by default, against `apisix-runtime-dev`. It needs a Rust toolchain, a C compiler and libclang. With the module, the `vars` of routes and the `_meta.filter` of plugins are evaluated by apisix-expr, and the Admin API rejects a rule that apisix-expr does not support. IP addresses, such as the `remote_addrs` of routes and the addresses of the `ip-restriction` plugin, are matched by apisix-ip. To run APISIX without the module, set `apisix.enable_rust_module` to `false` in `conf/config.yaml`: lua-resty-expr and lua-resty-ipmatcher then evaluate them.
 
 :::note
 

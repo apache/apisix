@@ -16,7 +16,7 @@
 //
 
 //! The Lua and LuaJIT behaviors that lua-resty-expr relies on: `tonumber()`
-//! and `tostring()` of numbers, and `bit.tobit()`.
+//! and `tostring()` of numbers.
 //!
 //! The number scanner is a port of `lj_strscan_scan()` from LuaJIT 2.1
 //! (`src/lj_strscan.c`), limited to the `STRSCAN_OPT_TONUM` mode that
@@ -585,11 +585,6 @@ pub(super) fn number_to_string(n: f64) -> String {
     out
 }
 
-/// LuaJIT's `bit.tobit()`: the low 32 bits of `x + 2^52 + 2^51`.
-pub(super) fn tobit(x: f64) -> i32 {
-    (x + 6_755_399_441_055_744.0).to_bits() as u32 as i32
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -753,16 +748,5 @@ mod tests {
                 "tostring({n:?})"
             );
         }
-    }
-
-    #[test]
-    fn tobit_matches_luajit() {
-        assert_eq!(tobit(8.0), 8);
-        assert_eq!(tobit(7.5), 8);
-        assert_eq!(tobit(8.5), 8);
-        assert_eq!(tobit(-1.0), -1);
-        assert_eq!(tobit(4294967295.0), -1);
-        assert_eq!(tobit(f64::INFINITY), 0);
-        assert_eq!(tobit(f64::NEG_INFINITY), 0);
     }
 }

@@ -24,6 +24,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+apisix-ip = { path = "../ip" }
 # Unicode support is off: patterns are matched byte by byte, like PCRE without
 # the UTF option in APISIX 3.x. The regex library runs in linear time.
 regex = { version = "1.13", default-features = false, features = ["std", "perf"] }

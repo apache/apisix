@@ -16,7 +16,6 @@
 --
 local require = require
 require("resty.dns.resolver") -- preload dns resolver to prevent recursive patch
-local ipmatcher = require("resty.ipmatcher")
 local socket = require("socket")
 local unix_socket = require("socket.unix")
 local ssl = require("ssl")
@@ -60,6 +59,7 @@ do
     local function new_tcp_sock_connect(sock, host, port, opts)
         local core_str = require("apisix.core.string")
         local resolver = require("apisix.core.resolver")
+        local native_ip = require("apisix.native.ip")
 
         if host then
             if core_str.has_prefix(host, "unix:") then
@@ -68,7 +68,7 @@ do
                     return old_tcp_sock_connect(sock, host)
                 end
 
-            elseif not ipmatcher.parse_ipv4(host) and not ipmatcher.parse_ipv6(host) then
+            elseif not native_ip.parse_ipv4(host) and not native_ip.parse_ipv6(host) then
                 local err
                 host, err = resolver.parse_domain(host)
                 if not host then
@@ -141,13 +141,14 @@ do
     local function new_udp_sock_setpeername(sock, host, port)
         local core_str = require("apisix.core.string")
         local resolver = require("apisix.core.resolver")
+        local native_ip = require("apisix.native.ip")
 
         if host then
             if core_str.has_prefix(host, "unix:") then
                 return old_udp_sock_setpeername(sock, host)
             end
 
-            if not ipmatcher.parse_ipv4(host) and not ipmatcher.parse_ipv6(host) then
+            if not native_ip.parse_ipv4(host) and not native_ip.parse_ipv6(host) then
                 local err
                 host, err = resolver.parse_domain(host)
                 if not host then

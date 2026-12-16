@@ -21,7 +21,15 @@ checksum = "c583acf993cf4245c4acb0a2cc2ab1f9cc097de73411bb6d3647ff6af2b1013d"
 name = "apisix-expr"
 version = "0.1.0"
 dependencies = [
+ "apisix-ip",
  "regex",
+ "serde_json",
+]
+
+[[package]]
+name = "apisix-ip"
+version = "0.1.0"
+dependencies = [
  "serde_json",
 ]
 
@@ -209,6 +217,7 @@ name = "ngx_http_apisix_rs_module"
 version = "0.1.0"
 dependencies = [
  "apisix-expr",
+ "apisix-ip",
  "cc",
  "nginx-sys",
  "ngx",

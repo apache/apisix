@@ -117,7 +117,8 @@ impl Condition {
             },
             Cmp::IpMatch(matcher) => match value {
                 None | Some(Value::Bool(false)) => false,
-                Some(Value::String(ip)) => matcher.matches(ip),
+                // A string that is not an address matches nothing.
+                Some(Value::String(ip)) => matcher.matches(ip) == Some(true),
                 Some(other) => {
                     return Err(EvalError::IpMatchValue {
                         variable: self.var.to_string(),

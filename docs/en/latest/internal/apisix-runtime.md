@@ -210,7 +210,7 @@ make rust-module                 # builds rust/target/release/ngx_http_apisix_rs
 
 `make rust-module` builds against `/usr/local/openresty/dev`, or against the directory in `APISIX_RUNTIME_DEV` if it is set.
 
-APISIX loads the module unless `apisix.enable_rust_module` is `false` in `config.yaml`: the CLI adds a `load_module` directive for `modules/ngx_http_apisix_rs_module.so` in the APISIX home to `nginx.conf`, and stops with an error if the file is missing. `make install` installs it into `/usr/local/apisix/modules`. With the module, apisix-expr evaluates the `vars` of routes and the `_meta.filter` of plugins, and the Admin API rejects a rule that it does not support. With `enable_rust_module: false`, nginx does not load the module, and lua-resty-expr evaluates them. `t/APISIX.pm` loads `modules/ngx_http_apisix_rs_module.so`, or the file in `APISIX_RS_MODULE` if it is set, so the Lua tests need the module built against the -dev package of the installed runtime.
+APISIX loads the module unless `apisix.enable_rust_module` is `false` in `config.yaml`: the CLI adds a `load_module` directive for `modules/ngx_http_apisix_rs_module.so` in the APISIX home to `nginx.conf`, and stops with an error if the file is missing. `make install` installs it into `/usr/local/apisix/modules`. With the module, apisix-expr evaluates the `vars` of routes and the `_meta.filter` of plugins, and the Admin API rejects a rule that it does not support. apisix-ip parses and matches the IP addresses of Lua: the `remote_addrs` of routes, `core.ip`, `parse_ipv4()` and `parse_ipv6()` of `core.utils`, and the code that uses them, such as stream routes, `apisix.trusted_addresses` and the `ip-restriction` and `real-ip` plugins. With `enable_rust_module: false`, nginx does not load the module, lua-resty-expr evaluates the rules, and lua-resty-ipmatcher matches the addresses. `t/APISIX.pm` loads `modules/ngx_http_apisix_rs_module.so`, or the file in `APISIX_RS_MODULE` if it is set, so the Lua tests need the module built against the -dev package of the installed runtime.
 
 nginx-sys regenerates its bindings only when one of its environment variables, such as `NGINX_BUILD_DIR`, changes, or when `objs/Makefile` or `objs/ngx_auto_config.h` gets a newer mtime. Installing another apisix-runtime-dev in the same place, such as apisix-runtime-debug-dev in place of apisix-runtime-dev, does neither: dpkg gives each file the build time of the package. A module built with stale bindings still carries the old fingerprint, so nginx refuses to load it. So `make rust-module` writes the fingerprint that it builds against to `rust/target/apisix-runtime-dev.abi`. When the installed apisix-runtime-dev has another fingerprint, it first runs `cargo clean -p nginx-sys` for the dev and release profiles, and cargo then regenerates the bindings and rebuilds the crates that use them. With the same fingerprint, the build stays incremental. `cargo build` and `cargo test` do not check the fingerprint, so after installing another apisix-runtime-dev, run `make rust-module` before them.
 
@@ -233,6 +233,22 @@ A change that needs a new patch or a change to a C module starts in the runtime 
 3. **Update this repository.** Update `ci/runtime.lock` here, in the same pull request as any Rust change that needs the new runtime.
 
 When the installed apisix-runtime-dev has a new fingerprint, `make rust-module` regenerates the bindings, as described in [Building the module](#building-the-module).
+
+## Libraries shared by Rust and Lua
+
+Code that both the Rust data plane and Lua need is written once, as a library in the `rust/` workspace, so that Lua code can move to Rust one piece at a time:
+
+- Each library is a Cargo package with its own public API and tests. It depends on neither nginx, Lua nor Tokio, so it can be built and tested with `cargo test` alone.
+- A package owns its detailed behavior and the tests of it. Code becomes a library of its own only when it is a stable, lower-level capability that several modules use under one contract; that two packages parse or convert something in a similar way is not enough. For example, apisix-ip owns the parsing and matching of standard IP addresses and CIDR networks, and its callers, the `ipmatch` operator of apisix-expr included, use that narrow interface; the Lua number conversions that expressions need stay in apisix-expr.
+
+  | Package | Directory | Contents | 3.x counterpart |
+  |---|---|---|---|
+  | apisix-ip | `rust/ip` | Standard IP addresses and CIDR networks | lua-resty-ipmatcher 0.6.1 |
+  | apisix-expr | `rust/expr` | Conditional expressions, with apisix-ip for `ipmatch` | lua-resty-expr 1.3.2 |
+
+- ngx_http_apisix_rs_module exports a library that Lua uses through `apisix_rs_<library>_*` functions, in `rust/module/src/<library>.rs`, for the LuaJIT FFI.
+- A Lua module in `apisix/native/` gives Lua the interface of the 3.x library: `apisix.native.ip` that of lua-resty-ipmatcher, and `apisix.native.expr` that of lua-resty-expr. It uses the Rust library unless `apisix.enable_rust_module` is `false`, and the 3.x library then.
+- The parity tests of a library compare it with the 3.x library, through fixtures that its `tests/parity/generate.lua` records with that library on apisix-runtime.
 
 ## Rules for the Rust code
 
@@ -285,6 +301,7 @@ The v4 release notes should cover these user-visible changes:
 - Modules removed from the runtime can no longer be used in custom configuration snippets. The list is in [api7/apisix-build-tools#515](https://github.com/api7/apisix-build-tools/pull/515).
 - APISIX loads ngx_http_apisix_rs_module by default. An installation from source has to build it with `make rust-module`, or set `apisix.enable_rust_module` to `false`.
 - With the module, apisix-expr evaluates the `vars` of routes and the `_meta.filter` of plugins. It does not support some regexes that lua-resty-expr accepts through PCRE, such as those with lookaround assertions or back references: the Admin API rejects them, and a route synced with one is not loaded.
+- With the module, apisix-ip matches IP addresses, with the results of lua-resty-ipmatcher for standard addresses and networks. The prefix length of a network must be a decimal integer without leading zeros, at most 32 for IPv4 and 128 for IPv6: the schemas of IPv6 networks, `core.ip.validate_cidr_or_ip()` and an `ipmatch` rule reject any other, such as `::1/129` or `1.2.3.4/24.5`, which APISIX 3.x reads with `tonumber()`. A route with an entry in `remote_addrs` that is not an address, such as `:/8`, which the schema of IPv6 networks accepts, is not loaded. APISIX 3.x fails to build the router then, and matches no route.
 
 ## Branches
 

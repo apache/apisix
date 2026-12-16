@@ -30,7 +30,7 @@ local dns_client     = require("apisix.core.dns.client")
 local ngx_re         = require("ngx.re")
 local lrucache       = require("resty.lrucache.pureffi")
 local tablepool      = require("tablepool")
-local ipmatcher      = require("resty.ipmatcher")
+local native_ip      = require("apisix.native.ip")
 local ffi            = require("ffi")
 local base           = require("resty.core.base")
 local open           = io.open
@@ -74,8 +74,8 @@ ffi.cdef[[
 
 local _M = {
     version = 0.2,
-    parse_ipv4 = ipmatcher.parse_ipv4,
-    parse_ipv6 = ipmatcher.parse_ipv6,
+    parse_ipv4 = native_ip.parse_ipv4,
+    parse_ipv6 = native_ip.parse_ipv6,
 }
 
 

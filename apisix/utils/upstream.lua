@@ -15,7 +15,6 @@
 -- limitations under the License.
 --
 local core = require("apisix.core")
-local ipmatcher = require("resty.ipmatcher")
 local ipairs = ipairs
 local type = type
 local tostring = tostring
@@ -93,8 +92,8 @@ local function parse_domain_for_nodes(nodes)
     local new_nodes = core.table.new(#nodes, 0)
     for _, node in ipairs(nodes) do
         local host = node.host
-        if not ipmatcher.parse_ipv4(host) and
-                not ipmatcher.parse_ipv6(host) then
+        if not core.utils.parse_ipv4(host) and
+                not core.utils.parse_ipv6(host) then
             local ip, err = core.resolver.parse_domain(host)
             if ip then
                 local new_node = core.table.clone(node)
