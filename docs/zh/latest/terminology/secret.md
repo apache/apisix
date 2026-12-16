@@ -52,7 +52,7 @@ APISIX 目前支持通过以下方式存储密钥：
 - **SSL 证书**：SSL 资源的 `cert`、`key`、`certs` 和 `keys` 字段。密钥引用在 TLS 握手时解析。
 - **消费者认证配置**：消费者或凭据的认证插件配置中的任意字符串字段。若认证配置中的密钥引用无法解析，APISIX 会跳过该条记录。
 
-对于 `key-auth`（`key`）、`basic-auth`（`username`）、`hmac-auth`（`key_id`）和 `jwt-auth`（`key`），APISIX 会为直接配置的查找键建立索引。例如，当所有 `basic-auth` 用户名都直接配置时，APISIX 先查找用户名，再通过密钥缓存解析匹配的密码。用户名不存在时不会查询密码。如果某个插件的任一查找键使用密钥引用，APISIX 会在构建该插件的完整查找表时解析引用。其他查找消费者的插件（如 `ldap-auth`）始终使用完整查找表。消费者、凭据或 Secret 配置变更后，APISIX 会重建完整查找表并重新解析其中的引用。
+对于 `key-auth`（`key`）、`basic-auth`（`username`）、`hmac-auth`（`key_id`）和 `jwt-auth`（`key`），APISIX 会为直接配置的查找键建立索引。例如，当所有 `basic-auth` 用户名都直接配置时，APISIX 先查找用户名，再通过密钥缓存解析匹配的密码。用户名不存在时不会查询密码。如果某个插件的任一查找键使用密钥引用，APISIX 会在构建该插件的完整查找表时解析引用。其他查找消费者的插件（如 `ldap-auth`）始终使用完整查找表。消费者、凭据或 Secret 配置变更后，APISIX 会重建完整查找表。重建时通过密钥缓存解析引用，因此只有 Secret 变更或缓存值过期（`apisix.lru.secret.ttl`，默认 300 秒）后，APISIX 才会重新从密钥管理服务读取。
 
 :::tip
 
