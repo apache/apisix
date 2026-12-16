@@ -36,14 +36,19 @@ done
 
 "$real_slapd" "$@" || exit
 
-for _ in $(seq 1 100); do
-    ldapsearch -Y EXTERNAL -H ldapi:/// -b "" -s base -LLL >/dev/null 2>&1
+# ldapsearch has no bound of its own on an accepted connection that is never
+# answered, so each attempt may only use what is left of the 10s.
+deadline=$((SECONDS + 10))
+while ((SECONDS < deadline)); do
+    timeout -k 1 "$((deadline - SECONDS))" \
+        ldapsearch -Y EXTERNAL -H ldapi:/// -b "" -s base -LLL >/dev/null 2>&1
     # 255 is LDAP_SERVER_DOWN: nothing accepts on the socket yet.
-    if [[ $? -ne 255 ]]; then
-        exit 0
-    fi
-    sleep 0.1
+    # 124 and 137 mean the attempt ran out of time.
+    case $? in
+        255|124|137) sleep 0.1 ;;
+        *) exit 0 ;;
+    esac
 done
 
-echo "slapd: ldapi:/// is not accepting connections after 10s" >&2
+echo "slapd: ldapi:/// is not answering after 10s" >&2
 exit 1
