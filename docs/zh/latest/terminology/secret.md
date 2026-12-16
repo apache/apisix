@@ -50,7 +50,9 @@ APISIX 目前支持通过以下方式存储密钥：
 
 - **插件配置**：任何插件配置中的任意字符串字段。密钥引用在 `plugin.filter()` 中自动解析，在插件执行前完成替换。
 - **SSL 证书**：SSL 资源的 `cert`、`key`、`certs` 和 `keys` 字段。密钥引用在 TLS 握手时解析。
-- **消费者认证配置**：消费者认证插件配置中的任意字符串字段（如 `key-auth`、`jwt-auth`）。密钥引用在消费者配置加载时解析。
+- **消费者认证配置**：消费者或凭据的认证插件配置中的任意字符串字段。若认证配置中的密钥引用无法解析，APISIX 会跳过该条记录。
+
+对于 `key-auth`（`key`）、`basic-auth`（`username`）、`hmac-auth`（`key_id`）和 `jwt-auth`（`key`），APISIX 会为直接配置的查找键建立索引。例如，当所有 `basic-auth` 用户名都直接配置时，APISIX 先查找用户名，再通过密钥缓存解析匹配的密码。用户名不存在时不会查询密码。如果某个插件的任一查找键使用密钥引用，APISIX 会在构建该插件的完整查找表时解析引用。
 
 :::tip
 
@@ -64,7 +66,7 @@ APISIX 目前支持通过以下方式存储密钥：
 
 如果某个配置项为：`key: "$ENV://ABC"`，当 APISIX Secret 中没有检索到 $ENV://ABC 对应的真实值，那么 key 的值将是 "$ENV://ABC" 而不是 `nil`。
 
-该行为适用于所有密钥引用：当引用无法解析时（密钥管理器未配置、查询失败或环境变量未设置），字段将保留引用字符串本身，同时错误日志中会记录类似 `failed to resolve secret reference: $secret://vault/1/foo/bar, field: password` 的错误。如果插件表现得像凭证不正确，请先检查错误日志。
+当引用无法解析时，解析器会保留引用字符串，并记录类似 `failed to resolve secret reference: $secret://vault/1/foo/bar, field: password` 的错误。消费者认证会跳过认证配置中仍包含密钥引用的记录。如果插件表现得像凭证不正确，请先检查错误日志。
 
 :::
 
