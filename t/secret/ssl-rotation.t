@@ -359,3 +359,110 @@ second pair matches: true
 pair: true
 other: other-cert other-key
 reads: 1, other reads: 1
+
+
+
+=== TEST 7: ssl objects whose references cannot be resolved
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+            local code, body = t('/apisix/admin/ssls/3',
+                ngx.HTTP_PUT,
+                [[{
+                    "cert": "$secret://vault/missing/pair/cert",
+                    "key": "$secret://vault/missing/pair/key",
+                    "sni": "missing.com"
+                }]]
+            )
+            if code >= 300 then
+                ngx.status = code
+                return ngx.say(body)
+            end
+
+            code, body = t('/apisix/admin/ssls/4',
+                ngx.HTTP_PUT,
+                [[{
+                    "type": "client",
+                    "cert": "$secret://vault/missing/pair/cert",
+                    "key": "$secret://vault/missing/pair/key"
+                }]]
+            )
+            if code >= 300 then
+                ngx.status = code
+                return ngx.say(body)
+            end
+
+            code, body = t('/apisix/admin/routes/2',
+                ngx.HTTP_PUT,
+                [[{
+                    "uri": "/missing_client_cert",
+                    "upstream": {
+                        "scheme": "https",
+                        "type": "roundrobin",
+                        "nodes": {
+                            "127.0.0.1:1983": 1
+                        },
+                        "tls": {
+                            "client_cert_id": 4
+                        }
+                    }
+                }]]
+            )
+            if code >= 300 then
+                ngx.status = code
+                return ngx.say(body)
+            end
+
+            ngx.say("passed")
+        }
+    }
+--- response_body
+passed
+
+
+
+=== TEST 8: a handshake fails with the resolution error when the cert and key cannot be fetched
+--- config
+    listen unix:$TEST_NGINX_HTML_DIR/nginx.sock ssl;
+
+    location /t {
+        content_by_lua_block {
+            -- wait for the ssl objects to sync
+            ngx.sleep(0.5)
+
+            local sock = ngx.socket.tcp()
+            sock:settimeout(2000)
+            local ok, err = sock:connect("unix:$TEST_NGINX_HTML_DIR/nginx.sock")
+            if not ok then
+                return ngx.say("failed to connect: ", err)
+            end
+
+            ngx.say("ssl handshake: ", sock:sslhandshake(nil, "missing.com", false) ~= nil)
+        }
+    }
+--- response_body
+ssl handshake: false
+--- error_log
+failed to resolve secret reference: $secret://vault/missing/pair/cert, err: no secret conf
+--- no_error_log
+failed to parse PEM
+
+
+
+=== TEST 9: an upstream client cert that cannot be fetched fails the request with 502
+--- config
+    location /t {
+        content_by_lua_block {
+            -- wait for the route and ssl objects to sync
+            ngx.sleep(0.5)
+
+            local res, err = require("resty.http").new():request_uri(
+                "http://127.0.0.1:" .. ngx.var.server_port .. "/missing_client_cert")
+            ngx.say(res and res.status or err)
+        }
+    }
+--- response_body
+502
+--- error_log
+failed to get ssl cert: failed to resolve secret reference: $secret://vault/missing/pair/cert
