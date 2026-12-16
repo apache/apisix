@@ -579,6 +579,15 @@ routes:
             local res3, err3 = httpc:request_uri(base_uri .. "?jwt=invalid&jwt=" .. valid_token)
             ngx.say("invalid first status: ", res3.status)
             ngx.say("invalid first body: ", res3.body)
+
+            -- 4. duplicated query parameter with empty first value and a valid cookie
+            local res4, err4 = httpc:request_uri(base_uri .. "?jwt=&jwt=" .. valid_token, {
+                headers = {
+                    Cookie = "jwt=" .. valid_token,
+                },
+            })
+            ngx.say("empty first status: ", res4.status)
+            ngx.say("empty first body: ", res4.body)
         }
     }
 --- response_body
@@ -588,6 +597,8 @@ duplicated status: 200
 duplicated body: hello world
 invalid first status: 401
 invalid first body: {"message":"JWT token invalid"}
+empty first status: 401
+empty first body: {"message":"JWT token invalid"}
 --- no_error_log
 [error]
 lua entry thread aborted

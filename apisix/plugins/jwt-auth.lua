@@ -247,7 +247,7 @@ local function fetch_jwt_token(conf, ctx)
             token = token[1]
         end
 
-        if type(token) == "string" and token ~= "" then
+        if type(token) == "string" then
             if conf.hide_credentials then
                 -- hide for query
                 uri_args[conf.query] = nil
