@@ -49,6 +49,12 @@ When a method authenticates the request, the Plugins listed after it do not run.
 |------|------|----------|---------|--------------|-------------|
 | auth_plugins | array | True | | | An array of at least two authentication Plugins. |
 
+:::note
+
+Nesting `multi-auth` inside `auth_plugins` is not recommended and can lead to unexpected behavior. A nested `multi-auth` behaves the same as listing its Plugins directly in the outer `auth_plugins`, in the same order, so use the flat list instead.
+
+:::
+
 ## Examples
 
 :::note

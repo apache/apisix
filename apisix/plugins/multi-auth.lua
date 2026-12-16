@@ -77,12 +77,29 @@ local function header_key(name)
 end
 
 
+-- request headers the child plugins set for the upstream
+function _M.auth_headers(conf)
+    local names = {}
+    for _, auth_plugin in ipairs(conf.auth_plugins) do
+        for auth_plugin_name, auth_plugin_conf in pairs(auth_plugin) do
+            local auth = plugin.get(auth_plugin_name)
+            if auth and auth.auth_headers then
+                for _, name in ipairs(auth.auth_headers(auth_plugin_conf)) do
+                    core.table.insert(names, name)
+                end
+            end
+        end
+    end
+    return names
+end
+
+
 function _M.rewrite(conf, ctx)
     local auth_plugins = conf.auth_plugins
     local status_code
     local errors = {}
     local ran = {}
-    local winner, winner_conf
+    local winner, winner_name, winner_conf
 
     for k, auth_plugin in pairs(auth_plugins) do
         for auth_plugin_name, auth_plugin_conf in pairs(auth_plugin) do
@@ -97,7 +114,7 @@ function _M.rewrite(conf, ctx)
             status_code = auth_code
             if auth_code == nil then
                 core.log.debug(auth_plugin_name .. " succeed to authenticate the request")
-                winner, winner_conf = auth, auth_plugin_conf
+                winner, winner_name, winner_conf = auth, auth_plugin_name, auth_plugin_conf
                 goto authenticated
             else
                 core.table.insert(errors, auth_plugin_name ..
@@ -117,7 +134,12 @@ function _M.rewrite(conf, ctx)
 
     -- the winner already replaced any client copy of the headers it owns
     local keep = {}
-    if winner and winner.auth_headers then
+    if winner_name == plugin_name then
+        -- a nested multi-auth recorded what its own winner wrote
+        for name in pairs(ctx.multi_auth_keep_headers or {}) do
+            keep[name] = true
+        end
+    elseif winner and winner.auth_headers then
         for _, name in ipairs(winner.auth_headers(winner_conf)) do
             keep[header_key(name)] = true
         end
@@ -130,6 +152,9 @@ function _M.rewrite(conf, ctx)
             core.request.set_header(ctx, name, nil)
         end
     end
+
+    -- an outer multi-auth reads this when this one is its winner
+    ctx.multi_auth_keep_headers = keep
 
     -- drop client copies of headers owned by the skipped plugins
     for _, auth_plugin in pairs(auth_plugins) do

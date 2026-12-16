@@ -47,6 +47,12 @@ import TabItem from '@theme/TabItem';
 |------|------|--------|--------|--------|------|
 | auth_plugins | array | 是 | | | 至少包含两个认证插件的数组。 |
 
+:::note
+
+不建议在 `auth_plugins` 中嵌套 `multi-auth`，这可能导致非预期的行为。嵌套的 `multi-auth` 与将其中的插件按相同顺序直接列在外层 `auth_plugins` 中的效果相同，请直接使用扁平的列表。
+
+:::
+
 ## 使用示例
 
 :::note

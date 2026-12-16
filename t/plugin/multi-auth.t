@@ -1191,3 +1191,149 @@ X-Consumer-Custom-ID: admin-id
 X-Decrypted: forged
 --- response_body eval
 "foo,nil,nil,nil"
+
+
+
+=== TEST 40: nested multi-auth wins and a skipped outer sibling shares its output header
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+            local code, body = t('/apisix/admin/routes/1',
+                ngx.HTTP_PUT,
+                [[{
+                    "plugins": {
+                        "multi-auth": {
+                            "auth_plugins": [
+                                {
+                                    "multi-auth": {
+                                        "auth_plugins": [
+                                            {
+                                                "key-auth": {}
+                                            },
+                                            {
+                                                "jwe-decrypt": {
+                                                    "header": "Authorization",
+                                                    "forward_header": "X-Decrypted"
+                                                }
+                                            }
+                                        ]
+                                    }
+                                },
+                                {
+                                    "jwe-decrypt": {
+                                        "header": "X-Other-Token",
+                                        "forward_header": "X-Decrypted"
+                                    }
+                                }
+                            ]
+                        },
+                        "serverless-post-function": {
+                            "phase": "access",
+                            "functions": [
+                                "return function(conf, ctx) local core = require(\"apisix.core\"); core.response.exit(200, core.request.header(ctx, \"X-Decrypted\") or \"nil\"); end"
+                            ]
+                        }
+                    },
+                    "upstream": {
+                        "nodes": {
+                            "127.0.0.1:1980": 1
+                        },
+                        "type": "roundrobin"
+                    },
+                    "uri": "/hello"
+                }]]
+            )
+
+            if code >= 300 then
+                ngx.status = code
+            end
+            ngx.say(body)
+        }
+    }
+--- request
+GET /t
+--- response_body
+passed
+
+
+
+=== TEST 41: header written by the nested winner is kept
+--- request
+GET /hello
+--- more_headers
+Authorization: Bearer eyJraWQiOiJ1c2VyLWtleSIsImFsZyI6ImRpciIsImVuYyI6IkEyNTZHQ00ifQ..MTIzNDU2Nzg5MDEy.6JeRgm0.rNt131nG5wMvUD1KXbwLGA
+--- response_body eval
+"hello"
+
+
+
+=== TEST 42: outer key-auth wins before a nested multi-auth with jwe-decrypt
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+            local code, body = t('/apisix/admin/routes/1',
+                ngx.HTTP_PUT,
+                [[{
+                    "plugins": {
+                        "multi-auth": {
+                            "auth_plugins": [
+                                {
+                                    "key-auth": {}
+                                },
+                                {
+                                    "multi-auth": {
+                                        "auth_plugins": [
+                                            {
+                                                "basic-auth": {}
+                                            },
+                                            {
+                                                "jwe-decrypt": {
+                                                    "header": "X-Jwe-Token",
+                                                    "forward_header": "X-Decrypted"
+                                                }
+                                            }
+                                        ]
+                                    }
+                                }
+                            ]
+                        },
+                        "serverless-post-function": {
+                            "phase": "access",
+                            "functions": [
+                                "return function(conf, ctx) local core = require(\"apisix.core\"); core.response.exit(200, core.request.header(ctx, \"X-Decrypted\") or \"nil\"); end"
+                            ]
+                        }
+                    },
+                    "upstream": {
+                        "nodes": {
+                            "127.0.0.1:1980": 1
+                        },
+                        "type": "roundrobin"
+                    },
+                    "uri": "/hello"
+                }]]
+            )
+
+            if code >= 300 then
+                ngx.status = code
+            end
+            ngx.say(body)
+        }
+    }
+--- request
+GET /t
+--- response_body
+passed
+
+
+
+=== TEST 43: forward_header inside the skipped nested multi-auth is cleared
+--- request
+GET /hello
+--- more_headers
+apikey: auth-one
+X-Decrypted: client-value
+--- response_body eval
+"nil"
