@@ -39,8 +39,13 @@ done
 # ldapsearch has no bound of its own on an accepted connection that is never
 # answered, so each attempt may only use what is left of the 10s.
 deadline=$((SECONDS + 10))
-while ((SECONDS < deadline)); do
-    timeout -k 1 "$((deadline - SECONDS))" \
+while :; do
+    remaining=$((deadline - SECONDS))
+    # timeout 0 would mean no limit at all.
+    if ((remaining <= 0)); then
+        break
+    fi
+    timeout -k 1 "$remaining" \
         ldapsearch -Y EXTERNAL -H ldapi:/// -b "" -s base -LLL >/dev/null 2>&1
     # 255 is LDAP_SERVER_DOWN: nothing accepts on the socket yet.
     # 124 and 137 mean the attempt ran out of time.
