@@ -299,7 +299,7 @@ end
 
 
 local function find_indexed(name, key_value, retry)
-    local ids, count = index.lookup(name, key_value)
+    local ids, count = consumer_index.lookup(index, name, key_value)
     if not count then
         return nil, nil, nil
     end
@@ -347,9 +347,9 @@ end
 
 
 -- The auth plugins below match the consumer by a unique key attribute, which is
--- the attribute that find_consumer() is called with at runtime. Duplicating such
--- keys across consumers/credentials makes the runtime matching ambiguous: the
--- last loaded consumer silently wins.
+-- the attribute that find_consumer() is called with at runtime. Duplicate
+-- keys make the runtime matching ambiguous. The literal-key index prefers
+-- the most recently modified valid entry. The full map uses load order.
 local plugin_unique_key_attrs = core.table.clone(consumer_index.fields)
 plugin_unique_key_attrs["ldap-auth"] = "user_dn"
 plugin_unique_key_attrs["ldap-auth-advanced"] = "user_dn"
@@ -388,8 +388,8 @@ end
 -- range from etcd on every admin write. The tradeoff is that the local view
 -- may lag the latest writes by one sync cycle, so a duplicate written moments
 -- earlier can slip through under rapid successive or concurrent writes. This
--- is accepted: the check is best-effort protection against misconfiguration,
--- and the authoritative behavior at runtime remains last-loaded-wins.
+-- is accepted: the check is best-effort protection against misconfiguration.
+-- The runtime lookup decides which entry wins if duplicate keys exist.
 --
 -- When writing a consumer, consumer_name is its username and credential_id is
 -- nil: a key owned by the consumer itself (inline or by its credentials) is
@@ -471,7 +471,7 @@ local function filter(consumer)
         -- Delete events have no value. Keep the relative path for credentials.
         local id = consumer.value and consumer.value.id
                    or string_sub(consumer.key, #consumers.key + 2)
-        index.changed(id)
+        consumer_index.changed(index, id)
     end
     if not consumer.value or not consumer.value.plugins then
         return

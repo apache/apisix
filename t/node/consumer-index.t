@@ -28,11 +28,14 @@ __DATA__
 --- config
     location /t {
         content_by_lua_block {
-            local function item(id, key)
-                return {value = {id = id, plugins = {["key-auth"] = {key = key}}}}
+            local function item(id, key, revision)
+                return {
+                    value = {id = id, plugins = {["key-auth"] = {key = key}}},
+                    modifiedIndex = revision,
+                }
             end
             local source = {
-                values = {item("b", "same"), item("a", "same")},
+                values = {item("b", "same", "10"), item("a", "same", "9")},
                 values_hash = {b = 1, a = 2},
                 conf_version = 1,
             }
@@ -42,26 +45,32 @@ __DATA__
                 return self.values[self.values_hash[id]]
             end
 
-            local index = require("apisix.consumer_index").new(source, 1)
-            local function change(id, key)
-                source.values[source.values_hash[id]] = item(id, key)
+            local consumer_index = require("apisix.consumer_index")
+            local index = consumer_index.new(source, 1)
+            local function change(id, key, revision)
+                source.values[source.values_hash[id]] = item(id, key, revision)
                 source.conf_version = source.conf_version + 1
-                index.changed(id)
+                consumer_index.changed(index, id)
             end
             local function lookup(key)
-                return index.lookup("key-auth", key)
+                return consumer_index.lookup(index, "key-auth", key)
             end
 
+            -- The newest revision wins even when it appears first in the snapshot.
+            assert(table.concat(lookup("same"), ",") == "b,a")
+            change("a", "same", 11)
             assert(table.concat(lookup("same"), ",") == "a,b")
+            local before = reads
             change("a", "transient")
             change("a", "new")
             assert(lookup("same")[1] == "b")
             assert(not lookup("transient"))
-            assert(lookup("new")[1] == "a" and reads == 1)
+            assert(lookup("new")[1] == "a" and reads == before + 1)
 
-            change("a", "again")
-            change("b", "again")
-            assert(table.concat(lookup("again"), ",") == "a,b" and reads == 1)
+            -- Equal revisions retain the previous last-loaded-wins rule.
+            change("a", "again", 14)
+            change("b", "again", 14)
+            assert(table.concat(lookup("again"), ",") == "a,b" and reads == before + 1)
             change("a", "$ENV://INDEX_TEST")
             local _, count = lookup("again")
             assert(count == nil)
@@ -127,6 +136,15 @@ passed
             write("alice", nil)
             assert(find("shared").consumer_name == "bob")
             write("alice", {username = "alice"})
+            assert(find("shared").credential_id == "one")
+
+            -- Updating the older entry in place makes it the newest candidate.
+            write("bob", {username = "bob", plugins = plugins("shared"), desc = "newer"})
+            assert(find("shared").consumer_name == "bob")
+            -- Updating a parent must not promote its older credential.
+            write("alice", {username = "alice", desc = "new parent metadata"})
+            assert(find("shared").consumer_name == "bob")
+            write(child, {id = "one", plugins = plugins("shared"), desc = "newest"})
             assert(find("shared").credential_id == "one")
 
             write(child, {id = "one", plugins = plugins("rotated")})
