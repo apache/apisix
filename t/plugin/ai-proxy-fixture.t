@@ -223,7 +223,7 @@ passed
     }
 --- request
 POST /anthropic/v1/messages
-{"model":"claude-3-5-sonnet-20241022","messages":[{"role":"user","content":"hello"}],"max_tokens":100}
+{"model":"client-requested-model","messages":[{"role":"user","content":"hello"}],"max_tokens":100}
 --- more_headers
 X-AI-Fixture: anthropic/messages-basic.json
 --- response_body_like eval
