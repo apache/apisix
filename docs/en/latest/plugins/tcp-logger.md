@@ -45,16 +45,17 @@ This plugin also allows to push logs as a batch to your external TCP server. It 
 | timeout          | integer | False    | 1000    | [1,...]      | Timeout for the upstream to send data.                   |
 | log_format       | object  | False    |  |              | Log format declared as key-value pairs in JSON. Values support strings and nested objects (up to five levels deep; deeper fields are truncated). Within strings, [APISIX](../apisix-variable.md) or [NGINX](http://nginx.org/en/docs/varindex.html) variables can be referenced by prefixing with `$`. |
 | log_format_extra       | object  | False    |  |              | Extra log fields **added on top of** the default log entry, keeping every default field instead of replacing them (unlike `log_format`). Same value syntax as `log_format`. Ignored when `log_format` is set. |
-| tls              | boolean | False    | false   |              | When set to `true` performs SSL verification.            |
-| tls_options      | string  | False    |         |              | TLS options.                                             |
+| tls              | boolean | False    | false   |              | When set to `true`, connects to the TCP server over TLS. |
+| tls_options      | string  | False    |         |              | Server name for SNI and certificate verification. When unset and `tls_verify` is `true`, `host` is used.                                             |
+| tls_verify       | boolean | False    | true    |              | When set to `true`, verifies the server certificate against `apisix.ssl.ssl_trusted_certificate` and its name against `tls_options`. Has no effect when `tls` is `false`. |
 | include_req_body | boolean | False    | false   | [false, true] | When set to `true` includes the request body in the log. |
 | include_req_body_expr  | array   | No       |         |               | Filter for when the `include_req_body` attribute is set to `true`. Request body is only logged when the expression set here evaluates to `true`. See [lua-resty-expr](https://github.com/api7/lua-resty-expr) for more.                                                                                                                          |
 | max_req_body_bytes | integer | False   | 524288   | >=1            | Request bodies within this size will be logged, if the size exceeds the configured value it will be truncated before logging. |
 | include_resp_body | boolean | No       | false   | [false, true] | When set to `true` includes the response body in the log.                                                                                                        |
 | include_resp_body_expr | array   | No  |         |               | Filter for when the `include_resp_body` attribute is set to `true`. Response body is only logged when the expression set here evaluates to `true`. See [lua-resty-expr](https://github.com/api7/lua-resty-expr) for more.                                                                                                                        |
-| max_resp_body_bytes | integer | False  | 524288   | >=1           | Response bodies within this size will be logged, if the size exceeds the configured value it will be truncated before logging. |
+| max_resp_body_bytes | integer | False  | 524288   | >=1           | Response bodies within this size will be logged, if the size exceeds the configured value it will be truncated before logging. For a compressed response, the decoded body is also truncated to this size. |
 
-This Plugin supports using batch processors to aggregate and process entries (logs/data) in a batch. This avoids the need for frequently submitting the data. The batch processor submits data every `5` seconds or when the data in the queue reaches `1000`. See [Batch Processor](../batch-processor.md#configuration) for more information or setting your custom configuration.
+This Plugin supports using batch processors to aggregate and process entries (logs/data) in a batch. This avoids the need for frequently submitting the data. The batch processor submits data every `5` seconds or when the data in the queue reaches `1000`. See [Batch Processor](../batch-processor.md#configurations) for more information or setting your custom configuration.
 
 ### Example of default log format
 

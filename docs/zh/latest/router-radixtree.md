@@ -55,6 +55,10 @@ title: 路由 RadixTree
 
 完全匹配 -> 深度前缀匹配
 
+使用默认路由器 `radixtree_host_uri` 时，APISIX 会先在 `host` 或 `hosts` 与请求主机名匹配的路由中查找符合路径条件的路由。只有这一步没有找到匹配项，才会查找未指定主机名的路由。如果路由设置了 `service_id`，但没有指定主机名，它会继承服务的 `hosts`，并按这些主机名参与匹配。
+
+例如，有两条路由：一条匹配主机名 `api.example.com` 和路径 `/anything/*`，另一条不限制主机名，精确匹配路径 `/anything/demo`。当请求为 `GET /anything/demo` 且主机名为 `api.example.com` 时，第一条路由优先匹配。换成其他主机名后，请求会匹配第二条路由。
+
 以下是规则：
 
 ```text
@@ -133,8 +137,8 @@ $ curl http://127.0.0.1:9180/apisix/admin/routes/2 -H "X-API-KEY: $admin_key" -X
 测试：
 
 ```shell
-curl http://127.0.0.1:1980/hello
-1980
+curl http://127.0.0.1:9080/hello
+# 1980
 ```
 
 所有请求只到达端口 `1980` 的路由。
@@ -190,6 +194,8 @@ $ curl http://127.0.0.1:9080/hello
 
 `host` 规则匹配，请求命中对应的上游，`host` 不匹配，请求返回 404 消息。
 
+对于 absolute-form 请求行，例如 `GET http://test.com/hello HTTP/1.1`，路由基于请求行中的 host 匹配。如果 `Host` 请求头指向另一个 host，APISIX 会以 400 拒绝该请求。端口或大小写不同是允许的。
+
 #### 5. 参数匹配
 
 当使用 `radixtree_uri_with_parameter` 时，我们可以用参数匹配路由。
@@ -209,6 +215,44 @@ apisix:
 ```
 
 此时将匹配 `/blog/dog` 和 `/blog/cat`。
+
+两条参数路由都能匹配同一请求时，可以通过 `priority` 指定由哪条路由处理。
+例如，将 `/languages/:tenant/all` 的优先级设得比 `/languages/:tenant/:language` 高，
+以 `/all` 结尾的请求就会命中带字面量路径段的路由。下面的路由使用 `mocking` 插件显示匹配结果。
+
+```shell
+curl http://127.0.0.1:9180/apisix/admin/routes/languages-one \
+  -H "X-API-KEY: $admin_key" -X PUT -d '
+{
+  "uri": "/languages/:tenant/:language",
+  "methods": ["GET"],
+  "priority": 0,
+  "plugins": {
+    "mocking": {"content_type": "text/plain", "response_example": "one language"}
+  }
+}'
+
+curl http://127.0.0.1:9180/apisix/admin/routes/languages-all \
+  -H "X-API-KEY: $admin_key" -X PUT -d '
+{
+  "uri": "/languages/:tenant/all",
+  "methods": ["GET"],
+  "priority": 10,
+  "plugins": {
+    "mocking": {"content_type": "text/plain", "response_example": "all languages"}
+  }
+}'
+```
+
+通过 APISIX 发送以下请求。
+
+```shell
+curl http://127.0.0.1:9080/languages/acme/all
+# all languages
+
+curl http://127.0.0.1:9080/languages/acme/en
+# one language
+```
 
 更多使用方式请参考：[lua-resty-radixtree#parameters-in-path](https://github.com/api7/lua-resty-radixtree/#parameters-in-path)
 
@@ -230,6 +274,16 @@ apisix:
 保留下来的斜杠会统一归一化为大写 `%2F`，而 radixtree 按字节精确比较，因此路由 URI 若写成小写 `%2f`（例如 `/blog/a%2fb`）将无法匹配。请在路由 URI 中使用大写 `%2F`。
 
 该选项会让位于 `delete_uri_tail_slash` 和 `normalize_uri_like_servlet`：等价性检查是与这两个选项处理之后的 URI 比较的，因此当其中任一确实改写了 URI（去掉末尾斜杠、剥离 servlet 风格的 `;` 参数）时，检查将不再成立，请求会回退到普通匹配而不保留 `%2F`。这种回退是安全的，只是保留编码斜杠的匹配对这类请求不再生效。
+
+#### 6. 转发给上游的路径
+
+路由基于归一化后的 `$uri` 进行匹配：Nginx 会对路径进行百分号解码、解析点段（包括 `..%2F`、`%2e%2e` 等编码形式）、在 `#` 处截断路径并合并连续斜杠。当请求路径与 `$uri` 仅在百分号编码或连续斜杠上存在差异时，APISIX 将原始请求行转发给上游。否则，APISIX 会转发经 Nginx 转义的匹配路径，并附带当前的查询字符串。例如，请求 `/admin/..%2Fapi/x` 会匹配 `/api/*` 路由，上游收到的是 `/api/x`。
+
+此时编码的分隔符会以解码后的形式到达上游：`/api/./a%2Fb%3Bc` 到达上游时为 `/api/a/b;c`，而 `/api/a%2Fb` 会原样转发。
+
+插件在匹配之后对路径或查询字符串所做的修改仍然生效，设置上游 URI 的插件（如 `proxy-rewrite`）仍然优先生效。
+
+启用 `normalize_uri_like_servlet` 时，本节不适用，该选项会自行设置上游路径。
 
 ### 如何通过 Nginx 内置变量过滤路由
 

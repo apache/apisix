@@ -50,11 +50,15 @@ APISIX 目前支持通过以下方式存储密钥：
 
 - **插件配置**：任何插件配置中的任意字符串字段。密钥引用在 `plugin.filter()` 中自动解析，在插件执行前完成替换。
 - **SSL 证书**：SSL 资源的 `cert`、`key`、`certs` 和 `keys` 字段。密钥引用在 TLS 握手时解析。同一个 SSL 资源的证书和私钥会一起获取、缓存和刷新，因此握手时不会把证书与另一个版本的私钥配在一起。请把证书和对应的私钥放在同一个 secret 中（同一个 Vault 路径，或同一个 AWS、GCP secret），这样轮换时两者由同一次请求读取。其中任意一个无法解析时，TLS 握手失败。
-- **消费者认证配置**：消费者认证插件配置中的任意字符串字段（如 `key-auth`、`jwt-auth`）。密钥引用在消费者配置加载时解析。
+- **消费者认证配置**：消费者或凭据的认证插件配置中的任意字符串字段。若认证配置中的密钥引用无法解析，APISIX 会跳过该条记录。
+
+对于 `key-auth`（`key`）、`basic-auth`（`username`）、`hmac-auth`（`key_id`）和 `jwt-auth`（`key`），APISIX 会为直接配置的查找键建立索引。例如，当所有 `basic-auth` 用户名都直接配置时，APISIX 先查找用户名，再通过密钥缓存解析匹配的密码。用户名不存在时不会查询密码。如果某个插件的任一查找键使用密钥引用，APISIX 会在构建该插件的完整查找表时解析引用。
 
 :::tip
 
 当配置字段使用了 `$secret://...` 或 `$env://...` 格式的密钥引用时，该字段上的 schema 校验约束（如 `enum`、`pattern`、`minLength`、`maxLength`）会在配置加载时自动跳过。解析后的值在运行时直接使用，不会再次进行 schema 校验——请确保密钥的实际值对目标字段有效。
+
+该行为仅适用于配置。插件在运行时校验的数据（例如 `request-validation` 校验的请求体和请求头）必须满足所有 schema 约束，以 `$secret://` 或 `$env://` 开头的值也不例外。
 
 :::
 
@@ -62,7 +66,7 @@ APISIX 目前支持通过以下方式存储密钥：
 
 如果某个配置项为：`key: "$ENV://ABC"`，当 APISIX Secret 中没有检索到 $ENV://ABC 对应的真实值，那么 key 的值将是 "$ENV://ABC" 而不是 `nil`。
 
-该行为适用于所有密钥引用：当引用无法解析时（密钥管理器未配置、查询失败或环境变量未设置），字段将保留引用字符串本身，同时错误日志中会记录类似 `failed to resolve secret reference: $secret://vault/1/foo/bar, field: password` 的错误。如果插件表现得像凭证不正确，请先检查错误日志。
+当引用无法解析时，解析器会保留引用字符串，并记录类似 `failed to resolve secret reference: $secret://vault/1/foo/bar, field: password` 的错误。消费者认证会跳过认证配置中仍包含密钥引用的记录。如果插件表现得像凭证不正确，请先检查错误日志。
 
 :::
 

@@ -35,7 +35,7 @@ import TabItem from '@theme/TabItem';
 
 ## 描述
 
-`proxy-cache` 插件提供了根据缓存键缓存响应的功能。该插​​件支持基于磁盘和基于内存的缓存选项，用于缓存 [GET](https://anything.org/learn/serving-over-http/#get-request)、[POST](https://anything.org/learn/serving-over-http/#post-request) 和 [HEAD](https://developer.mozilla.org/en-US/docs/Web/HTTP/Methods/HEAD) 请求。
+`proxy-cache` 插件提供了根据缓存键缓存响应的功能。该插​​件支持基于磁盘和基于内存的缓存选项，用于缓存 [GET](https://developer.mozilla.org/en-US/docs/Web/HTTP/Methods/GET)、[POST](https://developer.mozilla.org/en-US/docs/Web/HTTP/Methods/POST) 和 [HEAD](https://developer.mozilla.org/en-US/docs/Web/HTTP/Methods/HEAD) 请求。
 
 可以根据请求 HTTP 方法、响应状态代码、请求标头值等有条件地缓存响应。
 
@@ -59,6 +59,8 @@ import TabItem from '@theme/TabItem';
 无论 `cache_control` 标志如何，本插件始终遵循上游响应中的 `Cache-Control: private`、`no-store` 与 `no-cache` 指令——携带其中任一指令的响应不会被缓存。`cache_control` 标志只控制请求侧语义（客户端的 `max-age`、`min-fresh` 等请求指令）以及基于 `max-age` / `s-maxage` 的 TTL 推导，不控制是否遵守上游的不可缓存指令。
 
 两种缓存策略都会遵循上游响应中的 `Vary` 响应头（RFC 9111 §4.1）。缓存条目会按请求中 `Vary` 列出的各个头部的值进行分区，因此一个带有 `Vary: Accept-Encoding` 的响应不会被返回给具有不同 `Accept-Encoding` 的请求。`Vary: *` 的响应被视为不可复用，不会被缓存。
+
+`consumer_isolation` 回退使用的 `$remote_user` 不会校验凭证。NGINX 直接从客户端的 `Authorization: Basic` 请求头中解析 `$remote_user`，因此任何客户端都可以声称任意用户名。不要依赖该回退来保护个性化的缓存响应。请在路由上配置认证插件，使身份解析为经过校验的 APISIX 消费者，或对返回用户专属内容的路由关闭缓存。
 
 ## 静态配置
 

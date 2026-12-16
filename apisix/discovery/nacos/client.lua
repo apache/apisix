@@ -28,7 +28,9 @@ local ngx             = ngx
 local string          = string
 local string_sub      = string.sub
 local str_byte        = string.byte
+local tostring        = tostring
 local str_find        = core.string.find
+local plain_find      = string.find
 local log             = core.log
 
 local auth_path = 'auth/login'
@@ -42,9 +44,25 @@ local _M = {}
 
 -- ─── HTTP primitives ──────────────────────────────────────────────────
 
+-- The query of a nacos request may carry credentials (login password,
+-- accessToken); keep it out of anything that is logged.
+local function without_query(url)
+    return (url:match('^[^?]*'))
+end
+
+
+local function redact_url(err, url)
+    local from, to = plain_find(err, url, 1, true)
+    if not from then
+        return err
+    end
+    return string_sub(err, 1, from - 1) .. without_query(url) .. string_sub(err, to + 1)
+end
+
+
 function _M.request(request_uri, path, body, method, basic_auth, timeout)
     local url = request_uri .. path
-    log.info('request url:', request_uri, path)
+    log.info('request url:', without_query(url))
     local headers = {}
     headers['Accept'] = 'application/json'
 
@@ -74,7 +92,7 @@ function _M.request(request_uri, path, body, method, basic_auth, timeout)
         ssl_verify = true,
     })
     if not res then
-        return nil, err
+        return nil, redact_url(tostring(err), url)
     end
 
     if not res.body or res.status ~= 200 then
@@ -190,8 +208,14 @@ end
 
 --- Fetch instances from a single nacos host for a list of services.
 ---
---- Returns: nodes_cache (table of key → nodes), service_names (set of key → true)
+--- Returns: nodes_cache (table of key → nodes),
+---          configured_services (set of key → true)
 ---          On failure: nil, nil, err_string
+---
+--- configured_services holds every service that was queried, including the
+--- services whose query failed. Callers use it to distinguish a service that
+--- is no longer referenced by APISIX configuration from one whose refresh
+--- merely failed, so a failed refresh does not drop a usable cached snapshot.
 ---
 --- options:
 ---   default_weight     (number)    default node weight
@@ -212,12 +236,17 @@ function _M.fetch_from_host(base_uri, username, password, services, options)
     local preserve_metadata = options.preserve_metadata
     local key_builder = options.key_builder
 
+    local parsed, parse_err = http.parse_uri(nil, base_uri)
+    if not parsed then
+        return nil, nil, 'invalid nacos host: ' .. tostring(parse_err)
+    end
+
     local token_param, err = _M.get_token_param(base_uri, username, password, timeout)
     if err then
         return nil, nil, err
     end
 
-    local service_names = {}
+    local configured_services = {}
     local nodes_cache = {}
     local had_success = false
 
@@ -225,6 +254,18 @@ function _M.fetch_from_host(base_uri, username, password, services, options)
         local namespace_id = service_info.namespace_id
         local group_name = service_info.group_name
         local scheme = service_info.scheme or ''
+
+        local key
+        if key_builder then
+            key = key_builder(namespace_id, group_name, service_info.service_name)
+        else
+            key = namespace_id .. '.' .. group_name .. '.' .. service_info.service_name
+        end
+
+        -- Record the key before the query so a failing service is still
+        -- reported as configured by APISIX.
+        configured_services[key] = true
+
         local namespace_param = get_namespace_param(namespace_id)
         local group_name_param = get_group_name_param(group_name)
         local signature_param = _M.get_signed_param(
@@ -234,17 +275,11 @@ function _M.fetch_from_host(base_uri, username, password, services, options)
                            .. signature_param
         local data, req_err = _M.request(base_uri, query_path, nil, 'GET', nil, timeout)
         if req_err then
-            log.error('get_url:', query_path, ' err:', req_err)
+            log.error('failed to fetch nacos service ', service_info.service_name,
+                      ', namespace: ', namespace_id, ', group: ', group_name,
+                      ' err:', req_err)
         else
             had_success = true
-
-            local key
-            if key_builder then
-                key = key_builder(namespace_id, group_name, service_info.service_name)
-            else
-                key = namespace_id .. '.' .. group_name .. '.' .. service_info.service_name
-            end
-            service_names[key] = true
 
             local hosts = data.hosts
             if type(hosts) ~= 'table' then
@@ -275,7 +310,7 @@ function _M.fetch_from_host(base_uri, username, password, services, options)
         return nil, nil, 'all nacos services fetch failed'
     end
 
-    return nodes_cache, service_names
+    return nodes_cache, configured_services
 end
 
 

@@ -89,25 +89,18 @@ When a request goes through APISIX, the plugin's corresponding methods are execu
 
 A route whose `upstream.scheme` is `ws` or `wss` still runs `rewrite`/`access`/`before_proxy`/`log` normally, but replaces `header_filter`/`body_filter`/`delayed_body_filter` with four WebSocket-specific phases: `ws_handshake`, `ws_client_frame`, `ws_upstream_frame`, and `ws_close`. See the ["extra phase" section of the plugin development guide](../plugin-develop.md#extra-phase) for details.
 
-<br />
-<div style={{textAlign: 'center'}}>
-<img src="https://static.apiseven.com/uploads/2023/03/09/ZsH5C8Og_plugins-phases.png" alt="Routes Diagram" width="50%"/>
-</div>
-<br />
-
 ## Plugins execution order
 
-In general, plugins are executed in the following order:
+Global and locally bound plugins for a matched HTTP Route are interleaved by phase:
 
-1. Plugins in [global rules](./global-rule.md)
-   1. plugins in rewrite phase
-   2. plugins in access phase
+1. global-rule plugins in the `rewrite` phase;
+2. locally bound plugins in the `rewrite` phase;
+3. global-rule plugins in the `access` phase; and
+4. locally bound plugins in the `access` phase.
 
-2. Plugins bound to other objects
-   1. plugins in rewrite phase
-   2. plugins in access phase
+A locally bound `rewrite` handler runs before every global-rule `access` handler. If a `rewrite` handler terminates the request, the `access` handlers scheduled after it do not run, but `log` handlers still run.
 
-Within each phase, you can optionally define a new priority number in the `_meta.priority` field of the plugin, which takes precedence over the default plugins priority during execution. Plugins with higher priority numbers are executed first.
+Within each of these groups, you can optionally define a new priority number in the `_meta.priority` field of the plugin, which takes precedence over the default plugin priority during execution. Plugins with higher priority numbers are executed first. A priority does not move a plugin across phase or global/local groups.
 
 For example, if you want to have `limit-count` (priority 1002) run before `ip-restriction` (priority 3000) when requests hit a route, you can do so by passing a higher priority number to `_meta.priority` field of `limit-count`:
 
@@ -146,7 +139,7 @@ Some common configurations can be applied to plugins through the `_meta` configu
 | disable        | boolean        | When set to `true`, the plugin is disabled. |
 | error_response | string/object  | Custom error response. |
 | priority       | integer        | Custom plugin priority. |
-| filter         | array          | Depending on the requested parameters, it is decided at runtime whether the plugin should be executed. Something like this: `{{var, operator, val}, {var, operator, val}, ...}}`. For example: `{"arg_version", "==", "v2"}`, indicating that the current request parameter `version` is `v2`. The variables here are consistent with NGINX internal variables. For details on supported operators, please see [lua-resty-expr](https://github.com/api7/lua-resty-expr#operator-list). |
+| filter         | array          | Depending on the requested parameters, it is decided at runtime whether the plugin should be executed. Something like this: `{{var, operator, val}, {var, operator, val}, ...}}`. For example: `{"arg_version", "==", "v2"}`, indicating that the current request parameter `version` is `v2`. The variables here are consistent with NGINX internal variables. See [APISIX expressions](../router-radixtree.md#how-to-filter-route-by-nginx-built-in-variable) for the supported condition format and operators. |
 
 ### Disable the plugin
 
@@ -214,7 +207,7 @@ The above configuration means setting the priority of the serverless-pre-functio
 :::note
 
 - Custom plugin priority only affects the current object(route, service ...) of the plugin instance binding, not all instances of that plugin. For example, if the above plugin configuration belongs to Route A, the order of execution of the plugins serverless-post-function and serverless-post-function on Route B will not be affected and the default priority will be used.
-- Custom plugin priority does not apply to the rewrite phase of some plugins configured on the consumer. The rewrite phase of plugins configured on the route will be executed first, and then the rewrite phase of plugins (exclude auth plugins) from the consumer will be executed.
+- Route plugins run their `rewrite` handlers first. After APISIX identifies the Consumer, it runs `rewrite` for non-authentication plugins added by the Consumer or its Consumer Group. If both configure the same plugin, APISIX uses the Consumer configuration. Plugins already configured on the effective route skip this second pass, regardless of custom priority.
 
 :::
 
@@ -320,7 +313,7 @@ curl -v /dev/null http://127.0.0.1:9080/get?version=v2 -H"host:httpbin.org"
 
 ## Hot reload
 
-APISIX Plugins are hot-loaded. This means that there is no need to restart the service if you add, delete, modify plugins, or even if you update the plugin code. To hot-reload, you can send an HTTP request through the [Admin API](../admin-api.md):
+To reload the main Lua file of an enabled plugin while APISIX is running, send a request through the [Admin API](../admin-api.md):
 
 :::note
 You can fetch the `admin_key` from `config.yaml` and save to an environment variable with the following command:
@@ -334,6 +327,12 @@ admin_key=$(yq '.deployment.admin.admin_key[0].key' conf/config.yaml | sed 's/"/
 ```shell
 curl http://127.0.0.1:9180/apisix/admin/plugins/reload -H "X-API-KEY: $admin_key" -X PUT
 ```
+
+The endpoint reloads Plugins on the APISIX node that receives the request. In a multi-node deployment, install the same Plugin artifact on every node and call each node's Admin API explicitly. A load-balanced Admin API request does not prove that every node was updated.
+
+An HTTP `200` response with `done` means the node accepted the reload notification. Workers apply the notification asynchronously. Check the error log and send a request through the changed Plugin before considering the reload successful.
+
+For other types of changes and for rollout and rollback guidance, see [Apply plugin changes](../plugin-develop.md#apply-plugin-changes).
 
 :::note
 

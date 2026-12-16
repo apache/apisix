@@ -322,3 +322,7 @@ Server: APISIX/2.14.1
 ```
 
 APISIX 将请求代理到了上游 `httpbin.org` 的 `/get` 路径，并返回了 `HTTP/1.1 200 OK`。整个过程使用 CA bundle 替代 CA 证书是正常可用的。
+
+## 相关文档
+
+- [API 网关后量子密码与抗量子 TLS（PQC）](./post-quantum-cryptography.md)

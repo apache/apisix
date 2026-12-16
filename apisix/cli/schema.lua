@@ -16,6 +16,7 @@
 --
 
 local jsonschema = require("jsonschema")
+local yaml = require("lyaml")
 local pairs = pairs
 local pcall = pcall
 local require = require
@@ -228,6 +229,11 @@ local config_schema = {
                 ssl = {
                     type = "object",
                     properties = {
+                        -- no default: unset means the shared keys, see the
+                        -- ssl-session-ticket plugin
+                        ssl_session_tickets = {
+                            type = "boolean",
+                        },
                         ssl_trusted_certificate = {
                             type = "string",
                             default = "system"
@@ -247,6 +253,11 @@ local config_schema = {
                                     },
                                     enable_http3 = {
                                         type = "boolean",
+                                    },
+                                    backlog = {
+                                        type = "integer",
+                                        minimum = 1,
+                                        maximum = 2147483647,
                                     },
                                 }
                             }
@@ -288,6 +299,13 @@ local config_schema = {
                     description = "cap (in MB) on the request body read for post_arg.* "
                                   .. "route matching; 0 disables the limit",
                 },
+                max_request_headers_readable = {
+                    type = "integer",
+                    minimum = 0,
+                    default = 100,
+                    description = "max number of request headers plugins can read; "
+                                  .. "0 disables the limit",
+                },
             }
         },
         nginx_config = {
@@ -303,7 +321,22 @@ local config_schema = {
                         -- config source; reject early with a clear error
                         pattern = [[\A[^\x00-\x1f]*\z]],
                     }
-                }
+                },
+                http = {
+                    type = "object",
+                    properties = {
+                        access_log_if = {
+                            type = "string",
+                            minLength = 1,
+                            -- disallow control chars, whitespace, and nginx
+                            -- directive delimiters so the unquoted `if=`
+                            -- parameter cannot split or inject directives;
+                            -- require a `$` variable so a bare literal cannot
+                            -- silently disable or bypass conditional logging
+                            pattern = [[\A[^\x00-\x20\x7f;#"']*\$[^\x00-\x20\x7f;#"']*\z]],
+                        },
+                    },
+                },
             },
         },
         http = {
@@ -377,15 +410,6 @@ local admin_schema = {
     properties = {
         admin_key = {
             type = "array",
-            properties = {
-                items = {
-                    properties = {
-                        name = {type = "string"},
-                        key = {type = "string"},
-                        role = {type = "string"},
-                    }
-                }
-            }
         },
         admin_listen = {
             properties = {
@@ -403,7 +427,30 @@ local admin_schema = {
         admin_key_required = {
             type = "boolean",
         },
-    }
+    },
+    -- keep entry checks disabled when admin_key_required is false
+    anyOf = {
+        {
+            properties = {
+                admin_key_required = {enum = {false}},
+            },
+            required = {"admin_key_required"},
+        },
+        {
+            properties = {
+                admin_key = {
+                    items = {
+                        type = "object",
+                        properties = {
+                            key = {type = {"string", "null"}},
+                            role = {enum = {"admin", "viewer"}},
+                        },
+                        required = {"role"},
+                    },
+                },
+            },
+        },
+    },
 }
 
 local deployment_schema = {
@@ -475,7 +522,9 @@ function _M.validate(yaml_conf)
     end
 
     local role = yaml_conf.deployment.role
-    local validator = jsonschema.generate_validator(deployment_schema[role])
+    local validator = jsonschema.generate_validator(deployment_schema[role], {
+        null = yaml.null,
+    })
     local ok, err = validator(yaml_conf.deployment)
     if not ok then
         return false, "invalid deployment " .. role .. " configuration: " .. err

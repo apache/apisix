@@ -35,7 +35,7 @@ import TabItem from '@theme/TabItem';
 
 ## Description
 
-The `proxy-cache` Plugin provides the capability to cache responses based on a cache key. The Plugin supports both disk-based and memory-based caching options to cache for [GET](https://anything.org/learn/serving-over-http/#get-request), [POST](https://anything.org/learn/serving-over-http/#post-request), and [HEAD](https://developer.mozilla.org/en-US/docs/Web/HTTP/Methods/HEAD) requests.
+The `proxy-cache` Plugin provides the capability to cache responses based on a cache key. The Plugin supports both disk-based and memory-based caching options to cache for [GET](https://developer.mozilla.org/en-US/docs/Web/HTTP/Methods/GET), [POST](https://developer.mozilla.org/en-US/docs/Web/HTTP/Methods/POST), and [HEAD](https://developer.mozilla.org/en-US/docs/Web/HTTP/Methods/HEAD) requests.
 
 Responses can be conditionally cached based on request HTTP methods, response status codes, request header values, and more.
 
@@ -60,6 +60,8 @@ Responses can be conditionally cached based on request HTTP methods, response st
 The plugin always honors upstream `Cache-Control: private`, `no-store`, and `no-cache` directives — responses carrying any of these are not cached, regardless of the `cache_control` flag. The `cache_control` flag governs request-side semantics (client `Cache-Control` request directives such as `max-age` and `min-fresh`) and TTL derivation from `max-age` / `s-maxage`; it does not control whether upstream non-cacheability directives are respected.
 
 Both caching strategies honor the upstream `Vary` response header (RFC 9111 §4.1). Cache entries are partitioned by the request's values for each header listed in `Vary`, so a response served with `Vary: Accept-Encoding` will not be served to a request with a different `Accept-Encoding`. Responses with `Vary: *` are treated as not reusable and are not cached.
+
+The `consumer_isolation` fallback to `$remote_user` does not verify credentials. NGINX parses `$remote_user` from the client's `Authorization: Basic` header as-is, so any client can claim any username. Do not rely on this fallback to protect personalized cached responses. Configure an authentication plugin on the route so the identity resolves to a verified APISIX consumer, or disable caching for routes that return per-user content.
 
 ## Static Configurations
 
@@ -110,7 +112,7 @@ On-disk caching strategy offers the advantages of data persistency when system r
 
 The following example demonstrates how you can use `proxy-cache` Plugin on a Route to cache data on disk.
 
-When using the on-disk caching strategy, the cache TTL is determined by value from the response header `Expires` or `Cache-Control`. If none of these headers is present or if APISIX returns `502 Bad Gateway` or `504 Gateway Timeout` due to unavailable Upstreams, the cache TTL defaults to the value configured in the [configuration files](#static-configuration).
+When using the on-disk caching strategy, the cache TTL is determined by value from the response header `Expires` or `Cache-Control`. If none of these headers is present or if APISIX returns `502 Bad Gateway` or `504 Gateway Timeout` due to unavailable Upstreams, the cache TTL defaults to the value configured in the [configuration files](#static-configurations).
 
 Create a Route with the `proxy-cache` Plugin to cache data on disk:
 

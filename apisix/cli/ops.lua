@@ -275,6 +275,15 @@ local function get_lua_path(conf)
 end
 
 
+-- the name of an entry of deployment.admin.admin_key, for messages
+local function admin_key_name(admin, index)
+    if type(admin.name) == "string" and admin.name ~= "" then
+        return admin.name
+    end
+    return "#" .. index
+end
+
+
 local function init(env)
     if env.is_root_path then
         print('Warning! Running apisix under /root is only suitable for '
@@ -342,6 +351,22 @@ local function init(env)
                 .. "please enable `admin_key_required` and set a secure admin key!")
     end
 
+    -- report empty keys of the viewer role, which never match a request
+    local admin_conf = yaml_conf.deployment.admin
+    if yaml_conf.apisix.enable_admin and admin_conf
+       and admin_conf.admin_key_required ~= false
+       and type(admin_conf.admin_key) == "table" then
+        for i, admin in ipairs(admin_conf.admin_key) do
+            -- only the key of the admin role is generated, and an empty key
+            -- never matches a request
+            if admin.role ~= "admin" and (admin.key == nil or admin.key == ""
+                                          or type(admin.key) == "table") then
+                stderr:write("WARNING: Admin API key ", admin_key_name(admin, i),
+                             " is empty, so it does not match any request.\n")
+            end
+        end
+    end
+
     if yaml_conf.apisix.enable_admin and not checked_admin_key then
         local help = [[
 
@@ -359,6 +384,7 @@ Please modify "admin_key" in conf/config.yaml .
             util.die(help:format("ERROR: missing valid Admin API token."))
         end
 
+        -- the schema has checked entries when the key check is enabled
         for _, admin in ipairs(admin_key) do
             if type(admin.key) == "table" then
                 admin.key = ""
@@ -366,7 +392,7 @@ Please modify "admin_key" in conf/config.yaml .
                 admin.key = tostring(admin.key)
             end
 
-            if admin.key == "" then
+            if admin.key == "" and admin.role == "admin" then
                 stderr:write(
                     help:format([[WARNING: using empty Admin API.
                     This will trigger APISIX to automatically generate a random Admin API token.]]),
@@ -524,7 +550,7 @@ Please modify "admin_key" in conf/config.yaml .
     local ip_port_to_check = {}
 
     local function listen_table_insert(listen_table, scheme, ip, port,
-                                enable_http3, enable_ipv6)
+                                enable_http3, enable_ipv6, backlog)
         if type(ip) ~= "string" then
             util.die(scheme, " listen ip format error, must be string", "\n")
         end
@@ -545,7 +571,8 @@ Please modify "admin_key" in conf/config.yaml .
                     {
                         ip = ip,
                         port = port,
-                        enable_http3 = enable_http3
+                        enable_http3 = enable_http3,
+                        backlog = backlog
                     })
             ip_port_to_check[addr] = scheme
         end
@@ -559,10 +586,20 @@ Please modify "admin_key" in conf/config.yaml .
                         {
                             ip = ip,
                             port = port,
-                            enable_http3 = enable_http3
+                            enable_http3 = enable_http3,
+                            backlog = backlog
                         })
                 ip_port_to_check[addr] = scheme
             end
+        end
+    end
+
+    local function validate_backlog(backlog, field)
+        if backlog ~= nil and (type(backlog) ~= "number"
+                or backlog <= 0 or backlog > 2147483647
+                or backlog % 1 ~= 0) then
+            util.die("ERROR: backlog in ", field,
+                     " must be a positive integer (1..2147483647).", "\n")
         end
     end
 
@@ -581,6 +618,7 @@ Please modify "admin_key" in conf/config.yaml .
                 local port = value.port
                 local enable_ipv6 = false
                 local enable_http2 = value.enable_http2
+                local backlog = value.backlog
 
                 if ip == nil then
                     ip = "0.0.0.0"
@@ -599,8 +637,10 @@ Please modify "admin_key" in conf/config.yaml .
                             .. "apisix level.", "\n")
                 end
 
+                validate_backlog(backlog, "node_listen")
+
                 listen_table_insert(node_listen, "http", ip, port,
-                        false, enable_ipv6)
+                        false, enable_ipv6, backlog)
             end
         end
     end
@@ -615,6 +655,7 @@ Please modify "admin_key" in conf/config.yaml .
         local enable_ipv6 = false
         local enable_http2 = value.enable_http2
         local enable_http3 = value.enable_http3
+        local backlog = value.backlog
 
         if ip == nil then
             ip = "0.0.0.0"
@@ -640,8 +681,10 @@ Please modify "admin_key" in conf/config.yaml .
             enable_http3_in_server_context = true
         end
 
+        validate_backlog(backlog, "ssl.listen")
+
         listen_table_insert(ssl_listen, "https", ip, port,
-                enable_http3, enable_ipv6)
+                enable_http3, enable_ipv6, backlog)
     end
 
     yaml_conf.apisix.ssl.listen = ssl_listen
@@ -831,6 +874,7 @@ Please modify "admin_key" in conf/config.yaml .
         apisix_lua_home = env.apisix_home,
         deployment_role = env.deployment_role,
         use_apisix_base = env.use_apisix_base,
+        ssl_session_ticket_takeover = env.ssl_session_ticket_takeover,
         error_log = {level = "warn"},
         enable_http = enable_http,
         enable_stream = enable_stream,
@@ -1179,7 +1223,10 @@ local function start(env, ...)
         init_etcd(env, args)
     end
 
-    util.execute_cmd(env.openresty_args)
+    -- Don't capture openresty's stdout: a log file configured as /dev/stdout
+    -- would be opened on the capture pipe and kept by the daemonized workers,
+    -- so the read would never see EOF and would buffer every log line.
+    execute(env.openresty_args)
 end
 
 

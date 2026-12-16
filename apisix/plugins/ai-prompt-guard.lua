@@ -19,6 +19,7 @@ local protocols = require("apisix.plugins.ai-protocols")
 local binding = require("apisix.plugins.ai-protocols.binding")
 local ngx = ngx
 local ipairs = ipairs
+local type = type
 local table = table
 local re_compile  = require("resty.core.regex").re_match_compile
 local re_find = ngx.re.find
@@ -89,21 +90,6 @@ function _M.check_schema(conf)
     return true
 end
 
-local function get_content_to_check(conf, messages)
-    if conf.match_all_conversation_history then
-        return messages
-    end
-    local contents = {}
-    if #messages > 0 then
-        local last_msg = messages[#messages]
-        if last_msg then
-            core.table.insert(contents, last_msg)
-        end
-    end
-    return contents
-end
-
-
 function _M.access(conf, ctx)
     local body = core.request.get_body(conf.max_req_body_size)
     if not body then
@@ -142,13 +128,19 @@ function _M.access(conf, ctx)
         return
     end
 
-    local messages = protocols.get_messages(json_body, ctx)
-
-    -- Responses API: instructions + input are parallel fields, not conversation history,
-    -- so skip the "last message only" filtering of get_content_to_check.
-    if proto_name ~= "openai-responses" then
-        messages = get_content_to_check(conf, messages)
+    local proto = protocols.get(proto_name)
+    local read_messages = proto.get_guard_messages or proto.get_messages
+    -- Responses fields and Embeddings batch items are parallel inputs.
+    -- For conversations, select the original message before extracting its blocks.
+    if not conf.match_all_conversation_history and proto_name ~= "openai-responses"
+            and proto_name ~= "openai-embeddings" then
+        local history = json_body.messages
+        if type(history) == "table" and #history > 0 then
+            json_body = {messages = {history[#history]}}
+        end
     end
+
+    local messages = read_messages(json_body)
     if not conf.match_all_roles then
         -- filter to only user messages
         local new_messages = {}
@@ -160,7 +152,7 @@ function _M.access(conf, ctx)
         messages = new_messages
     end
     if #messages == 0 then --nothing to check
-        return 200
+        return
     end
     -- extract only messages
     local content = {}

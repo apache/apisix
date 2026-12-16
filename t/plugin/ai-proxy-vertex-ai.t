@@ -531,3 +531,188 @@ nil
     }
 --- response_body
 calls=2 distinct=true cachehit=true
+
+
+
+=== TEST 14: region global uses the regionless aiplatform host
+--- config
+    location /t {
+        content_by_lua_block {
+            local vertex = require("apisix.plugins.ai-providers.vertex-ai")
+            local caps = vertex.capabilities
+
+            for _, region in ipairs({"global", "us-central1"}) do
+                local conf = {project_id = "my-project", region = region}
+                local ctx = {var = {llm_model = "text-embedding-005"}}
+                ngx.say(caps["openai-chat"].host(conf), " ",
+                        caps["openai-chat"].path(conf))
+                ngx.say(caps["vertex-predict"].host(conf), " ",
+                        caps["vertex-predict"].path(conf, ctx))
+                ngx.say(vertex.get_node({provider_conf = conf}).host)
+            end
+
+            ngx.say(vertex.get_node({}).host)
+        }
+    }
+--- response_body
+aiplatform.googleapis.com /v1beta1/projects/my-project/locations/global/endpoints/openapi/chat/completions
+aiplatform.googleapis.com /v1/projects/my-project/locations/global/publishers/google/models/text-embedding-005:predict
+aiplatform.googleapis.com
+us-central1-aiplatform.googleapis.com /v1beta1/projects/my-project/locations/us-central1/endpoints/openapi/chat/completions
+us-central1-aiplatform.googleapis.com /v1/projects/my-project/locations/us-central1/publishers/google/models/text-embedding-005:predict
+us-central1-aiplatform.googleapis.com
+aiplatform.googleapis.com
+
+
+
+=== TEST 15: options go into :predict parameters, vertex errors reach the client
+--- config
+    location /predict {
+        content_by_lua_block {
+            local core = require("apisix.core")
+            ngx.req.read_body()
+            local body = core.json.decode(ngx.req.get_body_data())
+            local params = body.parameters or {}
+            if (params.outputDimensionality or 0) > 768 then
+                ngx.status = 400
+                ngx.say([[{"error":{"code":400,"status":"INVALID_ARGUMENT",]]
+                        .. [["message":"outputDimensionality value is not supported"}}]])
+                return
+            end
+            ngx.log(ngx.WARN, "predict body: model=", tostring(body.model),
+                    " dims=", tostring(params.outputDimensionality),
+                    " autoTruncate=", tostring(params.autoTruncate),
+                    " task_type=", tostring(body.instances[1].task_type))
+            local values = {}
+            for i = 1, params.outputDimensionality or 3 do
+                values[i] = 0.1
+            end
+            ngx.say(core.json.encode({predictions = {
+                {embeddings = {values = values, statistics = {token_count = 2}}}
+            }}))
+        }
+    }
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+            local http = require("resty.http")
+            local core = require("apisix.core")
+
+            local function call(options)
+                local code, body = t('/apisix/admin/routes/1', ngx.HTTP_PUT, {
+                    uri = "/embeddings",
+                    plugins = {["ai-proxy-multi"] = {instances = {{
+                        name = "vertex-embed",
+                        provider = "vertex-ai",
+                        weight = 1,
+                        auth = {header = {Authorization = "Bearer token"}},
+                        options = options,
+                        override = {endpoint = "http://127.0.0.1:" .. ngx.var.server_port
+                                               .. "/predict"},
+                    }}}},
+                })
+                if code >= 300 then
+                    ngx.say(body)
+                    return
+                end
+                ngx.sleep(0.5)
+
+                local res = http.new():request_uri("http://127.0.0.1:" .. ngx.var.server_port
+                                                   .. "/embeddings", {
+                    method = "POST",
+                    headers = {["Content-Type"] = "application/json"},
+                    body = [[{"input": "red shirt"}]],
+                })
+                local data = core.json.decode(res.body)
+                if res.status == 200 then
+                    ngx.say(res.status, " dims=", #data.data[1].embedding)
+                else
+                    ngx.say(res.status, " ", data.error.type, ": ", data.error.message)
+                end
+            end
+
+            call({model = "text-embedding-005"})
+            call({model = "text-embedding-005", dimensions = 4, autoTruncate = false,
+                  task_type = "RETRIEVAL_QUERY"})
+            call({model = "text-embedding-005", dimensions = 5000})
+        }
+    }
+--- response_body
+200 dims=3
+200 dims=4
+400 INVALID_ARGUMENT: outputDimensionality value is not supported
+--- error_log
+predict body: model=nil dims=nil autoTruncate=nil task_type=nil
+predict body: model=nil dims=4 autoTruncate=false task_type=RETRIEVAL_QUERY
+
+
+
+=== TEST 16: options.parameters keeps its shape, dimensions wins on conflict
+--- config
+    location /predict {
+        content_by_lua_block {
+            local core = require("apisix.core")
+            ngx.req.read_body()
+            local body = core.json.decode(ngx.req.get_body_data())
+            local params = body.parameters or {}
+            ngx.log(ngx.WARN, "predict params: dims=", tostring(params.outputDimensionality),
+                    " autoTruncate=", tostring(params.autoTruncate),
+                    " nested=", tostring(params.parameters))
+            local values = {}
+            for i = 1, params.outputDimensionality or 3 do
+                values[i] = 0.1
+            end
+            ngx.say(core.json.encode({predictions = {
+                {embeddings = {values = values, statistics = {token_count = 2}}}
+            }}))
+        }
+    }
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+            local http = require("resty.http")
+            local core = require("apisix.core")
+
+            local function call(options)
+                local code, body = t('/apisix/admin/routes/1', ngx.HTTP_PUT, {
+                    uri = "/embeddings",
+                    plugins = {["ai-proxy-multi"] = {instances = {{
+                        name = "vertex-embed",
+                        provider = "vertex-ai",
+                        weight = 1,
+                        auth = {header = {Authorization = "Bearer token"}},
+                        options = options,
+                        override = {endpoint = "http://127.0.0.1:" .. ngx.var.server_port
+                                               .. "/predict"},
+                    }}}},
+                })
+                if code >= 300 then
+                    ngx.say(body)
+                    return
+                end
+                ngx.sleep(0.5)
+
+                local res = http.new():request_uri("http://127.0.0.1:" .. ngx.var.server_port
+                                                   .. "/embeddings", {
+                    method = "POST",
+                    headers = {["Content-Type"] = "application/json"},
+                    body = [[{"model": "text-embedding-005", "input": "red shirt"}]],
+                })
+                local data = core.json.decode(res.body)
+                ngx.say(res.status, " dims=", #data.data[1].embedding)
+            end
+
+            call({parameters = {outputDimensionality = 5, autoTruncate = false}})
+            call({parameters = {outputDimensionality = 5, autoTruncate = false},
+                  dimensions = 4})
+            call({outputDimensionality = 6, dimensions = 4})
+        }
+    }
+--- response_body
+200 dims=5
+200 dims=4
+200 dims=4
+--- error_log
+predict params: dims=5 autoTruncate=false nested=nil
+predict params: dims=4 autoTruncate=false nested=nil
+predict params: dims=4 autoTruncate=nil nested=nil
