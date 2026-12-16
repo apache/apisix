@@ -306,7 +306,7 @@ consumer lrucache count: 1
 
 
 
-=== TEST 5: the cache of constructed consumers keeps 4096 entries by default
+=== TEST 5: without apisix.lru.consumer.count, the consumer cache count is 4096
 --- yaml_config
 deployment:
   role: data_plane
