@@ -32,7 +32,7 @@ properties:
         format: ipv6
         type: string
       - title: IPv6/CIDR
-        pattern: ^([a-fA-F0-9]{0,4}:){1,8}(:[a-fA-F0-9]{0,4}){0,8}([a-fA-F0-9]{0,4})?/[0-9]{1,3}$
+        pattern: ^([a-fA-F0-9]{0,4}:){1,8}(:[a-fA-F0-9]{0,4}){0,8}([a-fA-F0-9]{0,4})?/(12[0-8]|1[01][0-9]|[1-9]?[0-9])$
         type: string
     type: string
     description: client IP
@@ -81,7 +81,7 @@ properties:
         format: ipv6
         type: string
       - title: IPv6/CIDR
-        pattern: ^([a-fA-F0-9]{0,4}:){1,8}(:[a-fA-F0-9]{0,4}){0,8}([a-fA-F0-9]{0,4})?/[0-9]{1,3}$
+        pattern: ^([a-fA-F0-9]{0,4}:){1,8}(:[a-fA-F0-9]{0,4}){0,8}([a-fA-F0-9]{0,4})?/(12[0-8]|1[01][0-9]|[1-9]?[0-9])$
         type: string
     type: string
     description: server IP
