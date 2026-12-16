@@ -1000,3 +1000,77 @@ loki value 1: elements=2
 --- no_error_log
 elements=3
 [error]
+
+
+
+=== TEST 32: metadata that resolves to nothing keeps two-element values
+--- http_config
+    server {
+        listen 12011;
+
+        location /loki/api/v1/push {
+            content_by_lua_block {
+                local cjson = require("cjson.safe")
+                ngx.req.read_body()
+                local body = cjson.decode(ngx.req.get_body_data())
+
+                for _, stream in ipairs(body.streams) do
+                    for i, value in ipairs(stream.values) do
+                        ngx.log(ngx.WARN, "loki value ", i, ": elements=", #value,
+                                " line=", value[2])
+                    end
+                end
+
+                ngx.status = 204
+            }
+        }
+    }
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+            local code, body = t('/apisix/admin/routes/1',
+                ngx.HTTP_PUT,
+                [[{
+                    "plugins": {
+                        "loki-logger": {
+                            "endpoint_addrs": ["http://127.0.0.1:12011"],
+                            "structured_metadata": {
+                                "trace_id": "$http_x_trace_id"
+                            },
+                            "batch_max_size": 1
+                        }
+                    },
+                    "upstream": {
+                        "nodes": {
+                            "127.0.0.1:1980": 1
+                        },
+                        "type": "roundrobin"
+                    },
+                    "uri": "/hello"
+                }]]
+            )
+            if code >= 300 then
+                ngx.status = code
+                ngx.say(body)
+                return
+            end
+
+            -- no x-trace-id header, so trace_id resolves to an empty string
+            local http = require("resty.http")
+            local httpc = http.new()
+            local res, err = httpc:request_uri(
+                "http://127.0.0.1:" .. ngx.var.server_port .. "/hello")
+            assert(res, "request failed: " .. (err or ""))
+
+            ngx.sleep(1)
+            ngx.say("passed")
+        }
+    }
+--- response_body
+passed
+--- error_log eval
+qr/loki value 1: elements=2 line=\{.*"route_id":"1"/
+--- no_error_log
+elements=3
+[error]
