@@ -165,6 +165,9 @@ passed
 
 
 === TEST 5: OPA receives the APISIX span as parent, not the client one
+# Keep the span id check below: the trace id is the same whether OPA gets the
+# APISIX span or the client span, so matching only the trace id would not catch
+# a regression that forwards the client span.
 --- request
 GET /hello
 --- more_headers
