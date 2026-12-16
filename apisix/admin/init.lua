@@ -444,6 +444,7 @@ local function sync_local_conf_to_etcd(reset)
     if not res then
         core.log.error("failed to set plugins: ", err)
     end
+    return res
 end
 
 
@@ -457,25 +458,29 @@ local function ack_plugins_reload()
 end
 
 
+local published_plugins_version
+
+
 local function reload_plugins()
-    core.log.info("start to hot reload plugins")
-
-    -- sample the version before loading: if another reload is accepted while
-    -- plugin.load() runs, the versions stay unequal and the reconciliation
-    -- timer applies one more round
-    local ver
-    if plugins_conf_ver_dict then
-        ver = plugins_conf_ver_dict:get(PLUGINS_CONF_VERSION_KEY)
+    -- Sample before loading so the timer can catch a concurrent reload.
+    local ver = plugins_conf_ver_dict and plugins_conf_ver_dict:get(PLUGINS_CONF_VERSION_KEY)
+    if not ver or ver ~= applied_plugins_conf_version then
+        core.log.info("start to hot reload plugins")
+        plugin.load()
+        if ver then
+            applied_plugins_conf_version = ver
+        end
     end
 
-    plugin.load()
-
-    if ver then
-        applied_plugins_conf_version = ver
-    end
-
-    if ngx_worker_id() == 0 then
-        sync_local_conf_to_etcd()
+    -- A Control API acknowledgement also advances the applied version, but
+    -- only this path publishes. The timer and a late broadcast can both run.
+    if ngx_worker_id() == 0 and (not ver or ver ~= published_plugins_version) then
+        -- Reserve the version before yielding to etcd. Release it on failure.
+        published_plugins_version = ver
+        local res = sync_local_conf_to_etcd()
+        if not res and published_plugins_version == ver then
+            published_plugins_version = nil
+        end
     end
 end
 

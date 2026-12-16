@@ -463,7 +463,7 @@ etcd write is only allowed in control plane admin context
                         "serverless-pre-function": {
                             "phase": "rewrite",
                             "functions" : [
-                                "return function() local etcd_cli = require(\"apisix.core.etcd\").new() assert(etcd_cli:revoke(tonumber(ngx.var.arg_lease) or 123) == nil) end"
+                                "return function() local etcd_cli = require(\"apisix.core.etcd\").new() assert(etcd_cli:revoke(assert(ngx.var.arg_lease)) == nil) end"
                             ]
                         }
                     },
@@ -1589,10 +1589,13 @@ deployment:
             local reload_readonly = read_only(require("apisix.core.etcd"))
             package.loaded["apisix.core.etcd"] = etcd
 
-            -- 3. The schema-only endpoint validates the supplied route.
+            -- 3. Schema validation must not persist the route. TEST 41 runs a plugin validator.
+            local route = "/routes/schema-only"
+            assert(assert(etcd.get(route)).status == 404)
             local val_code = t('/apisix/admin/schema/validate/routes',
                 ngx.HTTP_POST,
                 [[{
+                    "id": "schema-only",
                     "uri": "/ctx-probe",
                     "upstream": {
                         "type": "roundrobin",
@@ -1608,6 +1611,7 @@ deployment:
                     }
                 }]])
             local val_got = assert(etcd.get("/validate-no-write"))
+            local validated = assert(etcd.get(route))
 
             -- 4. The caller still has read-only access when the Admin API exits early.
             local core = require("apisix.core")
@@ -1629,14 +1633,15 @@ deployment:
                     ", grpc_hidden: ", grpc_hidden,
                     ", worker_readonly: ", worker_readonly,
                     ", reload_readonly: ", reload_readonly,
-                    ", ctx_clean: ", val_code == 200 and val_got.status == 404,
+                    ", schema_only: ", val_code == 200 and val_got.status == 404
+                                      and validated.status == 404,
                     ", post_admin_blocked: ", wres == nil and got.status == 404)
         }
     }
 --- request
 GET /t
 --- response_body
-mt_locked: true, strip_blocked: true, grpc_hidden: true, worker_readonly: true, reload_readonly: true, ctx_clean: true, post_admin_blocked: true
+mt_locked: true, strip_blocked: true, grpc_hidden: true, worker_readonly: true, reload_readonly: true, schema_only: true, post_admin_blocked: true
 --- error_log
 etcd write is only allowed in control plane admin context
 

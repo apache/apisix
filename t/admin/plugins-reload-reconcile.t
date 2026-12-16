@@ -60,9 +60,9 @@ failed to increase plugins conf version
 --- config
     location /t {
         content_by_lua_block {
-            -- A reload whose broadcast never arrives leaves the shared version
-            -- ahead of what this process applied. Reproduce exactly that state
-            -- without going through the events layer.
+            -- Let the timer see the new version before the broadcast arrives.
+            local plugin = require("apisix.plugin")
+            local before = plugin.load_times
             local dict = ngx.shared["internal-status"]
             local newver, incr_err = dict:incr("plugins_conf_version", 1, 0)
             if not newver then
@@ -72,9 +72,23 @@ failed to increase plugins conf version
 
             -- the reconciliation timer runs once a second
             ngx.sleep(2.5)
+            assert(plugin.load_times == before + 1)
+            local etcd = require("apisix.core.etcd")
+            local rev = assert(etcd.get("/plugins")).body.node.modifiedIndex
+
+            local events = require("apisix.events")
+            local source = "/apisix/admin/plugins/reload"
+            local received = require("ngx.semaphore").new()
+            events:register(function() received:post() end, source, "PUT")
+            assert(events:post(source, "PUT", ngx.time()))
+            assert(received:wait(2))
+            assert(plugin.load_times == before + 1)
+            local current = assert(etcd.get("/plugins"))
+            assert(current.body.node.modifiedIndex == rev)
             ngx.say("done")
         }
     }
+--- timeout: 8
 --- response_body
 done
 --- error_log
