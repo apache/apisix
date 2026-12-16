@@ -100,6 +100,35 @@ discovery:
 _EOC_
 
 
+our $yaml_config_default_service = <<_EOC_;
+apisix:
+  node_listen: 1984
+deployment:
+  role: data_plane
+  role_data_plane:
+    config_provider: yaml
+discovery:
+  consul:
+    servers:
+      - "http://127.0.0.1:8500"
+    preserve_metadata: true
+    timeout:
+      connect: 1000
+      read: 1000
+      wait: 60
+    weight: 1
+    fetch_interval: 1
+    keepalive: true
+    default_service:
+      host: "127.0.0.1"
+      port: 30511
+      metadata:
+        fail_timeout: 1
+        weight: 1
+        max_fails: 1
+_EOC_
+
+
 run_tests();
 
 __DATA__
@@ -304,3 +333,44 @@ GET /t
 --- response_body
 false true
 true
+
+
+
+=== TEST 9: default_service is used when consul doesn't know the service, even with metadata
+--- yaml_config eval: $::yaml_config_default_service
+--- apisix_yaml
+routes:
+  -
+    uri: /hello
+    upstream:
+      service_name: service_unknown
+      discovery_type: consul
+      type: roundrobin
+      discovery_args:
+        metadata:
+          lane: b
+#END
+--- response_body
+server 1
+--- error_log
+fetch nodes failed by service_unknown
+
+
+
+=== TEST 10: default_service is not used when the service exists but no node matches
+--- yaml_config eval: $::yaml_config_default_service
+--- apisix_yaml
+routes:
+  -
+    uri: /hello
+    upstream:
+      service_name: service_lane
+      discovery_type: consul
+      type: roundrobin
+      discovery_args:
+        metadata:
+          lane: c
+#END
+--- error_code: 503
+--- error_log
+no valid upstream node

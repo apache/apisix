@@ -263,7 +263,7 @@ $ curl http://127.0.0.1:9180/apisix/admin/routes/2 -H "X-API-KEY: $admin_key" -X
 }'
 ```
 
-The values in `discovery_args.metadata` are strings, as Consul stores them. If no instance matches, the request fails with `503`. Upstreams without `discovery_args.metadata` keep using all the instances of the service. The metadata is only used for the filtering and is not added to the nodes of the upstream.
+The values in `discovery_args.metadata` are strings, as Consul stores them. If no instance matches, the request fails with `503`, even when `default_service` is set. `default_service` is only used when Consul doesn't know the service at all, and then it's used as is, without the metadata filter. Upstreams without `discovery_args.metadata` keep using all the instances of the service. The metadata is only used for the filtering and is not added to the nodes of the upstream.
 
 #### L4
 
