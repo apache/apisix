@@ -102,9 +102,21 @@ wait_for_all_workers() {
     exit 1
 }
 
-reloads_since() {
+# the privileged agent reloads too, so only "worker process" children count
+worker_pids() {
+    ps --ppid "$(cat logs/nginx.pid)" -o pid=,args= | awk '/worker process/ { print $1 }'
+}
+
+# succeeds once each of the two workers has logged a reload
+all_workers_reloaded_since() {
     # $1: byte offset in the error log to count from
-    tail -c "+$1" logs/error.log | grep -c "start to hot reload plugins" || true
+    local pids pid
+    pids=$(worker_pids)
+    [ "$(echo "$pids" | wc -w)" = 2 ] || return 1
+    for pid in $pids; do
+        tail -c "+$1" logs/error.log \
+            | grep -q " $pid#[0-9]*: .*start to hot reload plugins" || return 1
+    done
 }
 
 make init
@@ -122,13 +134,12 @@ if [ "$code" != "200" ]; then
     exit 1
 fi
 
-# each worker logs one line when it reloads
 for i in $(seq 1 50); do
-    [ "$(reloads_since $offset)" -ge 2 ] && break
+    all_workers_reloaded_since $offset && break
     sleep 0.2
 done
-if [ "$(reloads_since $offset)" -lt 2 ]; then
-    echo "failed: the workers did not reload the plugins"
+if ! all_workers_reloaded_since $offset; then
+    echo "failed: not every worker reloaded the plugins"
     exit 1
 fi
 
