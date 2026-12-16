@@ -2289,8 +2289,8 @@ plugin_attr:
             local json = require("toolkit.json")
             -- written by another node: no test build of the Admin API
             local function plugin_config(conf)
-                local res, err = require("apisix.core").etcd.set("/plugin_configs/1",
-                                                                 {id = "1", plugins = waf.plugins(conf)})
+                local res, err = require("lib.test_etcd").set("/plugin_configs/1",
+                    {id = "1", plugins = waf.plugins(conf)})
                 assert(res and res.status < 300, err)
             end
             plugin_config({directives = waf.crs(waf.rule(10791)), allow_degradation = false})
@@ -2691,7 +2691,7 @@ plugins:
             local res = assert(core.etcd.get("/consumers/jack"))
             local consumer = res.body.node.value
             consumer.plugins["coraza-waf"] = {directives = waf.crs(waf.rule(10891))}
-            assert(core.etcd.set("/consumers/jack", consumer))
+            assert(require("lib.test_etcd").set("/consumers/jack", consumer))
             code, body = t('/apisix/admin/routes/1', ngx.HTTP_PUT, json.encode({
                 uri = "/hello",
                 plugins = waf.plugins(nil, {key_auth = true}),
@@ -2750,7 +2750,7 @@ plugins:
                 local res = assert(core.etcd.get("/routes/" .. i))
                 local route = res.body.node.value
                 route.plugins["coraza-waf"] = conf
-                assert(core.etcd.set("/routes/" .. i, route))
+                assert(require("lib.test_etcd").set("/routes/" .. i, route))
             end
             ngx.sleep(0.5)
 
