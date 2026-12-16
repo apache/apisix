@@ -244,3 +244,57 @@ Content-Type: application/json
 hello
 --- no_error_log
 [error]
+
+
+
+=== TEST 10: body transformer with only response transformation enabled
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin")
+
+            local code, body = t.test('/apisix/admin/routes/1',
+                ngx.HTTP_PUT,
+                [[{
+                    "uri": "/echo",
+                    "plugins": {
+                        "body-transformer": {
+                            "response": {
+                                "input_format": "json",
+                                "template": "hello"
+                            }
+                        }
+                    },
+                    "upstream": {
+                        "type": "roundrobin",
+                        "nodes": {
+                            "127.0.0.1:1980": 1
+                        }
+                    }
+                }]]
+            )
+
+            if code >= 300 then
+                ngx.status = code
+            end
+            ngx.say(body)
+        }
+    }
+--- response_body
+passed
+
+
+
+=== TEST 11: reject JSON scalar in upstream response without crashing
+--- request
+POST /echo
+123
+--- more_headers
+Content-Type: application/json
+--- error_code: 200
+--- response_body
+--- error_log
+response body decode: expected JSON object or array
+failed to transform response body: 123
+--- no_error_log
+attempt to index local 'out'
