@@ -37,6 +37,29 @@ add_block_preprocessor(sub {
     server {
         listen 18200;
 
+        # a second pair in its own entry, read slowly
+        location /v1/kv/apisix/pair/ecdsa {
+            content_by_lua_block {
+                ngx.sleep(1.1)
+                local t = require("lib.test_admin")
+                ngx.say(require("toolkit.json").encode({data = {
+                    cert = t.read_file("t/certs/mtls_server.crt"),
+                    key = t.read_file("t/certs/mtls_server.key"),
+                }}))
+            }
+        }
+
+        # responds within a per-step timeout of 1s, but takes longer than 1s in total
+        location /v1/kv/apisix/slow {
+            content_by_lua_block {
+                ngx.sleep(0.6)
+                ngx.send_headers()
+                ngx.flush(true)
+                ngx.sleep(0.6)
+                ngx.say(require("toolkit.json").encode({data = {value = "slow"}}))
+            }
+        }
+
         location /v1/kv/apisix/pair {
             content_by_lua_block {
                 local dict = ngx.shared.mock_vault
@@ -278,7 +301,7 @@ successfully refresh stale obj for key
             local start = ngx.now()
             local threads = {}
             for i = 1, 3 do
-                threads[i] = ngx.thread.spawn(cache, "failing", "v", 5, failing_read)
+                threads[i] = ngx.thread.spawn(cache, "failing", "v", failing_read)
             end
             for i = 1, 3 do
                 local _, val, err = ngx.thread.wait(threads[i])
@@ -286,8 +309,8 @@ successfully refresh stale obj for key
             end
 
             -- the first caller is killed while the read is in flight
-            local first = ngx.thread.spawn(cache, "slow", "v", 5, slow_read)
-            local second = ngx.thread.spawn(cache, "slow", "v", 5, slow_read)
+            local first = ngx.thread.spawn(cache, "slow", "v", slow_read)
+            local second = ngx.thread.spawn(cache, "slow", "v", slow_read)
             ngx.thread.kill(first)
             local _, val = ngx.thread.wait(second)
             ngx.say("after the first caller went away: ", val)
@@ -350,3 +373,75 @@ pair matches: true
 reads after concurrent fetches: 1
 reads within the ttl: 1
 reads after the ttl: 2
+
+
+
+=== TEST 7: a slow pair does not separate another certificate from its key
+--- config
+    location /t {
+        content_by_lua_block {
+            -- wait for the secret config to sync
+            ngx.sleep(0.5)
+
+            -- sorted, these references would put pair/ecdsa between pair/cert and pair/key
+            local conf, err = require("apisix.secret").fetch_ssl_secrets({
+                cert = "$secret://vault/pair/pair/cert",
+                key = "$secret://vault/pair/pair/key",
+                certs = {"$secret://vault/pair/pair/ecdsa/cert"},
+                keys = {"$secret://vault/pair/pair/ecdsa/key"},
+            })
+            if not conf then
+                return ngx.say("failed to fetch: ", err)
+            end
+
+            local t = require("lib.test_admin")
+            local names = {}
+            for _, name in ipairs({"mtls_client", "mtls_server"}) do
+                names[t.read_file("t/certs/" .. name .. ".crt")] = name
+                names[t.read_file("t/certs/" .. name .. ".key")] = name
+            end
+            ngx.say("pair matches: ", names[conf.cert] == names[conf.key])
+            ngx.say("second pair matches: ", names[conf.certs[1]] == names[conf.keys[1]])
+        }
+    }
+--- response_body
+pair matches: true
+second pair matches: true
+
+
+
+=== TEST 8: callers wait for a shared read that outlasts the per-step timeout
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+            local code, body = t('/apisix/admin/secrets/vault/slow',
+                ngx.HTTP_PUT,
+                [[{
+                    "uri": "http://127.0.0.1:18200",
+                    "prefix": "kv/apisix",
+                    "token": "root",
+                    "timeout": 1
+                }]]
+            )
+            if code >= 300 then
+                ngx.status = code
+                return ngx.say(body)
+            end
+            -- wait for the secret config to sync
+            ngx.sleep(0.5)
+
+            local secret = require("apisix.secret")
+            local threads = {}
+            for i = 1, 2 do
+                threads[i] = ngx.thread.spawn(secret.fetch_by_uri, "$secret://vault/slow/slow/value")
+            end
+            for i = 1, 2 do
+                local _, val, err = ngx.thread.wait(threads[i])
+                ngx.say(val or err)
+            end
+        }
+    }
+--- response_body
+slow
+slow

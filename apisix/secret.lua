@@ -36,6 +36,7 @@ local pairs     = pairs
 local ipairs    = ipairs
 local sort      = table.sort
 local concat    = table.concat
+local max       = math.max
 local ngx       = ngx
 
 local _M = {}
@@ -195,6 +196,7 @@ local function read_container(premature, lru, inflight, key, pending, read, ...)
     end
 
     pending.val, pending.err, pending.extra = val, err, extra
+    pending.done = true
     if inflight[key] == pending then
         inflight[key] = nil
     end
@@ -208,13 +210,15 @@ local function read_container(premature, lru, inflight, key, pending, read, ...)
     end
 end
 
--- `timeout` is the provider's own request timeout, in seconds, and bounds how
--- long a caller waits for the shared read.
+-- A caller waits for as long as the shared read runs, as it would have waited
+-- for its own read: a provider's timeout bounds each step of a request, not the
+-- request as a whole, so no fixed limit is shorter than a read that can still
+-- succeed.
 function _M.new_container_cache()
     local lru = lru_new(64)
     local inflight = {}
 
-    return function (key, ver, timeout, read, ...)
+    return function (key, ver, read, ...)
         local hit = lru:get(key)
         if hit and hit.ver == ver then
             return hit.val
@@ -232,8 +236,8 @@ function _M.new_container_cache()
             inflight[key] = pending
         end
 
-        if not pending.sema:wait(timeout) then
-            return nil, "timed out waiting for the secret container read"
+        while not pending.done do
+            pending.sema:wait(60)
         end
         return pending.val, pending.err, pending.extra
     end
@@ -379,16 +383,23 @@ function _M.fetch_ssl_secrets(ssl_conf)
     end
 
     local new_conf = core.table.deepcopy(ssl_conf)
+    -- A key is fetched right after its certificate, so the pair is read within
+    -- the lifetime of one container read even when other pairs are slow.
     local seen, uris = {}, {}
-    for _, field in ipairs(SSL_MATERIAL_FIELDS) do
-        collect_refs(new_conf[field], seen, uris)
+    collect_refs(new_conf.cert, seen, uris)
+    collect_refs(new_conf.key, seen, uris)
+    local certs, keys = new_conf.certs or {}, new_conf.keys or {}
+    for i = 1, max(#certs, #keys) do
+        collect_refs(certs[i], seen, uris)
+        collect_refs(keys[i], seen, uris)
     end
 
     if #uris > 0 then
         -- the same references share one entry whichever ssl object holds them
-        sort(uris)
+        local sorted = core.table.clone(uris)
+        sort(sorted)
         local version = secrets and secrets.conf_version or ""
-        local vals, err = ssl_material_cache(concat(uris, " "), version, fetch_all, uris)
+        local vals, err = ssl_material_cache(concat(sorted, " "), version, fetch_all, uris)
         if not vals then
             return nil, err
         end
