@@ -84,7 +84,7 @@ waitdir key
 
             local key = "/test_key"
             local val = "test_value"
-            core.etcd.set(key, val)
+            require("lib.test_etcd").set(key, val)
 
             ngx.sleep(2)
 
@@ -108,9 +108,9 @@ prev_index not update
 --- config
     location /t {
         content_by_lua_block {
-            local core = require("apisix.core")
+            local test_etcd = require("lib.test_etcd")
 
-            assert(core.etcd.set("/global_rules/etcdsync",
+            assert(test_etcd.set("/global_rules/etcdsync",
                 {id = 1, plugins = { ["proxy-rewrite"] = { uri =  1 }}}
             ))
             -- wait for sync
@@ -144,11 +144,11 @@ property "uri" validation failed
 --- config
     location /t {
         content_by_lua_block {
-            local core = require("apisix.core")
+            local test_etcd = require("lib.test_etcd")
             -- wait for full sync finish
             ngx.sleep(0.6)
 
-            assert(core.etcd.delete("/global_rules/etcdsync"))
+            assert(test_etcd.delete("/global_rules/etcdsync"))
         }
     }
 --- request

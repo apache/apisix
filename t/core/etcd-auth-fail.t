@@ -55,8 +55,7 @@ __DATA__
         content_by_lua_block {
             local core = require("apisix.core")
             local key = "/test_key"
-            local val = "test_value"
-            local res, err = core.etcd.set(key, val)
+            local res, err = core.etcd.get(key)
             ngx.say(err)
         }
     }
@@ -73,8 +72,7 @@ qr /(insufficient credentials code: 401|etcdserver: user name is empty)/
         content_by_lua_block {
             local core = require("apisix.core")
             local key = "/test_key"
-            local val = "test_value"
-            local res, err = core.etcd.set(key, val)
+            local res, err = core.etcd.get(key)
             ngx.say(err)
         }
     }

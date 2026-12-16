@@ -52,10 +52,10 @@ _EOC_
         return "\$ENC\$v1\$" .. assert(de.aes_cbc_encrypt(keyring, v))
     end
     function _G.put(key, value)
-        assert(require("apisix.core").etcd.set(key, value))
+        assert(require("lib.test_etcd").set(key, value))
     end
     function _G.del(key)
-        assert(require("apisix.core").etcd.delete(key))
+        assert(require("lib.test_etcd").delete(key))
     end
 _EOC_
     $block->set_value("extra_init_by_lua", $extra_init_by_lua);
@@ -175,7 +175,7 @@ init plugin-level conf version
             local res = assert(core.etcd.get("/routes/1"))
             local route = res.body.node.value
             route.plugins["response-rewrite"] = {status_code = 1}
-            assert(core.etcd.set("/routes/1", route))
+            assert(require("lib.test_etcd").set("/routes/1", route))
             ngx.sleep(1)
             ngx.say("done")
         }

@@ -17,6 +17,7 @@
 local t = require("lib.test_admin").test
 local json = require("toolkit.json")
 local core = require("apisix.core")
+local test_etcd = require("lib.test_etcd")
 
 local _M = {}
 
@@ -114,7 +115,7 @@ function _M.etcd_route(id, waf_conf, opts)
             nodes = { ["127.0.0.1:1980"] = 1 },
         },
     }
-    local res, err = core.etcd.set("/routes/" .. id, route)
+    local res, err = test_etcd.set("/routes/" .. id, route)
     assert(res and res.status < 300, err)
 end
 

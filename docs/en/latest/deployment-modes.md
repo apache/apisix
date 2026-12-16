@@ -69,13 +69,19 @@ The instance of APISIX deployed as the traditional role will:
 1. Listen on port `9080` to handle user requests, controlled by `node_listen`.
 2. Listen on port `9180` to handle Admin API requests, controlled by `admin_listen`.
 
+When the Admin API is enabled, use it to change etcd-backed configuration.
+The public `core.etcd` interface is read-only, including in request plugins and timers.
+At startup and on plugin reload, the worker can synchronize the configured plugin list
+to the `/plugins` key under the etcd prefix.
+
 ## Decoupled
 
 In the decoupled deployment mode the `data_plane` and `control_plane` instances of APISIX are deployed separately, i.e., one instance of APISIX is configured to be a *data plane* and the other to be a *control plane*.
 
-The instance of APISIX deployed as the data plane will:
-
-Once the service is started, it will handle the user requests.
+The data plane serves traffic and reads and watches configuration. It does not
+initialize etcd directories or publish a plugin list. Give it a separate etcd
+identity with read-only access to the configured prefix so that etcd also
+enforces this boundary.
 
 The example below shows the configuration of an APISIX instance as *data plane* in the decoupled mode:
 
@@ -92,7 +98,9 @@ deployment:
 
 The instance of APISIX deployed as the control plane will:
 
-1. Listen on port `9180` and handle Admin API requests.
+1. Listen on port `9180` and handle Admin API requests, including configuration writes.
+2. Synchronize the local plugin list to `/plugins` under the etcd prefix on plugin
+   reload. At startup it reconciles an existing list if the local configuration differs.
 
 The example below shows the configuration of an APISIX instance as *control plane* in the decoupled mode:
 

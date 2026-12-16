@@ -48,7 +48,7 @@ run_tests;
 
 __DATA__
 
-=== TEST 1: sanity check
+=== TEST 1: server-info does not write to etcd
 --- yaml_config
 apisix:
     id: 123456
@@ -60,7 +60,7 @@ plugin_attr:
 --- config
 location /t {
     content_by_lua_block {
-        ngx.sleep(2)
+        ngx.sleep(1)
         local core = require("apisix.core")
         local key = "/data_plane/server_info/" .. core.id.get()
         local res, err = core.etcd.get(key)
@@ -70,13 +70,13 @@ location /t {
             return
         end
 
-        local value = res.body.node.value
-        local json = require("toolkit.json")
-        ngx.say(json.encode(value))
+        ngx.say(res.status)
     }
 }
---- response_body eval
-qr/^{"boot_time":\d+,"etcd_version":"[\d\.]+","hostname":"[a-zA-Z\-0-9\.]+","id":[a-zA-Z\-0-9]+,"version":"[0-9A-Za-z._+-]+"}$/
+--- response_body
+404
+--- no_error_log
+[error]
 
 
 
@@ -91,14 +91,23 @@ location /t {
     content_by_lua_block {
         local json = require("toolkit.json")
         local t = require("lib.test_admin").test
-        local code, _, body = t("/v1/server_info")
-        if code >= 300 then
-            ngx.status = code
+        local body
+        for _ = 1, 20 do
+            local code, _, raw = t("/v1/server_info")
+            if code >= 300 then
+                ngx.status = code
+                return
+            end
+            body = json.decode(raw)
+            if body and body.etcd_version ~= "unknown" then
+                break
+            end
+            ngx.sleep(0.1)
         end
-
-        body = json.decode(body)
         ngx.say(json.encode(body))
     }
 }
 --- response_body eval
 qr/^{"boot_time":\d+,"etcd_version":"[\d\.]+","hostname":"[a-zA-Z\-0-9\.]+","id":[a-zA-Z\-0-9]+,"version":"[0-9A-Za-z._+-]+"}$/
+--- no_error_log
+[error]

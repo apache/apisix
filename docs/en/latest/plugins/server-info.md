@@ -6,7 +6,7 @@ keywords:
   - Plugin
   - Server info
   - server-info
-description: This document contains information about the Apache APISIX server-info Plugin.
+description: Learn how the Apache APISIX server-info API Gateway plugin exposes local instance metadata and etcd cluster version via the /v1/server_info Control API.
 ---
 
 <!--
@@ -30,7 +30,7 @@ description: This document contains information about the Apache APISIX server-i
 
 ## Description
 
-The `server-info` Plugin periodically reports basic server information to etcd.
+The `server-info` Plugin collects local APISIX instance metadata (including instance ID, boot timestamp, hostname, APISIX version, and etcd cluster version) in local shared memory and exposes it via the `/v1/server_info` Control API endpoint without writing instance reports to etcd.
 
 :::warning
 
@@ -66,23 +66,9 @@ plugins:
   - server-info
 ```
 
-## Customizing server info report configuration
+## Configuration compatibility
 
-We can change the report configurations in the `plugin_attr` section of `conf/config.yaml`.
-
-The following configurations of the server info report can be customized:
-
-| Name         | Type   | Default  | Description                                                          |
-| ------------ | ------ | -------- | -------------------------------------------------------------------- |
-| report_ttl | integer | 36 | Time in seconds after which the report is deleted from etcd (maximum: 86400, minimum: 3). |
-
-To customize, you can modify the `plugin_attr` attribute in your configuration file (`conf/config.yaml`):
-
-```yaml title="conf/config.yaml"
-plugin_attr:
-  server-info:
-    report_ttl: 60
-```
+Existing configurations may keep `plugin_attr.server-info.report_ttl`. APISIX accepts integers from 3 to 86400 seconds (default 60). The setting has no runtime effect because the plugin no longer publishes or renews records in etcd.
 
 ## Example usage
 
@@ -101,12 +87,6 @@ curl http://127.0.0.1:9090/v1/server_info -s | jq .
   "boot_time": 1608522102
 }
 ```
-
-:::tip
-
-You can also view the server info report through the [APISIX Dashboard](/docs/dashboard/USER_GUIDE).
-
-:::
 
 ## Delete Plugin
 

@@ -56,12 +56,13 @@ __DATA__
     location /t {
         content_by_lua_block {
             local core = require("apisix.core")
+            local test_etcd = require("lib.test_etcd")
             local key = "/test_key"
             local val = "test_value"
-            core.etcd.set(key, val)
+            assert(test_etcd.set(key, val))
             local res, err = core.etcd.get(key)
             ngx.say(res.body.node.value)
-            core.etcd.delete(val)
+            test_etcd.delete(key)
         }
     }
 --- request
@@ -77,8 +78,7 @@ test_value
         content_by_lua_block {
             local core = require("apisix.core")
             local key = "/test_key"
-            local val = "test_value"
-            local res, err = core.etcd.set(key, val)
+            local res, err = core.etcd.get(key)
             ngx.say(err)
         }
     }

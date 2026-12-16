@@ -212,7 +212,7 @@ function _M:get(id, conf, sub_path)
 end
 
 
-function _M:post(id, conf, sub_path, args)
+function _M:post(id, conf, sub_path, args, writer)
     if core.table.array_find(self.unsupported_methods, "post") then
         return 405, {error_msg = "not supported `POST` method for " .. self.kind}
     end
@@ -247,7 +247,7 @@ function _M:post(id, conf, sub_path, args)
         ttl = args.ttl
     end
 
-    local res, err = core.etcd.push(key, conf, ttl)
+    local res, err = writer.push(key, conf, ttl)
     if not res then
         core.log.error("failed to post ", self.kind, "[", key, "] to etcd: ", err)
         return 503, {error_msg = err}
@@ -257,7 +257,7 @@ function _M:post(id, conf, sub_path, args)
 end
 
 
-function _M:put(id, conf, sub_path, args)
+function _M:put(id, conf, sub_path, args, writer)
     if core.table.array_find(self.unsupported_methods, "put") then
         return 405, {error_msg = "not supported `PUT` method for " .. self.kind}
     end
@@ -326,7 +326,7 @@ function _M:put(id, conf, sub_path, args)
         ttl = args.ttl
     end
 
-    local res, err = core.etcd.set(key, conf, ttl)
+    local res, err = writer.set(key, conf, ttl)
     if not res then
         core.log.error("failed to put ", self.kind, "[", key, "] to etcd: ", err)
         return 503, {error_msg = err}
@@ -336,7 +336,7 @@ function _M:put(id, conf, sub_path, args)
 end
 
 -- Keep the unused conf to make the args list consistent with other methods
-function _M:delete(id, conf, sub_path, uri_args)
+function _M:delete(id, conf, sub_path, uri_args, writer)
     if core.table.array_find(self.unsupported_methods, "delete") then
         return 405, {error_msg = "not supported `DELETE` method for " .. self.kind}
     end
@@ -371,13 +371,13 @@ function _M:delete(id, conf, sub_path, uri_args)
     end
 
     if self.name == "consumers" then
-        local res, err = core.etcd.rmdir(key .. "/credentials/")
+        local res, err = writer.rmdir(key .. "/credentials/")
         if not res then
             return 503, {error_msg = err}
         end
     end
 
-    local res, err = core.etcd.delete(key)
+    local res, err = writer.delete(key)
     if not res then
         core.log.error("failed to delete ", self.kind, "[", key, "] in etcd: ", err)
         return 503, {error_msg = err}
@@ -387,7 +387,7 @@ function _M:delete(id, conf, sub_path, uri_args)
 end
 
 
-function _M:patch(id, conf, sub_path, args)
+function _M:patch(id, conf, sub_path, args, writer)
     if core.table.array_find(self.unsupported_methods, "patch") then
         return 405, {error_msg = "not supported `PATCH` method for " .. self.kind}
     end
@@ -498,7 +498,7 @@ function _M:patch(id, conf, sub_path, args)
         ttl = args.ttl
     end
 
-    local res, err = core.etcd.atomic_set(key, node_value, ttl, modified_index)
+    local res, err = writer.atomic_set(key, node_value, ttl, modified_index)
     if not res then
         core.log.error("failed to set new ", self.kind, "[", key, "] to etcd: ", err)
         return 503, {error_msg = err}

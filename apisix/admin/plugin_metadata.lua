@@ -166,7 +166,7 @@ local function redact(body)
 end
 
 
-local function put_ticket_keys(conf, args)
+local function put_ticket_keys(conf, args, writer)
     if args and args.ttl then
         return 400, {error_msg = "ttl is not supported for " .. ticket_name}
     end
@@ -187,7 +187,7 @@ local function put_ticket_keys(conf, args)
         return 503, {error_msg = err}
     end
 
-    local res, set_err = core.etcd.set(ticket_record.etcd_key, value)
+    local res, set_err = writer.set(ticket_record.etcd_key, value)
     if not res then
         core.log.error("failed to put ", ticket_name, " metadata to etcd: ", set_err)
         return 503, {error_msg = set_err}
@@ -208,12 +208,12 @@ function _M:get(id, conf, sub_path)
 end
 
 
-function _M:put(id, conf, sub_path, args)
+function _M:put(id, conf, sub_path, args, writer)
     if id == ticket_name then
-        return put_ticket_keys(conf, args)
+        return put_ticket_keys(conf, args, writer)
     end
 
-    return resource.put(self, id, conf, sub_path, args)
+    return resource.put(self, id, conf, sub_path, args, writer)
 end
 
 

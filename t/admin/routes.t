@@ -743,7 +743,7 @@ GET /t
         content_by_lua_block {
             local t = require("lib.test_admin").test
             local json = require("toolkit.json")
-            local etcd = require("apisix.core.etcd")
+            local etcd = require("lib.test_etcd")
 
             local code, body = t('/apisix/admin/routes/del_init_dir_1',
                  ngx.HTTP_PUT,

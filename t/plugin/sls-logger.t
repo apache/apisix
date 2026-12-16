@@ -498,7 +498,7 @@ hello world
                 id = "sls-logger",
                 log_format = "bad plugin metadata"
             }
-            local _, err = core.etcd.set(key, val)
+            local _, err = require("lib.test_etcd").set(key, val)
             ngx.sleep(1)
             if err then
                 ngx.say(err)
@@ -530,7 +530,7 @@ failed to check the configuration of plugin sls-logger
                     client_ip = "$remote_addr"
                 }
             }
-            local _, err = core.etcd.set(key, val)
+            local _, err = require("lib.test_etcd").set(key, val)
             if err then
                 ngx.say(err)
                 return

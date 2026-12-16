@@ -210,7 +210,7 @@ passed
     location /t {
         content_by_lua_block {
             local t = require("lib.test_admin").test
-            local etcd = require("apisix.core.etcd")
+            local etcd = require("lib.test_etcd")
             local http = require("resty.http")
 
             local plugin_conf = function(id_val, count_val, t_val)

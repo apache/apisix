@@ -54,7 +54,8 @@ deployment:
     local apisix = require("apisix")
     apisix.http_init()
     local etcd = require("apisix.core.etcd")
-    assert(etcd.set("/a", "ab"))
+    local test_etcd = require("lib.test_etcd")
+    assert(test_etcd.set("/a", "ab"))
 
     local res, err = etcd.get("/a")
     if not res then
@@ -63,7 +64,7 @@ deployment:
     end
     ngx.log(ngx.WARN, res.body.node.value)
 
-    local res, err = etcd.delete("/a")
+    local res, err = test_etcd.delete("/a")
     if not res then
         ngx.log(ngx.ERR, err)
         return
@@ -105,7 +106,8 @@ deployment:
     apisix = require("apisix")
     apisix.stream_init()
     local etcd = require("apisix.core.etcd")
-    assert(etcd.set("/a", "ab"))
+    local test_etcd = require("lib.test_etcd")
+    assert(test_etcd.set("/a", "ab"))
 
     local res, err = etcd.get("/a")
     if not res then
@@ -114,7 +116,7 @@ deployment:
     end
     ngx.log(ngx.WARN, res.body.node.value)
 
-    local res, err = etcd.delete("/a")
+    local res, err = test_etcd.delete("/a")
     if not res then
         ngx.log(ngx.ERR, err)
         return
@@ -223,7 +225,7 @@ deployment:
         ngx.sleep(0.6)
         local idx = sr.prev_index
 
-        assert(core.etcd.set("/stream_routes/1",
+        assert(require("lib.test_etcd").set("/stream_routes/1",
             {
                 plugins = {
                 }
@@ -265,7 +267,7 @@ deployment:
     local apisix = require("apisix")
     apisix.http_init()
     local etcd = require("apisix.core.etcd")
-    assert(etcd.set("/a", "ab"))
+    assert(require("lib.test_etcd").set("/a", "ab"))
     local res, err = etcd.get("/a")
     if not res then
         ngx.log(ngx.ERR, err)

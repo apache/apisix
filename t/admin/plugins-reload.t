@@ -349,7 +349,7 @@ apisix:
 location /t {
     content_by_lua_block {
         local t = require("lib.test_admin").test
-        local etcd = require("apisix.core.etcd")
+        local etcd = require("lib.test_etcd")
         assert(etcd.set("/plugins", {{name = "jwt-auth"}}))
 
         ngx.sleep(0.2)
