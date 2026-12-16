@@ -427,7 +427,16 @@ By default a cookie session lives only in the cookie and needs no Redis, and a l
 | Redis lookups | One per request, softened by the worker cache | One per request, softened by the worker cache | At least one per request |
 | Redis memory | A few small records per login | A few small records per login | The session, for its lifetime |
 
-`open` favors availability: requests go through without Redis. `closed` refuses what it cannot check, so Redis is needed for every request as with stateful sessions, but the session data still lives in the cookie and an outage loses nothing. Use stateful sessions when the tokens must not reach the browser, or when a logout must delete the session on the server. See [Logout behavior and limitations](#logout-behavior-and-limitations) for the details of a failed logout.
+**Security**
+
+| | Stateless, `open` | Stateless, `closed` | Stateful (`session.storage: redis`) |
+|---|---|---|---|
+| Where the tokens are | In the browser, in an AES-256-GCM encrypted cookie with a key derived from `session.secret`; large tokens split the cookie into chunks | In the browser, in an AES-256-GCM encrypted cookie with a key derived from `session.secret`; large tokens split the cookie into chunks | On the server; the cookie holds only an ID |
+| A cookie that is copied or stolen while the session is active | Works until the session ends; with `session.revoke_reuse`, a copy used after `stale_ttl` is detected and every cookie saved from it is revoked | Works until the session ends; with `session.revoke_reuse`, a copy used after `stale_ttl` is detected and every cookie saved from it is revoked | Works until the session ends; there is no reuse detection |
+| A revoked cookie while Redis is down | Accepted until Redis is back, unless the worker still has the revocation cached | Rejected | Rejected |
+| What someone who can read Redis sees | Revocation and exchange records, with hashed session IDs by default; no tokens | Revocation and exchange records, with hashed session IDs by default; no tokens | The encrypted session data |
+
+`open` favors availability: requests go through without Redis. `closed` refuses what it cannot check, so Redis is needed for every request as with stateful sessions, but the session data still lives in the cookie and an outage loses nothing. Use stateful sessions when the tokens must not reach the browser, or when a logout must delete the session on the server. A copy of a cookie stays valid until it times out whenever a logout cannot revoke it, so keep `session.absolute_timeout` and `session.rolling_timeout` short, and keep `session.secret` secret: changing it logs everyone out. See [Logout behavior and limitations](#logout-behavior-and-limitations) for the details of a failed logout.
 
 #### Concurrent refreshes
 
