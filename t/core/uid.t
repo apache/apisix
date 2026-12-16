@@ -145,6 +145,7 @@ deployment:
         role: admin
 --- extra_init_by_lua_start
     local real_rand = require("resty.openssl.rand")
+    local resty_str = require("resty.string")
     local recorded = { calls = 0 }
     package.loaded["test_csprng_spy"] = recorded
     package.loaded["resty.openssl.rand"] = {
@@ -152,7 +153,11 @@ deployment:
             recorded.calls = recorded.calls + 1
             recorded.len = len
             recorded.private = private
-            return real_rand.bytes(len, private)
+            local out, err = real_rand.bytes(len, private)
+            if out then
+                recorded.expected_hex = resty_str.to_hex(out)
+            end
+            return out, err
         end
     }
 --- config
@@ -165,6 +170,7 @@ deployment:
 
             ngx.say("calls: ", spy.calls, ", len: ", spy.len, ", private: ", spy.private)
             ngx.say("hex32: ", #key == 32 and key:match("^[0-9a-f]+$") ~= nil)
+            ngx.say("exact hex match: ", key == spy.expected_hex)
             local code = t("/apisix/admin/routes", ngx.HTTP_GET, nil, nil,
                            {["X-API-KEY"] = key})
             ngx.say("auth: ", code)
@@ -175,6 +181,7 @@ GET /t
 --- response_body
 calls: 1, len: 16, private: true
 hex32: true
+exact hex match: true
 auth: 200
 
 
@@ -248,6 +255,8 @@ deployment:
 --- must_die
 --- error_log
 failed to auto-generate admin key: failed to generate random bytes for admin key: mock csprng failure
+--- no_error_log
+no request found
 
 
 
@@ -363,3 +372,39 @@ disk byte-identical after partial fail: true
 short read ok: false
 short read err matched: true
 disk byte-identical after short read: true
+
+
+
+=== TEST 7: init_by_lua fails closed without ngx.exit(-1) when persisting config.yaml fails
+--- yaml_config
+deployment:
+  role: traditional
+  role_traditional:
+    config_provider: etcd
+  admin:
+    admin_key:
+      - name: admin
+        key: ""
+        role: admin
+--- extra_init_by_lua_start
+    local orig_open = io.open
+    io.open = function(path, mode, ...)
+        if mode == "w+" and type(path) == "string" and path:sub(-11) == "config.yaml" then
+            io.open = orig_open
+            return {
+                write = function()
+                    return nil, "No space left on device"
+                end,
+                close = function()
+                    return true
+                end,
+            }
+        end
+        return orig_open(path, mode, ...)
+    end
+--- must_die
+--- error_log
+failed to write updated local configuration:
+No space left on device
+--- no_error_log
+no request found

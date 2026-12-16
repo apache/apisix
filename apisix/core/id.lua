@@ -60,13 +60,25 @@ end
 
 
 local function write_file(path, data)
-    local file = open(path, "w+")
+    local file, open_err = open(path, "w+")
     if not file then
-        return nil, "failed to open file[" .. path .. "] for writing"
+        return nil, "failed to open file[" .. path .. "] for writing: "
+                    .. tostring(open_err)
     end
 
-    file:write(data)
-    file:close()
+    local ok, write_err = file:write(data)
+    if not ok then
+        file:close()
+        return nil, "failed to write file[" .. path .. "]: "
+                    .. tostring(write_err)
+    end
+
+    local close_ok, close_err = file:close()
+    if not close_ok then
+        return nil, "failed to close file[" .. path .. "]: "
+                    .. tostring(close_err)
+    end
+
     return true
 end
 
