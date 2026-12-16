@@ -341,11 +341,15 @@ apisix:
   enable_admin: false
 ' > conf/config.yaml
 
+config_checksum=$(cksum < conf/config.yaml)
 rm logs/error.log
 make init
 make run
-admin_key=$(yq '.deployment.admin.admin_key[0].key' conf/config.yaml | sed 's/"//g')
 
+if [ "$(cksum < conf/config.yaml)" != "$config_checksum" ]; then
+    echo "failed: config.yaml changed with the Admin API disabled"
+    exit 1
+fi
 
 make init
 

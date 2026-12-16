@@ -56,7 +56,7 @@ deployment:
     admin:
         admin_key:
         - name: admin
-            key: your-admin-key  # set a secure Admin API key; if left empty, APISIX will generate one during initialization and write it back to this file
+            key: your-admin-key  # set a secure Admin API key; if left empty with the Admin API enabled, APISIX will generate one during initialization and write it back to this file
             role: admin
         allow_admin:                    # http://nginx.org/en/docs/http/ngx_http_access_module.html#allow
             - 127.0.0.0/24
@@ -65,7 +65,7 @@ deployment:
             port: 9180                  # Specific port, which must be different from node_listen's port.
 ```
 
-The `role` of each key is `admin`, which can read and change the configuration, or `viewer`, which can only read it. Unless `admin_key_required` is `false`, which turns off the key check, configuration loading refuses any other value and a missing one. When key checks are enabled, each entry must be a map, and its key must be a string or `null` if present. An empty, missing or `null` key matches no request. APISIX generates a key when it starts only for a key of the `admin` role that is set to `''`, and writes the generated key to the configuration file.
+The `role` of each key is `admin`, which can read and change the configuration, or `viewer`, which can only read it. Unless `admin_key_required` is `false`, which turns off the key check, configuration loading refuses any other value and a missing one. When key checks are enabled, each entry must be a map, and its key must be a string or `null` if present. An empty, missing or `null` key matches no request. With the Admin API enabled, APISIX generates a key at startup only for a key of the `admin` role that is set to `''`, and writes the generated key to the configuration file.
 
 ### Using environment variables
 
