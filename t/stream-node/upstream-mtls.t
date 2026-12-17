@@ -265,3 +265,115 @@ mmm
 hello mtls upstream
 --- no_error_log
 [error]
+
+
+
+=== TEST 9: set stream_route with traffic-split inline upstream carrying the client cert
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin")
+            local json = require("toolkit.json")
+            local ssl_cert = t.read_file("t/certs/mtls_client.crt")
+            local ssl_key = t.read_file("t/certs/mtls_client.key")
+
+            local code, body = t.test('/apisix/admin/stream_routes/1',
+                ngx.HTTP_PUT,
+                json.encode({
+                    remote_addr = "127.0.0.1",
+                    plugins = {
+                        ["traffic-split"] = {
+                            rules = {{
+                                weighted_upstreams = {
+                                    {
+                                        upstream = {
+                                            name = "stream-mtls-inline",
+                                            scheme = "tls",
+                                            type = "roundrobin",
+                                            nodes = { ["127.0.0.1:8765"] = 1 },
+                                            tls = {
+                                                client_cert = ssl_cert,
+                                                client_key = ssl_key,
+                                            },
+                                        },
+                                        weight = 1,
+                                    },
+                                },
+                            }},
+                        },
+                    },
+                })
+            )
+            if code >= 300 then
+                ngx.status = code
+            end
+            ngx.say(body)
+        }
+    }
+--- request
+GET /t
+--- response_body
+passed
+
+
+
+=== TEST 10: hit route with traffic-split inline upstream mTLS succeeds with client cert
+--- stream_request
+mmm
+--- stream_response
+hello mtls upstream
+--- no_error_log
+[error]
+
+
+
+=== TEST 11: set stream_route with traffic-split inline upstream WITHOUT client cert
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin")
+            local code, body = t.test('/apisix/admin/stream_routes/1',
+                ngx.HTTP_PUT,
+                [[{
+                    "remote_addr": "127.0.0.1",
+                    "plugins": {
+                        "traffic-split": {
+                            "rules": [{
+                                "weighted_upstreams": [
+                                    {
+                                        "upstream": {
+                                            "name": "stream-mtls-inline-no-cert",
+                                            "scheme": "tls",
+                                            "type": "roundrobin",
+                                            "nodes": {
+                                                "127.0.0.1:8765": 1
+                                            }
+                                        },
+                                        "weight": 1
+                                    }
+                                ]
+                            }]
+                        }
+                    }
+                }]]
+            )
+            if code >= 300 then
+                ngx.status = code
+            end
+            ngx.say(body)
+        }
+    }
+--- request
+GET /t
+--- response_body
+passed
+
+
+
+=== TEST 12: hit route with traffic-split inline upstream rejects connection without client cert
+--- stream_request
+mmm
+--- stream_response eval
+qr//
+--- error_log
+client sent no required SSL certificate while SSL handshaking
