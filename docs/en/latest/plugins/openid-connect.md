@@ -429,7 +429,7 @@ Requests with the same session can refresh an expired access token at once. With
 
 A request that cannot wait for the first refresh, or that finds that it failed, did not finish or has an unknown outcome, fails with `503` instead of using a refresh token that may be spent, and is not sent to the identity provider, so that the first request can save the new session cookie. The same applies to a request with an old cookie when no cached successor can be used; it works again with the latest cookie. A request of a session that is logged out fails with `401`.
 
-The dictionary holds the refreshed tokens for `session.stale_ttl` seconds. Its size is `nginx_config.http.lua_shared_dict.refresh` in `config.yaml`, `1m` by default.
+The dictionary holds the refreshed tokens for `session.stale_ttl` seconds after the session is saved. Its size is `nginx_config.http.lua_shared_dict.refresh` in `config.yaml`, `1m` by default.
 
 **Limit with several instances.** The dictionary is local to an APISIX instance, so instances that share a session cookie do not coordinate their refreshes. If two requests of a session reach different instances at once, both use the same refresh token. An identity provider that rotates refresh tokens with reuse detection then rejects the second use, or revokes the whole token family, and the user has to log in again.
 
