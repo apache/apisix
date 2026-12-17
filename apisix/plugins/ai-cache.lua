@@ -180,6 +180,11 @@ function _M.access(conf, ctx)
         end
     end
 
+    if not key_mod.can_cache(conf, ctx) then
+        ctx.ai_cache_status = "BYPASS"
+        return
+    end
+
     local body, err = core.request.get_json_request_body_table()
     if not body then
         core.log.warn("ai-cache: cannot read request body, bypassing: ", err)

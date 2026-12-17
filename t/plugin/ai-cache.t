@@ -35,6 +35,7 @@ add_block_preprocessor(sub {
 
     my $user_yaml_config = <<_EOC_;
 plugins:
+  - key-auth
   - ai-proxy
   - ai-cache
 _EOC_
@@ -151,6 +152,7 @@ qr/ttl/
                             }
                         },
                         "ai-cache": {
+                            "cache_key": { "auth_isolation": false },
                             "redis_host": "127.0.0.1",
                             "redis_port": 6379
                         }
@@ -304,6 +306,7 @@ qr/1 \+ 1 = 2/
                             "override": { "endpoint": "http://127.0.0.1:1980" }
                         },
                         "ai-cache": {
+                            "cache_key": { "auth_isolation": false },
                             "redis_host": "127.0.0.1",
                             "redis_port": 6379,
                             "bypass_on": [{"header": "X-AI-Cache-Bypass", "equals": "1"}]
@@ -363,6 +366,7 @@ X-AI-Cache-Status: MISS
                             "override": { "endpoint": "http://127.0.0.1:1980" }
                         },
                         "ai-cache": {
+                            "cache_key": { "auth_isolation": false },
                             "redis_host": "127.0.0.1",
                             "redis_port": 6379,
                             "bypass_on": [
@@ -413,6 +417,7 @@ X-AI-Cache-Status: BYPASS
                             "override": { "endpoint": "http://127.0.0.1:1980" }
                         },
                         "ai-cache": {
+                            "cache_key": { "auth_isolation": false },
                             "redis_host": "127.0.0.1",
                             "redis_port": 6379,
                             "max_cache_body_size": 10
@@ -473,7 +478,7 @@ X-AI-Cache-Status: MISS
                         "ai-cache": {
                             "redis_host": "127.0.0.1",
                             "redis_port": 6379,
-                            "cache_key": { "include_vars": ["http_x_tenant"] }
+                            "cache_key": { "include_vars": ["http_x_tenant"], "auth_isolation": false }
                         }
                     }
                 }]]
@@ -543,6 +548,7 @@ X-AI-Cache-Status: HIT
                             "override": { "endpoint": "http://127.0.0.1:1980" }
                         },
                         "ai-cache": {
+                            "cache_key": { "auth_isolation": false },
                             "redis_host": "127.0.0.1",
                             "redis_port": 6379,
                             "exact": { "ttl": 1 }
@@ -601,6 +607,7 @@ X-AI-Cache-Status: MISS
                             "override": { "endpoint": "http://127.0.0.1:1980" }
                         },
                         "ai-cache": {
+                            "cache_key": { "auth_isolation": false },
                             "redis_host": "127.0.0.1",
                             "redis_port": 6379
                         }
@@ -657,6 +664,7 @@ X-AI-Cache-Status: HIT
                             "override": { "endpoint": "http://127.0.0.1:1980" }
                         },
                         "ai-cache": {
+                            "cache_key": { "auth_isolation": false },
                             "redis_host": "127.0.0.1",
                             "redis_port": 6390,
                             "redis_timeout": 200
@@ -708,6 +716,7 @@ ai-cache: L1 lookup failed, fail-open as MISS
                             "override": { "endpoint": "http://127.0.0.1:1980" }
                         },
                         "ai-cache": {
+                            "cache_key": { "auth_isolation": false },
                             "redis_host": "127.0.0.1",
                             "redis_port": 6379,
                             "cache_headers": false
@@ -758,6 +767,7 @@ qr/1 \+ 1 = 2/
                             "override": { "endpoint": "http://127.0.0.1:1980" }
                         },
                         "ai-cache": {
+                            "cache_key": { "auth_isolation": false },
                             "redis_host": "127.0.0.1",
                             "redis_port": 6379
                         }
@@ -821,6 +831,7 @@ qr/1 \+ 1 = 2/
                             "override": { "endpoint": "http://127.0.0.1:1980" }
                         },
                         "ai-cache": {
+                            "cache_key": { "auth_isolation": false },
                             "redis_host": "127.0.0.1",
                             "redis_port": 6379
                         }
@@ -844,6 +855,7 @@ qr/1 \+ 1 = 2/
                             "override": { "endpoint": "http://127.0.0.1:1980" }
                         },
                         "ai-cache": {
+                            "cache_key": { "auth_isolation": false },
                             "redis_host": "127.0.0.1",
                             "redis_port": 6379
                         }
@@ -915,7 +927,7 @@ X-AI-Cache-Status: HIT
                         "ai-cache": {
                             "redis_host": "127.0.0.1",
                             "redis_port": 6379,
-                            "cache_key": { "share_across_routes": true }
+                            "cache_key": { "share_across_routes": true, "auth_isolation": false, "upstream_principal": "test-provider" }
                         }
                     }
                 }]]
@@ -939,7 +951,7 @@ X-AI-Cache-Status: HIT
                         "ai-cache": {
                             "redis_host": "127.0.0.1",
                             "redis_port": 6379,
-                            "cache_key": { "share_across_routes": true }
+                            "cache_key": { "share_across_routes": true, "auth_isolation": false, "upstream_principal": "test-provider" }
                         }
                     }
                 }]]
@@ -993,6 +1005,7 @@ X-AI-Cache-Status: HIT
                     },
                     "plugins": {
                         "ai-cache": {
+                            "cache_key": { "auth_isolation": false },
                             "redis_host": "127.0.0.1",
                             "redis_port": 6379
                         }
@@ -1037,6 +1050,7 @@ X-AI-Cache-Status: BYPASS
                     },
                     "plugins": {
                         "ai-cache": {
+                            "cache_key": { "auth_isolation": false },
                             "redis_host": "127.0.0.1",
                             "redis_port": 6379,
                             "fail_mode": "error"
@@ -1104,6 +1118,7 @@ plugins:
                             ]
                         },
                         "ai-cache": {
+                            "cache_key": { "auth_isolation": false },
                             "redis_host": "127.0.0.1",
                             "redis_port": 6379
                         }
@@ -1168,7 +1183,7 @@ options.model, shared cache
                         "ai-cache": {
                             "redis_host": "127.0.0.1",
                             "redis_port": 6379,
-                            "cache_key": { "share_across_routes": true }
+                            "cache_key": { "share_across_routes": true, "auth_isolation": false, "upstream_principal": "test-provider" }
                         }
                     }
                 }]]
@@ -1192,7 +1207,7 @@ options.model, shared cache
                         "ai-cache": {
                             "redis_host": "127.0.0.1",
                             "redis_port": 6379,
-                            "cache_key": { "share_across_routes": true }
+                            "cache_key": { "share_across_routes": true, "auth_isolation": false, "upstream_principal": "test-provider" }
                         }
                     }
                 }]]
@@ -1256,7 +1271,7 @@ options.model, but different server-side options (temperature), shared cache
                         "ai-cache": {
                             "redis_host": "127.0.0.1",
                             "redis_port": 6379,
-                            "cache_key": { "share_across_routes": true }
+                            "cache_key": { "share_across_routes": true, "auth_isolation": false, "upstream_principal": "test-provider" }
                         }
                     }
                 }]]
@@ -1280,7 +1295,7 @@ options.model, but different server-side options (temperature), shared cache
                         "ai-cache": {
                             "redis_host": "127.0.0.1",
                             "redis_port": 6379,
-                            "cache_key": { "share_across_routes": true }
+                            "cache_key": { "share_across_routes": true, "auth_isolation": false, "upstream_principal": "test-provider" }
                         }
                     }
                 }]]
@@ -1363,6 +1378,7 @@ plugins:
                             ]
                         },
                         "ai-cache": {
+                            "cache_key": { "auth_isolation": false },
                             "redis_host": "127.0.0.1",
                             "redis_port": 6379
                         }
@@ -1424,6 +1440,7 @@ X-AI-Cache-Status: MISS
             -- must not be able to inject the ":"/"=" scope separators and shift
             -- field boundaries into another tenant's scope.
             local conf = { cache_key = { share_across_routes = true,
+                                         auth_isolation = false,
                                          include_vars = { "http_x_a", "http_x_b" } } }
             local function key_for(a, b)
                 return key.build(conf, { var = { http_x_a = a, http_x_b = b } }, "fp")
@@ -1517,6 +1534,7 @@ passed
                             "override": { "endpoint": "http://127.0.0.1:1980" }
                         },
                         "ai-cache": {
+                            "cache_key": { "auth_isolation": false },
                             "redis_host": "127.0.0.1",
                             "redis_port": 6379
                         }
@@ -1606,6 +1624,7 @@ qr/baby sea otter/
                             "override": { "endpoint": "http://127.0.0.1:1980" }
                         },
                         "ai-cache": {
+                            "cache_key": { "auth_isolation": false },
                             "redis_host": "127.0.0.1",
                             "redis_port": 6379
                         }
@@ -1660,3 +1679,226 @@ plugins:
 X-AI-Cache-Status: HIT
 --- response_body_like eval
 qr/baby sea otter/
+
+
+
+=== TEST 67: configure a route without a resolved consumer
+--- config
+    location /t {
+        content_by_lua_block {
+            require("lib.test_redis").flush_port("127.0.0.1", 6379)
+
+            local t = require("lib.test_admin").test
+            local code, body = t('/apisix/admin/routes/1',
+                ngx.HTTP_PUT,
+                [[{
+                    "uri": "/auth-isolated",
+                    "plugins": {
+                        "ai-proxy": {
+                            "provider": "openai",
+                            "auth": { "query": { "api_key": "test-key" } },
+                            "options": { "model": "gpt-4o" },
+                            "override": { "endpoint": "http://127.0.0.1:1980" }
+                        },
+                        "ai-cache": {
+                            "redis_host": "127.0.0.1",
+                            "redis_port": 6379
+                        }
+                    }
+                }]]
+            )
+            if code >= 300 then
+                ngx.status = code
+            end
+            ngx.say(body)
+        }
+    }
+--- response_body
+passed
+
+
+
+=== TEST 68: an authorization header alone does not authorize caching
+--- request
+POST /auth-isolated
+{"model":"gpt-4o","messages":[{"role":"user","content":"auth isolation"}]}
+--- more_headers
+Authorization: Bearer tenant-a
+X-AI-Fixture: openai/chat-basic.json
+--- response_headers
+X-AI-Cache-Status: BYPASS
+--- response_body_like eval
+qr/1 \+ 1 = 2/
+--- wait: 0.3
+
+
+
+=== TEST 69: another unverified authorization header still bypasses caching
+--- request
+POST /auth-isolated
+{"model":"gpt-4o","messages":[{"role":"user","content":"auth isolation"}]}
+--- more_headers
+Authorization: Bearer tenant-b
+X-AI-Fixture: openai/chat-with-reasoning.json
+--- response_headers
+X-AI-Cache-Status: BYPASS
+--- response_body_like eval
+qr/The answer is 42/
+--- wait: 0.3
+
+
+
+=== TEST 70: trusted principals and versions define cache namespaces (key.lua unit)
+--- config
+    location /t {
+        content_by_lua_block {
+            local key = require("apisix.plugins.ai-cache.key")
+            local semantic = require("apisix.plugins.ai-cache.semantic")
+            local plugin = require("apisix.plugins.ai-cache")
+
+            local isolated = { cache_key = {
+                share_across_routes = true,
+                upstream_principal = "provider-a",
+            } }
+            local function key_for(consumer, route, conf)
+                return key.build(conf or isolated,
+                                 { var = { route_id = route }, consumer_name = consumer }, "fp")
+            end
+
+            local base = key_for("alice", "1")
+            assert(base:find("ai-cache:v2:l1:", 1, true) == 1, "new L1 namespace")
+            assert(key_for("alice", "2") == base, "stable upstream principal shares routes")
+            assert(key_for("bob", "1") ~= base, "resolved consumers must be isolated")
+            assert(key_for(nil, "1") == nil, "missing trusted principal has no key")
+            assert(not key.can_cache(isolated, { consumer_name = nil }), "missing principal bypasses")
+            assert(not base:find("alice", 1, true), "consumer name is not exposed in key")
+
+            local rotated = { cache_key = {
+                share_across_routes = true,
+                upstream_principal = "provider-a",
+                key_version = 3,
+            } }
+            assert(key_for("alice", "1", rotated) ~= base, "key version isolates L1")
+            local other_upstream = { cache_key = {
+                share_across_routes = true,
+                upstream_principal = "provider-b",
+            } }
+            assert(key_for("alice", "1", other_upstream) ~= base,
+                   "upstream principals must be isolated")
+            local no_upstream = { cache_key = { share_across_routes = true } }
+            assert(key_for("alice", "1", no_upstream) ~= key_for("alice", "2", no_upstream),
+                   "cross-route sharing without a trusted upstream principal stays isolated")
+
+            local public = { cache_key = {
+                share_across_routes = true,
+                auth_isolation = false,
+                upstream_principal = "public-provider",
+            } }
+            assert(key_for(nil, "1", public) == key_for("bob", "2", public),
+                   "explicitly public caches may share without a consumer")
+
+            local function l2_conf(version)
+                return {
+                    cache_key = { key_version = version },
+                    semantic = {
+                        vector_search = { redis = { index = "cache-test" } },
+                        embedding = { openai = { model = "embedding-test" } },
+                    },
+                }
+            end
+            assert(semantic.index_name(l2_conf(2), 3) ~= semantic.index_name(l2_conf(3), 3),
+                   "key version isolates L2")
+            assert(semantic.index_name(l2_conf(2), 3):find(":v2:idx:", 1, true),
+                   "new L2 namespace")
+            local valid = plugin.check_schema({
+                redis_host = "127.0.0.1", cache_key = { key_version = 1 },
+            })
+            assert(not valid, "the old key namespace is not configurable")
+            ngx.say("passed")
+        }
+    }
+--- response_body
+passed
+
+
+
+=== TEST 71: create two consumers and a consumer-authenticated cache route
+--- config
+    location /t {
+        content_by_lua_block {
+            require("lib.test_redis").flush_port("127.0.0.1", 6379)
+            local t = require("lib.test_admin").test
+            local code, body = t('/apisix/admin/consumers', ngx.HTTP_PUT,
+                [[{"username":"alice","plugins":{"key-auth":{"key":"consumer-a-key"}}}]])
+            assert(code < 300, body)
+            code, body = t('/apisix/admin/consumers', ngx.HTTP_PUT,
+                [[{"username":"bob","plugins":{"key-auth":{"key":"consumer-b-key"}}}]])
+            assert(code < 300, body)
+            code, body = t('/apisix/admin/routes/1', ngx.HTTP_PUT, [[{
+                "uri": "/trusted-cache",
+                "plugins": {
+                    "key-auth": {},
+                    "ai-proxy": {
+                        "provider": "openai",
+                        "auth": { "query": { "api_key": "test-key" } },
+                        "options": { "model": "gpt-4o" },
+                        "override": { "endpoint": "http://127.0.0.1:1980" }
+                    },
+                    "ai-cache": {
+                        "redis_host": "127.0.0.1",
+                        "redis_port": 6379
+                    }
+                }
+            }]])
+            if code >= 300 then
+                ngx.status = code
+            end
+            ngx.say(body)
+        }
+    }
+--- response_body
+passed
+
+
+
+=== TEST 72: alice warms a consumer-scoped entry
+--- request
+POST /trusted-cache
+{"model":"gpt-4o","messages":[{"role":"user","content":"trusted cache"}]}
+--- more_headers
+apikey: consumer-a-key
+X-AI-Fixture: openai/chat-basic.json
+--- response_headers
+X-AI-Cache-Status: MISS
+--- response_body_like eval
+qr/1 \+ 1 = 2/
+--- wait: 0.3
+
+
+
+=== TEST 73: bob cannot read alice's cached entry
+--- request
+POST /trusted-cache
+{"model":"gpt-4o","messages":[{"role":"user","content":"trusted cache"}]}
+--- more_headers
+apikey: consumer-b-key
+X-AI-Fixture: openai/chat-with-reasoning.json
+--- response_headers
+X-AI-Cache-Status: MISS
+--- response_body_like eval
+qr/The answer is 42/
+--- wait: 0.3
+
+
+
+=== TEST 74: alice reuses only her own entry
+--- request
+POST /trusted-cache
+{"model":"gpt-4o","messages":[{"role":"user","content":"trusted cache"}]}
+--- more_headers
+apikey: consumer-a-key
+X-AI-Fixture: openai/chat-with-reasoning.json
+--- response_headers
+X-AI-Cache-Status: HIT
+--- response_body_like eval
+qr/1 \+ 1 = 2/
