@@ -19,13 +19,16 @@
 local core         = require("apisix.core")
 local http         = require("resty.http")
 local google_oauth = require("apisix.utils.google-cloud-oauth")
-local secret       = require("apisix.secret")
+local read_cache   = require("apisix.utils.secret-read-cache")
 
 local str_sub       = core.string.sub
 local str_find      = core.string.find
 local decode_base64 = ngx.decode_base64
 
 local lrucache = core.lrucache.new({ ttl = 300, count = 8 })
+
+-- the default timeout of lua-resty-http
+local REQUEST_TIMEOUT = 60
 
 local schema = {
     type = "object",
@@ -164,7 +167,7 @@ local function make_request_to_gcp(conf, secrets_id)
         return nil, err
     end
 
-    return secret
+    return secret, nil, true
 end
 
 
@@ -182,8 +185,8 @@ function _M.get(conf, key, reads)
 
     core.log.info("main: ", main_key, sub_key and ", sub: " .. sub_key or "")
 
-    local res, err = secret.read_container(reads, conf, main_key, make_request_to_gcp,
-                                           conf, main_key)
+    local res, err = read_cache.read(reads, conf, main_key, REQUEST_TIMEOUT,
+                                     make_request_to_gcp, conf, main_key)
     if not res then
         return nil, "failed to retrtive data from gcp secret manager: " .. err
     end

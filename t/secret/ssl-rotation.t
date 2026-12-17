@@ -172,7 +172,8 @@ apisix:
             ngx.sleep(0.5)
 
             local failed = 0
-            local deadline = ngx.now() + 3.5
+            -- past the 10 seconds the reads of the secret manager are cached
+            local deadline = ngx.now() + 11.5
             while ngx.now() < deadline do
                 local sock = ngx.socket.tcp()
                 sock:settimeout(2000)
@@ -197,6 +198,7 @@ failed handshakes: 0
 rotated: true
 --- error_log
 successfully refresh stale obj for key
+--- timeout: 15
 
 
 
@@ -249,7 +251,8 @@ apisix:
             ngx.sleep(0.5)
 
             local failed = 0
-            local deadline = ngx.now() + 3.5
+            -- past the 10 seconds the reads of the secret manager are cached
+            local deadline = ngx.now() + 11.5
             while ngx.now() < deadline do
                 local res = http.new():request_uri("http://127.0.0.1:" .. ngx.var.server_port
                                                    .. "/client_dn")
@@ -268,6 +271,7 @@ failed requests: 0
 rotated: true
 --- error_log
 successfully refresh stale obj for key
+--- timeout: 15
 
 
 
@@ -605,7 +609,8 @@ apisix:
             ngx.say("before the secret manager fails: ", handshake())
 
             dict:set("fail", true)
-            ngx.sleep(1.5)
+            -- past the 10 seconds the reads of the secret manager are cached
+            ngx.sleep(11)
             ngx.say("on the stale entry: ", handshake())
             ngx.sleep(1.5)
             ngx.say("after a failed refresh: ", handshake())
@@ -617,6 +622,7 @@ on the stale entry: true
 after a failed refresh: true
 --- error_log
 failed to refresh stale obj for key
+--- timeout: 20
 
 
 

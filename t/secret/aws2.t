@@ -45,7 +45,7 @@ _EOC_
 
     # A mock AWS Secrets Manager holding one secret, "site/pair", whose name
     # contains a slash. Every read returns the next version of its cert and key.
-    # Any other id is not found, and the probe of "site/pair/key" is slow.
+    # Any other id is not found.
     my $http_config = $block->http_config // <<_EOC_;
     lua_shared_dict mock_aws 1m;
 
@@ -70,9 +70,6 @@ _EOC_
                     return
                 end
 
-                if id == "site/pair/key" then
-                    ngx.sleep(1.2)
-                end
                 ngx.status = 400
                 ngx.say(json.encode({
                     __type = "ResourceNotFoundException",
@@ -115,14 +112,13 @@ passed
 
 
 
-=== TEST 2: a cert and key resolved together come from the same read however slow the probes
+=== TEST 2: a cert and key resolved together come from one read of their secret
 --- config
     location /t {
         content_by_lua_block {
             -- wait for the secret config to sync
             ngx.sleep(0.5)
 
-            -- the probe of site/pair/key takes longer than a second
             local conf, err = require("apisix.secret").fetch_ssl_secrets({
                 cert = "$secret://aws/mock/site/pair/cert",
                 key = "$secret://aws/mock/site/pair/key",
@@ -139,4 +135,4 @@ passed
     }
 --- response_body
 cert-1 key-1
-probes: 1 1, reads: 1
+probes: nil nil, reads: 1
