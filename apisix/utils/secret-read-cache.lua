@@ -28,6 +28,7 @@ local get_phase = ngx.get_phase
 local now       = ngx.now
 local tostring  = tostring
 local min       = math.min
+local setmetatable = setmetatable
 
 local TTL = 10
 local MAX_WAIT = 5
@@ -44,7 +45,9 @@ local WAITABLE_PHASES = {
 }
 
 local cache = lrucache.new(512)
-local in_flight = {}
+-- a flight lives as long as its owner and waiters reference it, so the flight
+-- of an aborted read is collected with its request
+local in_flight = setmetatable({}, {__mode = "v"})
 
 local _M = {}
 

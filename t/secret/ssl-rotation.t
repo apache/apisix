@@ -556,10 +556,17 @@ vault/missing
             -- wait for the secret config to sync
             ngx.sleep(0.5)
 
+            -- every read misses the cache of the secret manager, so only
+            -- secret.read_container keeps the reads of one resolution together
+            local lrucache = require("resty.lrucache")
+            local lru_get = lrucache.get
+            lrucache.get = function() return nil end
+
             local conf, err = require("apisix.secret").fetch_ssl_secrets({
                 cert = "$secret://vault/pair/pair/cert",
                 key = "$secret://vault/pair/pair//key",
             })
+            lrucache.get = lru_get
             if not conf then
                 return ngx.say("failed to fetch: ", err)
             end

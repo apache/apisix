@@ -52,7 +52,7 @@ APISIX 目前支持通过以下方式存储密钥：
 - **SSL 证书**：SSL 资源的 `cert`、`key`、`certs` 和 `keys` 字段。密钥引用在 TLS 握手时解析。同一个 SSL 资源的证书和私钥会一起获取、缓存和刷新，因此握手时不会把证书与另一个版本的私钥配在一起。请把证书和对应的私钥放在同一个 secret 中（同一个 Vault 路径，或同一个 AWS、GCP secret），这样轮换时两者由同一次请求读取。握手时获取证书和私钥，其中任意一个无法解析，TLS 握手失败，该失败会缓存 `apisix.lru.secret.neg_ttl`（默认 60 秒）。获取成功后，缓存 TTL 到期时在后台刷新，后台刷新失败期间握手继续使用之前的证书和私钥。任何 `/secrets` 资源发生变更，或缓存条目被淘汰后，下一次握手会重新获取，此时无法解析则该次握手失败。
 - **消费者认证配置**：消费者或凭据的认证插件配置中的任意字符串字段。若认证配置中的密钥引用无法解析，APISIX 会跳过该条记录。
 
-每个 worker 会把从密钥管理服务读取到的响应缓存 10 秒，因此引用同一个 secret（同一个 Vault 路径、AWS secret 或 GCP secret）中不同字段的引用共享一次读取，同时解析的引用（例如重启之后）也是如此。读取失败的结果不会缓存，唯一的例外是 AWS Secrets Manager 返回 secret 不存在。对同一个 secret 的并发读取会等待同一个请求。该缓存属于某个 `/secrets` 资源：修改该资源后，后续读取会重新访问密钥管理服务。因此，在 `apisix.lru.secret` 对解析结果的缓存之外，密钥管理服务中的变更最多还会延迟 10 秒才被 APISIX 读取到。
+每个 worker 会把从密钥管理服务读取到的响应缓存 10 秒，因此引用同一个 secret（同一个 Vault 路径、GCP secret，或以 `$secret_id:$key` 引用的 AWS secret）中不同字段的引用共享一次读取，同时解析的引用（例如重启之后）也是如此。读取失败的结果不会缓存，唯一的例外是 AWS Secrets Manager 返回 secret 不存在。对同一个 secret 的并发读取会等待同一个请求。该缓存属于某个 `/secrets` 资源：修改该资源后，后续读取会重新访问密钥管理服务。因此，在 `apisix.lru.secret` 对解析结果的缓存之外，密钥管理服务中的变更最多还会延迟 10 秒才被 APISIX 读取到。
 
 对于 `key-auth`（`key`）、`basic-auth`（`username`）、`hmac-auth`（`key_id`）和 `jwt-auth`（`key`），APISIX 会为直接配置的查找键建立索引。例如，当所有 `basic-auth` 用户名都直接配置时，APISIX 先查找用户名，再通过密钥缓存解析匹配的密码。用户名不存在时不会查询密码。如果某个插件的任一查找键使用密钥引用，APISIX 会在构建该插件的完整查找表时解析引用。
 
@@ -235,7 +235,15 @@ $secret://$manager/$id/$secret_name/$key
 - secret_name: 密钥管理服务中的密钥名称
 - key：当密钥的值是 JSON 字符串时，获取某个属性的值
 
-注意：AWS Secrets Manager 中的密钥名称本身可以包含斜杠（例如 `john/secret`），因此 `secret_name` 与 `key` 之间的边界存在歧义。APISIX 会先在以路径前缀命名的密钥中查找 `key`，每次把边界向左移动一段；只有这些密钥都不存在或都不包含对应的 `key` 时，才把整个路径作为密钥名称读取。例如 `$secret://aws/1/john/secret/john-key-auth` 会先尝试名为 `john/secret` 的密钥中的 `john-key-auth` 字段，再尝试名为 `john` 的密钥中的 `secret/john-key-auth` 字段，最后尝试名为 `john/secret/john-key-auth` 的密钥。因此同一个密钥的所有字段只需读取一次。当两种解释都存在时，较短密钥名称中的字段优先：如果密钥 `john/secret` 包含 `john-key-auth` 字段，则不会使用名为 `john/secret/john-key-auth` 的密钥。
+注意：AWS Secrets Manager 中的密钥名称本身可以包含斜杠（例如 `john/secret`），因此 `secret_name` 与 `key` 之间的边界存在歧义。APISIX 会优先尝试最长的密钥名称：先将剩余路径整体作为密钥名称查询，如果返回 `ResourceNotFoundException`，则从右侧逐段将路径移入 `key` 位置，直到查询成功。例如 `$secret://aws/1/john/secret/john-key-auth` 会先尝试名为 `john/secret/john-key-auth` 的密钥，再尝试名为 `john/secret` 的密钥并取其中的 `john-key-auth` 字段，最后尝试名为 `john` 的密钥并取其中的 `secret/john-key-auth` 字段。当存在多种可能的解释时，最长匹配的密钥名称优先。
+
+对于值为 JSON 对象的密钥，推荐使用冒号分隔字段的格式，与 Amazon ECS 的 `valueFrom` 和 CloudFormation 动态引用一致：
+
+```
+$secret://aws/$id/$secret_id:$key
+```
+
+密钥名称不能包含冒号，因此该格式没有歧义：APISIX 读取名为 `$secret_id` 的密钥并返回其中的 `$key` 字段，不会尝试其他密钥名称。无论从中解析多少个字段，该密钥只读取一次，因此同一个密钥的多个字段只需一次读取。例如 `$secret://aws/1/john/secret:john-key-auth` 读取名为 `john/secret` 的密钥。`$secret_id` 也可以是密钥的 ARN，例如 `$secret://aws/1/arn:aws:secretsmanager:us-east-1:123456789012:secret:john/secret-AbCdEf:john-key-auth`。`$key` 不能包含冒号。
 
 ### 相关参数
 

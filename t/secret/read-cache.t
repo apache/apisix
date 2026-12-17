@@ -82,15 +82,15 @@ _EOC_
                 for i = 1, 200 do
                     fields["user" .. i] = "key" .. i
                 end
+                local arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:"
                 local secrets = {
                     creds = json.encode(fields),
+                    ["team/app"] = json.encode({user = "app-user", password = "app-pass"}),
+                    [arn .. "team/app-AbCdEf"] = json.encode({password = "arn-pass"}),
                     a = json.encode({b = "field b of a"}),
                     ["a/b"] = "secret a/b",
-                    ["x/y"] = "secret x/y",
-                    p = json.encode({other = "other"}),
-                    ["p/q"] = "secret p/q",
-                    t = "plain text",
-                    ["t/u"] = "secret t/u",
+                    plain = "plain text",
+                    falsy = "false",
                 }
                 local value = secrets[id]
                 if not value then
@@ -131,6 +131,7 @@ _EOC_
     function _G.mock_read(id)
         local dict = ngx.shared.mock_secrets
         dict:incr("reads:" .. id, 1, 0)
+        dict:incr("reads", 1, 0)
         local delay = dict:get("delay_once:" .. id)
         if delay then
             dict:delete("delay_once:" .. id)
@@ -169,8 +170,13 @@ _EOC_
         return {auth_config = auth, ssl_verify = false}
     end
 
+    -- the reads of id, or of every id when it is ""
     function _G.reads(id)
-        return ngx.shared.mock_secrets:get("reads:" .. id) or 0
+        local dict = ngx.shared.mock_secrets
+        if id == "" then
+            return dict:get("reads") or 0
+        end
+        return dict:get("reads:" .. id) or 0
     end
 
     -- runs f(arg) for every arg at once
@@ -381,7 +387,7 @@ reads: 3
 
 
 
-=== TEST 6: aws: the fields of one secret are read once
+=== TEST 6: aws: the keys of one secret referenced as secret-id:json-key are read once
 --- config
     location /t {
         content_by_lua_block {
@@ -390,113 +396,173 @@ reads: 3
             ngx.shared.mock_secrets:set("delay:creds", 0.3)
 
             local res = concurrently(function(i)
-                return aws.get(conf, "creds/user" .. i)
+                return aws.get(conf, "creds:user" .. i)
             end, {1, 2, 3})
             ngx.say(table.concat(res, " "))
 
             local wrong = 0
             for i = 1, 200 do
-                if aws.get(conf, "creds/user" .. i) ~= "key" .. i then
+                if aws.get(conf, "creds:user" .. i) ~= "key" .. i then
                     wrong = wrong + 1
                 end
             end
-            ngx.say("wrong: ", wrong, ", reads: ", reads("creds"),
-                    ", probes: ", reads("creds/user1"))
+            ngx.say("wrong: ", wrong, ", reads: ", reads("creds"), ", all reads: ", reads(""))
         }
     }
 --- response_body
 key1 key2 key3
-wrong: 0, reads: 1, probes: 0
+wrong: 0, reads: 1, all reads: 1
 
 
 
-=== TEST 7: aws: a field of a secret takes precedence over a secret named by the whole key
---- config
-    location /t {
-        content_by_lua_block {
-            local aws = require("apisix.secret.aws")
-            ngx.say(aws.get(aws_conf(), "a/b"))
-            ngx.say("reads: ", reads("a"), " ", reads("a/b"))
-        }
-    }
---- response_body
-field b of a
-reads: 1 0
-
-
-
-=== TEST 8: aws: the whole key is read as a secret name when no shorter secret holds the field
+=== TEST 7: aws: secret-id:json-key reads only the named secret, whose name may contain slashes
 --- config
     location /t {
         content_by_lua_block {
             local aws = require("apisix.secret.aws")
             local conf = aws_conf()
-            -- no secret x
-            ngx.say(aws.get(conf, "x/y"))
-            -- a secret p without the field q
-            ngx.say(aws.get(conf, "p/q"))
-            -- a secret t that is not JSON
-            ngx.say(aws.get(conf, "t/u"))
-            ngx.say(aws.get(conf, "x/y"))
-            -- neither x nor x/z exists
-            ngx.say(aws.get(conf, "x/z"))
+            ngx.say(aws.get(conf, "team/app:password"))
+            ngx.say(aws.get(conf, "team/app:user"))
+            -- a secret a/b exists, but a:b is the field b of a
+            ngx.say(aws.get(conf, "a:b"))
+            ngx.say(aws.get(conf, "team/app:missing"))
+            ngx.say(aws.get(conf, "plain:field"))
+            ngx.say(aws.get(conf, "falsy:field"))
+            ngx.say(aws.get(conf, "team/missing:password"))
 
-            for _, id in ipairs({"x", "x/y", "p", "p/q", "t", "t/u", "x/z"}) do
+            for _, id in ipairs({"team/app", "a", "a/b", "plain", "falsy", "team/missing",
+                                 "team/missing:password", "team"}) do
                 ngx.say(id, ": ", reads(id))
             end
         }
     }
 --- response_body_like
-secret x/y
-secret p/q
-secret t/u
-secret x/y
+app-pass
+app-user
+field b of a
+nil
+nilfailed to decode result, secret: plain, field: field, err: .*
+nilfailed to decode result, secret: falsy, field: field, err: not a JSON object
 nilfailed to retrieve data from aws secret manager: invalid status code 400, .*ResourceNotFoundException.*
-x: 1
-x/y: 1
-p: 1
-p/q: 1
-t: 1
-t/u: 1
-x/z: 1
+team/app: 1
+a: 1
+a/b: 0
+plain: 1
+falsy: 1
+team/missing: 1
+team/missing:password: 0
+team: 0
 
 
 
-=== TEST 9: aws: a secret that does not exist is cached, other errors are not
+=== TEST 8: aws: an ARN secret id, with and without a json key
 --- config
     location /t {
         content_by_lua_block {
             local aws = require("apisix.secret.aws")
             local conf = aws_conf()
-            ngx.say(select(2, aws.get(conf, "missing")) ~= nil)
-            ngx.say(select(2, aws.get(conf, "missing")) ~= nil)
-            ngx.say("missing: ", reads("missing"))
+            local arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:team/app-AbCdEf"
+            ngx.say(aws.get(conf, arn .. ":password"))
+            ngx.say(aws.get(conf, arn))
+            ngx.say(aws.get(conf, arn .. "/password"))
+            ngx.say("reads: ", reads(arn), ", all reads: ", reads(""))
+        }
+    }
+--- response_body
+arn-pass
+{"password":"arn-pass"}
+arn-pass
+reads: 1, all reads: 2
 
-            ngx.shared.mock_secrets:set("status:a", 400)
-            ngx.say(select(2, aws.get(conf, "a/b")))
-            ngx.say("a: ", reads("a"), ", a/b: ", reads("a/b"))
-            ngx.shared.mock_secrets:set("status:a", 500)
-            ngx.say(select(2, aws.get(conf, "a/b")))
-            ngx.shared.mock_secrets:delete("status:a")
+
+
+=== TEST 9: aws: a json key with more colon-separated segments is invalid
+--- config
+    location /t {
+        content_by_lua_block {
+            local aws = require("apisix.secret.aws")
+            local conf = aws_conf()
+            local arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:team/app-AbCdEf"
+            for _, key in ipairs({"creds:user1:AWSCURRENT", "creds:", ":user1",
+                                  arn .. ":password:AWSCURRENT"}) do
+                ngx.say(select(2, aws.get(conf, key)))
+            end
+            ngx.say("all reads: ", reads(""))
+        }
+    }
+--- response_body
+invalid key, expected: <secret-id>:<json-key>, key: creds:user1:AWSCURRENT
+invalid key, expected: <secret-id>:<json-key>, key: creds:
+invalid key, expected: <secret-id>:<json-key>, key: :user1
+invalid key, expected: <secret-id>:<json-key>, key: arn:aws:secretsmanager:us-east-1:123456789012:secret:team/app-AbCdEf:password:AWSCURRENT
+all reads: 0
+
+
+
+=== TEST 10: aws: secret-id/json-key tries the longest secret name first, and caches what does not exist
+--- config
+    location /t {
+        content_by_lua_block {
+            local aws = require("apisix.secret.aws")
+            local conf = aws_conf()
+            -- both exist: the longest secret name wins
             ngx.say(aws.get(conf, "a/b"))
-            ngx.say(aws.get(conf, "a/b"))
-            ngx.say("a: ", reads("a"), ", a/b: ", reads("a/b"))
+            -- with a secret team that cannot be read, the whole key still resolves
+            ngx.shared.mock_secrets:set("status:team", 400)
+            ngx.say(aws.get(conf, "team/app"))
+
+            ngx.say(aws.get(conf, "creds/user1"), " ", aws.get(conf, "creds/user2"))
+            ngx.say(aws.get(conf, "creds/user1"))
+            ngx.say("creds/user1: ", reads("creds/user1"), ", creds/user2: ",
+                    reads("creds/user2"), ", creds: ", reads("creds"))
+
+            -- other errors are not cached
+            ngx.say(select(2, aws.get(conf, "team/x")))
+            ngx.say(select(2, aws.get(conf, "team/x")))
+            ngx.say("team/x: ", reads("team/x"), ", team: ", reads("team"))
         }
     }
 --- response_body_like
-true
-true
-missing: 1
+secret a/b
+(?:\{"password":"app-pass","user":"app-user"\}|\{"user":"app-user","password":"app-pass"\})
+key1 key2
+key1
+creds/user1: 1, creds/user2: 1, creds: 1
 failed to retrieve data from aws secret manager: invalid status code 400, .*AccessDeniedException.*
-a: 1, a/b: 0
-failed to retrieve data from aws secret manager: invalid status code 500, .*AccessDeniedException.*
-field b of a
-field b of a
-a: 3, a/b: 0
+failed to retrieve data from aws secret manager: invalid status code 400, .*AccessDeniedException.*
+team/x: 1, team: 2
 
 
 
-=== TEST 10: gcp: concurrent reads of the fields of one secret make one request, errors are not cached
+=== TEST 11: vault: the flight of an aborted read does not outlive its request
+--- config
+    location /t {
+        content_by_lua_block {
+            local vault = require("apisix.secret.vault")
+            local conf = vault_conf(3)
+            local path = "/v1/kv/apisix/pair"
+            ngx.shared.mock_secrets:set("delay_once:" .. path, 3)
+
+            local owner = ngx.thread.spawn(vault.get, conf, "pair/k1")
+            ngx.sleep(0.1)
+            ngx.thread.kill(owner)
+            owner = nil
+            collectgarbage()
+            collectgarbage()
+
+            local start = ngx.now()
+            ngx.say(vault.get(conf, "pair/k2"))
+            ngx.update_time()
+            ngx.say("waited: ", ngx.now() - start > 0.5, ", reads: ", reads(path))
+        }
+    }
+--- response_body
+v2
+waited: false, reads: 2
+
+
+
+=== TEST 12: gcp: concurrent reads of the fields of one secret make one request, errors are not cached
 --- config
     location /t {
         content_by_lua_block {

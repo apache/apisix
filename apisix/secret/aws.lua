@@ -27,6 +27,7 @@ local aws_instance
 local sub = core.string.sub
 local find = core.string.find
 local rfind_char = core.string.rfind_char
+local has_prefix = core.string.has_prefix
 local env = core.env
 local type = type
 local unpack = unpack
@@ -111,6 +112,10 @@ local function make_request_to_aws(conf, key)
         return nil, "invalid status code " .. res.status, not_found
     end
 
+    if not res.body.SecretString then
+        return nil, "no SecretString in secret: " .. key
+    end
+
     return res.body.SecretString, nil, true
 end
 
@@ -121,13 +126,56 @@ local function read_secret(conf, reads, secret_id)
                            make_request_to_aws, conf, secret_id)
 end
 
--- key is the aws secretId, optionally followed by a JSON field name.
--- As AWS secret names may contain slashes, the boundary between the secret
--- name and the field name is ambiguous. A field of a secret named by a prefix
--- of the key is tried first, moving the boundary leftwards, e.g. for "a/b/c":
--- ("a/b", "c"), ("a", "b/c"). If none of these secrets holds its field, the
--- whole key is read as the secret name. So the fields of one secret share its
--- reads, and a secret "a/b" is shadowed by a field "b" of a secret "a".
+
+local function get_field(res, secret_id, field)
+    local data, err = core.json.decode(res)
+    if type(data) ~= "table" then
+        return nil, "failed to decode result, secret: " .. secret_id
+                    .. ", field: " .. field .. ", err: " .. (err or "not a JSON object")
+    end
+
+    return data[field]
+end
+
+
+-- splits "<secret-id>:<json-key>", where an ARN secret id keeps its own
+-- colons, "arn:partition:service:region:account:secret:name"
+local function split_json_key(key)
+    local from = 1
+    if has_prefix(key, "arn:") then
+        for _ = 1, 6 do
+            local idx = find(key, ":", from)
+            if not idx then
+                return key
+            end
+            from = idx + 1
+        end
+    end
+
+    local idx = find(key, ":", from)
+    if not idx then
+        return key
+    end
+
+    local secret_id = sub(key, 1, idx - 1)
+    local json_key = sub(key, idx + 1)
+    -- further segments are reserved, as for the version stage of CloudFormation
+    if secret_id == "" or json_key == "" or find(json_key, ":") then
+        return nil, nil, "invalid key, expected: <secret-id>:<json-key>, key: " .. key
+    end
+    return secret_id, json_key
+end
+
+
+-- key is the aws secretId, optionally followed by a JSON field name:
+--
+-- * "<secret-id>:<json-key>" reads the secret "<secret-id>" and returns its
+--   field "<json-key>". A secret name cannot contain a colon.
+-- * "<secret-id>/<json-key>": as AWS secret names may contain slashes, the
+--   boundary between the secret name and the field name is ambiguous. Try the
+--   longest possible secret name first, then on ResourceNotFoundException move
+--   path segments from the right into the field position, e.g. for "a/b/c":
+--   ("a/b/c"), ("a/b", "c"), ("a", "b/c").
 function _M.get(conf, key, reads)
     core.log.info("fetching data from aws for key: ", key)
 
@@ -135,49 +183,50 @@ function _M.get(conf, key, reads)
         return nil, "can't find main key, key: " .. key
     end
 
-    -- why a secret named by a prefix of the key does not hold its field
-    local field_err
-    local found = false
+    local secret_id, json_key, err = split_json_key(key)
+    if err then
+        return nil, err
+    end
+
+    if json_key then
+        core.log.info("main: ", secret_id, ", sub: ", json_key)
+        local res, err = read_secret(conf, reads, secret_id)
+        if not res then
+            return nil, "failed to retrieve data from aws secret manager: " .. err
+        end
+        return get_field(res, secret_id, json_key)
+    end
+
     local main_key = key
+    local sub_key
+    local last_err
     while true do
+        core.log.info("main: ", main_key, sub_key and ", sub: " .. sub_key or "")
+
+        local res, err, not_found = read_secret(conf, reads, main_key)
+        if res then
+            if not sub_key then
+                return res
+            end
+
+            return get_field(res, main_key, sub_key)
+        end
+
+        last_err = err
+        if not not_found then
+            break
+        end
+
         local idx = rfind_char(main_key, '/')
         if not idx then
             break
         end
 
         main_key = sub(key, 1, idx - 1)
-        local sub_key = sub(key, idx + 1)
-        core.log.info("main: ", main_key, ", sub: ", sub_key)
-
-        local res, err, not_found = read_secret(conf, reads, main_key)
-        if res then
-            local data, err = core.json.decode(res)
-            if type(data) == "table" and data[sub_key] ~= nil then
-                return data[sub_key]
-            end
-
-            if not found then
-                found = true
-                if not data then
-                    field_err = "failed to decode result, secret: " .. main_key
-                                .. ", field: " .. sub_key .. ", err: " .. err
-                end
-            end
-        elseif not not_found then
-            return nil, "failed to retrieve data from aws secret manager: " .. err
-        end
+        sub_key = sub(key, idx + 1)
     end
 
-    core.log.info("main: ", key)
-    local res, err, not_found = read_secret(conf, reads, key)
-    if res then
-        return res
-    end
-
-    if found and not_found then
-        return nil, field_err
-    end
-    return nil, err and "failed to retrieve data from aws secret manager: " .. err
+    return nil, "failed to retrieve data from aws secret manager: " .. last_err
 end
 
 
