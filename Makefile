@@ -354,6 +354,9 @@ install: runtime
 	$(ENV_INSTALL) -d $(ENV_INST_LUADIR)/apisix/plugins/tencent-cloud-cls
 	$(ENV_INSTALL) apisix/plugins/tencent-cloud-cls/*.lua $(ENV_INST_LUADIR)/apisix/plugins/tencent-cloud-cls/
 
+	$(ENV_INSTALL) -d $(ENV_INST_LUADIR)/apisix/plugins/zstd
+	$(ENV_INSTALL) apisix/plugins/zstd/*.lua $(ENV_INST_LUADIR)/apisix/plugins/zstd/
+
 	$(ENV_INSTALL) -d $(ENV_INST_LUADIR)/apisix/pubsub
 	$(ENV_INSTALL) apisix/pubsub/*.lua $(ENV_INST_LUADIR)/apisix/pubsub/
 
