@@ -31,7 +31,7 @@ description: 本文介绍了 Apache APISIX 的 zstd 插件。
 
 ## 描述
 
-`zstd` 插件在客户端发送 `Accept-Encoding: zstd` 时使用 [Zstandard](https://facebook.github.io/zstd/) 压缩 HTTP 响应（`Content-Encoding: zstd`）。它与 [brotli](../brotli.md) 插件的工作方式相同，面向支持 [RFC 9659](https://datatracker.ietf.org/doc/html/rfc9659) 定义的 zstd 内容编码的客户端，例如较新版本的 Chrome 和 Firefox。
+`zstd` 插件在客户端发送 `Accept-Encoding: zstd` 时使用 [Zstandard](https://facebook.github.io/zstd/) 压缩 HTTP 响应（`Content-Encoding: zstd`）。它与 [brotli](./brotli.md) 插件的工作方式相同，面向支持 [RFC 9659](https://datatracker.ietf.org/doc/html/rfc9659) 定义的 zstd 内容编码的客户端，例如较新版本的 Chrome 和 Firefox。
 
 ## 前提条件
 

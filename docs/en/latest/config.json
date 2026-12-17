@@ -95,6 +95,7 @@
             "plugins/echo",
             "plugins/gzip",
             "plugins/brotli",
+            "plugins/zstd",
             "plugins/real-ip",
             "plugins/server-info",
             "plugins/ext-plugin-pre-req",
