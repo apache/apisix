@@ -211,9 +211,9 @@ do
             count = consumers_count_for_lrucache
         })
 
-local function fill_consumer_secret(consumer)
+local function fill_consumer_secret(consumer, use_cache)
     local new_consumer = core.table.clone(consumer)
-    new_consumer.auth_conf = secret.fetch_secrets(new_consumer.auth_conf, false)
+    new_consumer.auth_conf = secret.fetch_secrets(new_consumer.auth_conf, use_cache)
     return new_consumer
 end
 
@@ -222,8 +222,20 @@ function create_consume_cache(consumers_conf, key_attr)
     local consumer_names = {}
 
     for _, consumer in ipairs(consumers_conf.nodes) do
-        local new_consumer = consumer_lrucache(consumer, nil,
-                                fill_consumer_secret, consumer)
+        local new_consumer
+        if secret.has_secret_ref(consumer.auth_conf) then
+            -- consumers_kv rebuilds this map when the secrets config
+            -- changes, and caching the resolved copy would shadow that -- the
+            -- consumer table is unchanged, so the cache would keep answering
+            -- with the value resolved under the old secret config. The secret
+            -- cache is versioned by the secrets config instead, so a rebuild
+            -- caused by an unrelated consumer change does not fetch again.
+            -- Covered by t/admin/consumer-detect-secret-change.t
+            new_consumer = fill_consumer_secret(consumer, true)
+        else
+            new_consumer = consumer_lrucache(consumer, nil,
+                                    fill_consumer_secret, consumer)
+        end
         local key_value = new_consumer.auth_conf[key_attr]
         -- fail closed: skip if the credential is unset or an unresolved secret ref,
         -- else a client could auth with the literal $ENV://... reference string
@@ -247,8 +259,19 @@ end
 
 
 function _M.consumers_kv(plugin_name, consumer_conf, key_attr)
-    local consumers = lrucache("consumers_key#" .. plugin_name, consumer_conf.conf_version,
-        create_consume_cache, consumer_conf, key_attr)
+    local _, secret_config_latest_ver = secret.secrets()
+    if not secret_config_latest_ver then
+        -- this will not happen, but just in case
+        core.log.error("failed to get secret config latest version")
+        secret_config_latest_ver = ''
+    end
+    local consumers = lrucache(
+        "consumers_key#" .. plugin_name,
+        consumer_conf.conf_version .. "&" .. secret_config_latest_ver,
+        create_consume_cache,
+        consumer_conf,
+        key_attr
+    )
 
     return consumers
 end
