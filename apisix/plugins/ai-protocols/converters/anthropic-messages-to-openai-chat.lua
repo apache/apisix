@@ -876,6 +876,7 @@ local function openai_to_anthropic_sse(openai_chunk, state, tool_name_map)
         state.current_open_block = nil
         state.current_block_type = nil
         state.tool_call_indices = {}
+        state.open_tool_blocks = {}
     end
 
     -- Normalize finish_reason: nil, empty, "null", whitespace → no finish
@@ -949,12 +950,14 @@ local function openai_to_anthropic_sse(openai_chunk, state, tool_name_map)
             if not state.tool_call_indices[tc_idx] then
                 if state.current_open_block ~= nil then
                     push_content_block_stop(events, state.current_open_block)
+                    state.current_open_block = nil
+                    state.current_block_type = nil
                 end
                 local idx = state.next_content_index
                 state.next_content_index = idx + 1
                 state.tool_call_indices[tc_idx] = idx
-                state.current_open_block = idx
-                state.current_block_type = "tool_use"
+                state.open_tool_blocks = state.open_tool_blocks or {}
+                table.insert(state.open_tool_blocks, idx)
 
                 local fn = tc_delta["function"] or {}
                 local tool_name = fn.name or ""
@@ -984,6 +987,11 @@ local function openai_to_anthropic_sse(openai_chunk, state, tool_name_map)
 
     -- 5. Handle stream completion (only when finish_reason is valid)
     if finish_reason then
+        for _, idx in ipairs(state.open_tool_blocks or {}) do
+            push_content_block_stop(events, idx)
+        end
+        state.open_tool_blocks = {}
+
         if state.current_open_block ~= nil then
             push_content_block_stop(events, state.current_open_block)
             state.current_open_block = nil
@@ -1044,6 +1052,11 @@ function _M.convert_sse_events(parsed, ctx, state)
         -- so emit message_stop regardless to avoid leaving the client hanging.
         if not state.is_done and state.is_first == false then
             local events = {}
+            for _, idx in ipairs(state.open_tool_blocks or {}) do
+                push_content_block_stop(events, idx)
+            end
+            state.open_tool_blocks = {}
+
             if state.current_open_block ~= nil then
                 push_content_block_stop(events, state.current_open_block)
                 state.current_open_block = nil
