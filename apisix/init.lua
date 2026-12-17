@@ -692,11 +692,12 @@ local function common_phase(phase_name)
 end
 
 
--- The upstream schemes whose connection presents `api_ctx.upstream_ssl`:
--- https and grpcs in set_http_upstream_tls and stream tls in
--- set_stream_upstream_client_cert (apisix/upstream.lua), and wss in
--- websocket_content_phase below.
-local CLIENT_CERT_SCHEMES = {https = true, grpcs = true, wss = true, tls = true}
+-- The upstream schemes whose connection presents `api_ctx.upstream_ssl`: in
+-- http, https and grpcs in set_http_upstream_tls (apisix/upstream.lua) and wss
+-- in websocket_content_phase below; in stream, tls in
+-- set_stream_upstream_client_cert (apisix/upstream.lua).
+local CLIENT_CERT_SCHEMES = is_http and {https = true, grpcs = true, wss = true}
+                            or {tls = true}
 
 -- Resolve the upstream client certificate referenced by `tls.client_cert_id`
 -- into `api_ctx.upstream_ssl`. Shared by the http and stream subsystems.

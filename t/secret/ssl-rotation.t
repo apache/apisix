@@ -392,6 +392,43 @@ reads: 1, other reads: 1
                 return ngx.say(body)
             end
 
+            -- traffic-split sends every request to a plain http upstream
+            code, body = t('/apisix/admin/routes/5',
+                ngx.HTTP_PUT,
+                [[{
+                    "uri": "/hello1",
+                    "plugins": {
+                        "traffic-split": {
+                            "rules": [{
+                                "weighted_upstreams": [{
+                                    "upstream": {
+                                        "type": "roundrobin",
+                                        "nodes": {
+                                            "127.0.0.1:1980": 1
+                                        }
+                                    },
+                                    "weight": 1
+                                }]
+                            }]
+                        }
+                    },
+                    "upstream": {
+                        "scheme": "https",
+                        "type": "roundrobin",
+                        "nodes": {
+                            "127.0.0.1:1983": 1
+                        },
+                        "tls": {
+                            "client_cert_id": 4
+                        }
+                    }
+                }]]
+            )
+            if code >= 300 then
+                ngx.status = code
+                return ngx.say(body)
+            end
+
             -- certs and keys are not used by a client certificate
             code, body = t('/apisix/admin/ssls/5',
                 ngx.HTTP_PUT,
@@ -600,5 +637,27 @@ failed to refresh stale obj for key
     }
 --- response_body
 200 hello world
+--- no_error_log
+failed to get ssl cert
+
+
+
+=== TEST 13: an upstream picked by traffic-split ignores the client cert of the route upstream
+--- config
+    location /t {
+        content_by_lua_block {
+            -- wait for the route and ssl objects to sync
+            ngx.sleep(0.5)
+
+            local res, err = require("resty.http").new():request_uri(
+                "http://127.0.0.1:" .. ngx.var.server_port .. "/hello1")
+            if not res then
+                return ngx.say(err)
+            end
+            ngx.print(res.status, " ", res.body)
+        }
+    }
+--- response_body
+200 hello1 world
 --- no_error_log
 failed to get ssl cert
