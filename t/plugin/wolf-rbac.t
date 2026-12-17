@@ -1148,3 +1148,58 @@ X-Wolf-Nickname: administrator
 500
 --- error_log eval
 qr/request \[.*127\.0\.0\.1:1983.*login\.rest.*\] failed/
+
+
+
+=== TEST 51: route echoing every request header
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+            local code, body = t('/apisix/admin/routes/1',
+                ngx.HTTP_PUT,
+                [[{
+                    "plugins": {
+                        "wolf-rbac": {
+                            "header_prefix": "X-Wolf-"
+                        },
+                        "serverless-post-function": {
+                            "phase": "access",
+                            "functions": [
+                                "return function() require(\"apisix.core\").response.exit(200, ngx.req.get_headers(0)); end"
+                            ]
+                        }
+                    },
+                    "upstream": {
+                        "nodes": {
+                            "127.0.0.1:1980": 1
+                        },
+                        "type": "roundrobin"
+                    },
+                    "uri": "/hello"
+                }]]
+                )
+
+            if code >= 300 then
+                ngx.status = code
+            end
+            ngx.say(body)
+        }
+    }
+--- response_body
+passed
+
+
+
+=== TEST 52: underscore spellings of identity headers do not reach the upstream
+--- request
+GET /hello
+--- more_headers
+Authorization: V1#wolf-rbac-app-prefix#wolf-rbac-token
+X_Wolf_UserId: forged
+x_wolf_USERNAME: forged
+X-Wolf_Nickname: forged
+--- response_body_like eval
+qr/"x-wolf-userid":"100"/
+--- response_body_unlike eval
+qr/forged/

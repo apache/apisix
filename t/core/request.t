@@ -716,3 +716,26 @@ add: set, added set, added set, added set, added set, added
 clear: nil nil nil nil nil
 write: written written written written written
 rewrite: rewritten rewritten rewritten rewritten rewritten
+
+
+
+=== TEST 24: clear_header invalidates ctx.var for every removed spelling
+--- config
+    location /t {
+        content_by_lua_block {
+            local core = require("apisix.core")
+            ngx.ctx.api_ctx = {}
+            local ctx = ngx.ctx.api_ctx
+            core.ctx.set_vars_meta(ctx)
+
+            ngx.say("before: ", ctx.var.http_x_user_id, " ", ctx.var["http_X-User-ID"])
+            core.request.clear_header(ctx, "X-User-ID")
+            ngx.say("after: ", ctx.var.http_x_user_id, " ", ctx.var["http_X-User-ID"])
+        }
+    }
+--- more_headers
+X-User-ID: injected
+x_user_id: injected
+--- response_body
+before: injected injected
+after: nil nil

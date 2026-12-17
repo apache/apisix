@@ -39,6 +39,8 @@ local clear_header = ngx.req.clear_header
 local tonumber  = tonumber
 local error     = error
 local type      = type
+local pairs     = pairs
+local str_gsub  = string.gsub
 local str_fmt   = string.format
 local str_lower = string.lower
 local req_read_body = ngx.req.read_body
@@ -206,6 +208,25 @@ end
 
 function _M.add_header(ctx, header_name, header_value)
     modify_header(ctx, header_name, header_value, false)
+end
+
+---
+-- Removes the header in every spelling that differs only in letter case
+-- or in "-" versus "_", as many upstream servers read those as one header.
+--
+-- @function core.request.clear_header
+-- @tparam table ctx The context of the current request.
+-- @tparam string header_name The header name, example: "X-User-ID".
+-- @usage
+-- core.request.clear_header(ctx, "X-User-ID") -- also removes "x_user_id"
+function _M.clear_header(ctx, header_name)
+    local target = str_gsub(str_lower(header_name), "_", "-")
+    -- read every header, the readable limit must not hide a spelling
+    for name in pairs(get_headers(0)) do
+        if str_gsub(name, "_", "-") == target then
+            modify_header(ctx, name, nil, true)
+        end
+    end
 end
 
 -- return the remote address of client which directly connecting to APISIX.
