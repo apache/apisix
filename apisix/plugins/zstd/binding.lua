@@ -26,7 +26,12 @@ local tonumber = tonumber
 local setmetatable = setmetatable
 local concat = table.concat
 
-local zstd = ffi.load("zstd")
+-- dlopen resolves "zstd" to libzstd.so, a symlink that only the -dev package
+-- ships; fall back to the soname so the runtime package is enough
+local ok, zstd = pcall(ffi.load, "zstd")
+if not ok then
+    zstd = ffi.load("libzstd.so.1")
+end
 
 ffi.cdef[[
 typedef struct ZSTD_CCtx_s ZSTD_CCtx;
