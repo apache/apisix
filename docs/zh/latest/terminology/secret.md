@@ -243,7 +243,7 @@ $secret://$manager/$id/$secret_name/$key
 $secret://aws/$id/$secret_id:$key
 ```
 
-密钥名称不能包含冒号，因此该格式没有歧义：APISIX 读取名为 `$secret_id` 的密钥并返回其中的 `$key` 字段，不会尝试其他密钥名称。无论从中解析多少个字段，该密钥只读取一次，因此同一个密钥的多个字段只需一次读取。例如 `$secret://aws/1/john/secret:john-key-auth` 读取名为 `john/secret` 的密钥。`$secret_id` 也可以是密钥的 ARN，例如 `$secret://aws/1/arn:aws:secretsmanager:us-east-1:123456789012:secret:john/secret-AbCdEf:john-key-auth`。`$key` 不能包含冒号。
+密钥名称不能包含冒号，因此该格式没有歧义：APISIX 读取名为 `$secret_id` 的密钥并返回其中的 `$key` 字段，不会尝试其他密钥名称。无论从中解析多少个字段，该密钥只读取一次，因此同一个密钥的多个字段只需一次读取。例如 `$secret://aws/1/john/secret:john-key-auth` 读取名为 `john/secret` 的密钥。`$secret_id` 也可以是密钥的 ARN，例如 `$secret://aws/1/arn:aws:secretsmanager:us-east-1:123456789012:secret:john/secret-AbCdEf:john-key-auth`。`$key` 不能包含冒号。Secret 资源 ID 之后的部分只要包含冒号就会按该格式解析，因此名称中包含冒号的 JSON 字段也无法通过 `$secret_name/$key` 格式引用。
 
 ### 相关参数
 

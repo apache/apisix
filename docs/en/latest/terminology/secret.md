@@ -240,7 +240,7 @@ For a secret whose value is a JSON object, the recommended form separates the ke
 $secret://aws/$id/$secret_id:$key
 ```
 
-A secret name cannot contain a colon, so the reference is not ambiguous: APISIX reads the secret `$secret_id` and returns its `$key`, without trying other secret names. As the secret is read once whatever key is resolved from it, many keys of one secret cost one read. For example, `$secret://aws/1/john/secret:john-key-auth` reads the secret `john/secret`. `$secret_id` can also be the ARN of the secret, for example `$secret://aws/1/arn:aws:secretsmanager:us-east-1:123456789012:secret:john/secret-AbCdEf:john-key-auth`. `$key` cannot contain a colon.
+A secret name cannot contain a colon, so the reference is not ambiguous: APISIX reads the secret `$secret_id` and returns its `$key`, without trying other secret names. As the secret is read once whatever key is resolved from it, many keys of one secret cost one read. For example, `$secret://aws/1/john/secret:john-key-auth` reads the secret `john/secret`. `$secret_id` can also be the ARN of the secret, for example `$secret://aws/1/arn:aws:secretsmanager:us-east-1:123456789012:secret:john/secret-AbCdEf:john-key-auth`. `$key` cannot contain a colon. Any colon in the part after the Secrets resource ID selects this form, so a JSON key whose name contains a colon cannot be referenced in the `$secret_name/$key` form either.
 
 ### Required Parameters
 
