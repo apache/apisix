@@ -32,8 +32,8 @@ local pcall     = pcall
 local pairs     = pairs
 local ipairs    = ipairs
 local tostring  = tostring
-local tab_sort  = table.sort
-local tab_concat = table.concat
+local sort      = table.sort
+local concat    = table.concat
 local ngx       = ngx
 
 local _M = {}
@@ -143,14 +143,27 @@ local function parse_secret_uri(secret_uri)
 end
 
 
-local function fetch_by_uri_secret(secret_uri)
+-- `reads`, when given, lives for one resolution: each secret manager config is
+-- looked up once in it, and is passed to the provider, which may read each of
+-- its containers once in it with read_container.
+local function fetch_by_uri_secret(secret_uri, reads)
     core.log.info("fetching data from secret uri: ", secret_uri)
     local opts, err = parse_secret_uri(secret_uri)
     if not opts then
         return nil, err
     end
 
-    local conf = secret_kv(opts.manager, opts.confid)
+    local conf
+    if reads then
+        local conf_id = opts.manager .. "/" .. opts.confid
+        conf = reads.confs[conf_id]
+        if not conf then
+            conf = secret_kv(opts.manager, opts.confid)
+            reads.confs[conf_id] = conf
+        end
+    else
+        conf = secret_kv(opts.manager, opts.confid)
+    end
     if not conf then
         return nil, "no secret conf, secret_uri: " .. secret_uri
     end
@@ -161,7 +174,7 @@ local function fetch_by_uri_secret(secret_uri)
     end
 
     local span = tracer.start(ngx.ctx, "fetch_secret", tracer.kind.client)
-    local value, err = sm.get(conf, opts.key)
+    local value, err = sm.get(conf, opts.key, reads)
     if err then
         span:set_status(tracer.status.ERROR, err)
         span:finish(ngx.ctx)
@@ -176,7 +189,34 @@ end
 _M.fetch_by_uri = fetch_by_uri_secret
 
 
-local function new_lrucache()
+-- Reads the container `key` (a vault path, an AWS secret, ...) of the secret
+-- manager config `conf` with read(...).
+--
+-- `reads` is optional and lives for one resolution, such as the certificates
+-- and keys of one ssl object: a container read once in it, whatever the
+-- outcome, is not read again, so the fields resolved in it come from the same
+-- read.
+function _M.read_container(reads, conf, key, read, ...)
+    if not reads then
+        return read(...)
+    end
+
+    local containers = reads.containers[conf]
+    if not containers then
+        containers = {}
+        reads.containers[conf] = containers
+    end
+
+    local res = containers[key]
+    if not res then
+        res = {read(...)}
+        containers[key] = res
+    end
+    return res[1], res[2], res[3]
+end
+
+
+local function new_lrucache(serve_stale_allowed)
     local ttl = core.table.try_read_attr(local_conf, "apisix", "lru", "secret", "ttl")
     if not ttl then
         ttl = 300
@@ -205,6 +245,7 @@ local function new_lrucache()
     if serve_stale == nil then
         serve_stale = true
     end
+    serve_stale = serve_stale and serve_stale_allowed
 
     core.log.info("secret lrucache ttl: ", ttl, ", count: ", count,
                   ", neg_ttl: ", neg_ttl, ", neg_count: ", neg_count,
@@ -223,7 +264,10 @@ local function new_lrucache()
     })
 end
 
-local secrets_cache = new_lrucache()
+local secrets_cache = new_lrucache(true)
+-- a changed certificate or key is fetched again in the next handshake, never
+-- served stale, so a handshake does not use material from a removed secret
+local ssl_material_cache = new_lrucache(false)
 
 
 -- Version of a cached secret reference.
@@ -257,7 +301,7 @@ local function canonical(v, top)
             keys[#keys + 1] = k
         end
     end
-    tab_sort(keys, function (a, b)
+    sort(keys, function (a, b)
         return type(a) .. tostring(a) < type(b) .. tostring(b)
     end)
 
@@ -265,7 +309,7 @@ local function canonical(v, top)
     for i, k in ipairs(keys) do
         parts[i] = type(k) .. ":" .. tostring(k) .. "=" .. canonical(v[k])
     end
-    return "{" .. tab_concat(parts, ",") .. "}"
+    return "{" .. concat(parts, ",") .. "}"
 end
 _M._canonical = function (v)    -- for test
     return canonical(v, true)
@@ -414,8 +458,13 @@ local function fetch(uri, use_cache)
     return secrets_cache(uri, version, fetch_secret_once, uri)
 end
 
-local function retrieve_refs(refs, use_cache)
+-- `skip`, when given, names top-level fields of `refs` that are left as they are
+local function retrieve_refs(refs, use_cache, skip)
     for k, v in pairs(refs) do
+        if skip and skip[k] then
+            goto continue
+        end
+
         local typ = type(v)
         if typ == "string" then
             local val, err = fetch(v, use_cache)
@@ -429,6 +478,8 @@ local function retrieve_refs(refs, use_cache)
         elseif typ == "table" then
             retrieve_refs(v, use_cache)
         end
+
+        ::continue::
     end
     return refs
 end
@@ -440,6 +491,105 @@ function _M.fetch_secrets(refs, use_cache)
 
     local new_refs = core.table.deepcopy(refs)
     return retrieve_refs(new_refs, use_cache)
+end
+
+
+local SSL_MATERIAL_FIELDS = {"cert", "key", "certs", "keys"}
+local SSL_MATERIAL_FIELD_SET = {cert = true, key = true, certs = true, keys = true}
+local SSL_EXTRA_FIELDS = {"certs", "keys"}
+
+local function collect_ref(v, seen, uris)
+    if _M.is_secret_ref(v) and not seen[v] then
+        seen[v] = true
+        uris[#uris + 1] = v
+    end
+end
+
+local function fetch_all(uris)
+    local vals = {}
+    -- the certificates and keys share their container reads, so a pair is read
+    -- from one version of its secret whatever happens between the two fields
+    local reads = {confs = {}, containers = {}}
+    for _, uri in ipairs(uris) do
+        local val, err
+        if string.has_prefix(uri, PREFIX) then
+            val, err = fetch_by_uri_secret(uri, reads)
+        else
+            val, err = fetch(uri, false)
+        end
+        if type(val) ~= "string" then
+            return nil, "failed to resolve secret reference: " .. uri
+                        .. ", err: " .. (err or "no value")
+        end
+        vals[uri] = val
+    end
+    return vals
+end
+
+-- The version of the material of an ssl object: the versions of the secret
+-- objects its references point to, so reloading or re-applying unchanged
+-- secrets keeps it cached. An $env reference, or one whose secret object is
+-- not found, falls back to the version of the whole /secrets collection.
+local function ssl_material_version(uris)
+    local vers = {}
+    for i, uri in ipairs(uris) do
+        local ver = string.has_prefix(uri, PREFIX) and ref_version(uri)
+        if not ver then
+            return secrets and secrets.conf_version or ""
+        end
+        vers[i] = ver
+    end
+    return concat(vers, "\0")
+end
+
+local function substitute(v, vals)
+    if type(v) == "table" then
+        for i, item in ipairs(v) do
+            v[i] = substitute(item, vals)
+        end
+        return v
+    end
+    return vals[v] or v
+end
+
+-- Resolves an ssl object. Its certificates and keys are fetched, cached and
+-- refreshed as one unit, so a handshake never pairs a certificate with a key
+-- from another version of the secret. Other references resolve as in
+-- fetch_secrets.
+function _M.fetch_ssl_secrets(ssl_conf)
+    -- the resolved conf is only read, so inline PEM objects need no copy
+    if not _M.has_secret_ref(ssl_conf) then
+        return ssl_conf
+    end
+
+    local new_conf = core.table.deepcopy(ssl_conf)
+    local seen, uris = {}, {}
+    collect_ref(new_conf.cert, seen, uris)
+    collect_ref(new_conf.key, seen, uris)
+    -- a client certificate uses only cert and key
+    if new_conf.type ~= "client" then
+        for _, field in ipairs(SSL_EXTRA_FIELDS) do
+            for _, v in ipairs(new_conf[field] or {}) do
+                collect_ref(v, seen, uris)
+            end
+        end
+    end
+
+    if #uris > 0 then
+        -- the same references share one entry whichever ssl object holds them
+        sort(uris)
+        local version = ssl_material_version(uris)
+        local vals, err = ssl_material_cache(concat(uris, "\0"), version, fetch_all, uris)
+        if not vals then
+            return nil, err
+        end
+
+        for _, field in ipairs(SSL_MATERIAL_FIELDS) do
+            new_conf[field] = substitute(new_conf[field], vals)
+        end
+    end
+
+    return retrieve_refs(new_conf, true, SSL_MATERIAL_FIELD_SET)
 end
 
 

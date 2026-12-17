@@ -19,6 +19,7 @@
 local core         = require("apisix.core")
 local http         = require("resty.http")
 local google_oauth = require("apisix.utils.google-cloud-oauth")
+local secret       = require("apisix.secret")
 
 local str_sub       = core.string.sub
 local str_find      = core.string.find
@@ -167,7 +168,7 @@ local function make_request_to_gcp(conf, secrets_id)
 end
 
 
-function _M.get(conf, key)
+function _M.get(conf, key, reads)
     core.log.info("fetching data from gcp for key: ", key)
 
     local idx = str_find(key, '/')
@@ -181,7 +182,8 @@ function _M.get(conf, key)
 
     core.log.info("main: ", main_key, sub_key and ", sub: " .. sub_key or "")
 
-    local res, err = make_request_to_gcp(conf, main_key)
+    local res, err = secret.read_container(reads, conf, main_key, make_request_to_gcp,
+                                           conf, main_key)
     if not res then
         return nil, "failed to retrtive data from gcp secret manager: " .. err
     end

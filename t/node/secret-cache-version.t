@@ -448,7 +448,53 @@ passed
 
 
 
-=== TEST 12: clean up
+=== TEST 12: ssl material is kept when its secret object is written again unchanged
+--- config
+    location /t {
+        content_by_lua_block {
+            local secret = require("apisix.secret")
+            local mock = require("apisix.secret.mock")
+
+            local ssl = {
+                cert = "$secret://mock/ssl1/cert",
+                key = "$secret://mock/ssl1/key",
+            }
+            local function show(step)
+                local start = mock.calls
+                local conf, err = secret.fetch_ssl_secrets(ssl)
+                if not conf then
+                    ngx.say(step, " err: ", err)
+                    return
+                end
+                ngx.say(step, ": ", conf.cert, " ", conf.key, " calls=", mock.calls - start)
+            end
+
+            mock.put("mock/ssl1", [[{"prefix": "v1-"}]])
+            show("first")
+            show("cached")
+
+            -- the same content again, as a reload of apisix.yaml does
+            mock.put("mock/ssl1", [[{"prefix": "v1-"}]])
+            show("same content")
+
+            -- a changed object is fetched again in the next handshake
+            mock.put("mock/ssl1", [[{"prefix": "v2-"}]])
+            show("changed")
+            show("cached again")
+
+            mock.delete("mock/ssl1")
+        }
+    }
+--- response_body
+first: v1-cert v1-key calls=2
+cached: v1-cert v1-key calls=0
+same content: v1-cert v1-key calls=0
+changed: v2-cert v2-key calls=2
+cached again: v2-cert v2-key calls=0
+
+
+
+=== TEST 13: clean up
 --- config
     location /t {
         content_by_lua_block {

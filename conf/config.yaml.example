@@ -23,6 +23,8 @@ apisix:
   node_listen:                 # APISIX listening ports.
     - 9080
   #   - port: 9081
+  #     backlog: 8192          # Set the `backlog` parameter of the listen directive,
+  #                            # which caps the pending connections queue. Default is 511.
   #   - ip: 127.0.0.2          # If not set, default to `0.0.0.0`
   #     port: 9082
   enable_admin: true           # Admin API
@@ -143,6 +145,8 @@ apisix:
       # - ip: 127.0.0.3                           # If not set, default to `0.0.0.0`.
       #   port: 9445
       #   enable_http3: true
+      #   backlog: 8192                           # Set the `backlog` parameter of the TCP ssl listen
+      #                                           # directive (ignored on the QUIC listener). Default is 511.
     #ssl_trusted_certificate: system              # Specifies a file path with trusted CA certificates in the PEM format. The default value is "system".
     ssl_protocols: TLSv1.2 TLSv1.3                # TLS versions supported.
     ssl_ciphers: ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305:DHE-RSA-AES128-GCM-SHA256:DHE-RSA-AES256-GCM-SHA384
@@ -226,6 +230,11 @@ apisix:
                                    # re-resolved in the background, instead of re-fetching
                                    # it synchronously in every request. If the re-resolution
                                    # fails, the cached value is dropped.
+    consumer:
+      count: 4096       # Size of each per-worker cache of Consumer and Credential authentication
+                        # entries. Set it above the number of entries that carry auth plugins.
+                        # It also bounds the pending changes the lookup index applies
+                        # incrementally before it rebuilds.
 
   tracing: false                    # Enable comprehensive request lifecycle tracing (SSL/SNI, rewrite, access, header_filter, body_filter, and log).
                                     # When disabled, OpenTelemetry collects only a single span per request.
@@ -319,6 +328,13 @@ nginx_config:                     # Config for render the template to generate n
     enable_access_log: true             # Enable HTTP proxy access logging.
     access_log: logs/access.log         # Location of the access log.
     access_log_buffer: 16384            # buffer size of access log.
+    # access_log_if: $loggable          # If set, append an `if=<condition>` parameter to the
+                                        # HTTP proxy access_log directive (does not affect Admin API
+                                        # or stream logs), so requests are logged only when the
+                                        # condition evaluates to a non-empty value other than "0".
+                                        # Declare the variable via
+                                        # nginx_config.http_configuration_snippet (e.g. `map` or
+                                        # `split_clients`).
     # available variables:
     # request_type: traditional_http / ai_chat / ai_stream
     # llm_time_to_first_token: duration from the start send request to ai server to the first token received
@@ -568,6 +584,7 @@ plugins:                           # plugin list (sorted by priority)
   - zipkin                         # priority: 12011
   #- skywalking                    # priority: 12010
   #- opentelemetry                 # priority: 12009
+  - coraza-waf                     # priority: 12005
   - ext-plugin-pre-req             # priority: 12000
   - fault-injection                # priority: 11000
   - mocking                        # priority: 10900
