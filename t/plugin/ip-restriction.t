@@ -975,3 +975,17 @@ X-Forwarded-For: ::ffff:10.0.0.5
 GET /hello
 --- response_body
 hello world
+
+
+
+=== TEST 42: hit route and IPv6 with the same low 32 bits, not IPv4-mapped
+--- http_config
+set_real_ip_from 127.0.0.1;
+real_ip_header X-Forwarded-For;
+--- more_headers
+X-Forwarded-For: 2001:db8::a00:5
+--- request
+GET /hello
+--- error_code: 403
+--- response_body
+{"message":"Your IP address is not allowed"}
