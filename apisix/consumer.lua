@@ -183,6 +183,10 @@ function _M.consumers_conf(plugin_name)
 end
 
 
+-- request headers attach_consumer always sets
+_M.attach_headers = {"X-Consumer-Username", "X-Credential-Identifier", "X-Consumer-Custom-ID"}
+
+
 -- attach chosen consumer to the ctx, used in auth plugin
 function _M.attach_consumer(ctx, consumer, conf)
     ctx.consumer = consumer
