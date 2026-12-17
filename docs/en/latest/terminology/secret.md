@@ -50,11 +50,15 @@ Secret references (`$secret://...`, `$env://...`, `$ENV://...`) can be used in t
 
 - **Plugin configurations**: Any string field in any plugin configuration. Secret references are automatically resolved at runtime in `plugin.filter()` before the plugin executes.
 - **SSL certificates**: The `cert`, `key`, `certs`, and `keys` fields in SSL resources. Secret references are resolved during TLS handshake, including stream (L4) TLS mode.
-- **Consumer auth configurations**: Any string field in consumer authentication plugin configurations (e.g., `key-auth`, `jwt-auth`). Secret references are resolved when consumer configuration is loaded.
+- **Consumer auth configurations**: Any string field in a Consumer or Credential authentication plugin configuration. APISIX skips an entry if a reference in its authentication configuration cannot be resolved.
+
+For `key-auth` (`key`), `basic-auth` (`username`), `hmac-auth` (`key_id`), and `jwt-auth` (`key`), APISIX indexes literal lookup keys. For example, when all `basic-auth` usernames are literal, APISIX looks up the username first and resolves the matching password through the Secret cache. An unknown username does not trigger a password lookup. If any lookup key for a plugin is a Secret reference, APISIX resolves references when building that plugin's full lookup table.
 
 :::tip
 
 When a configuration field uses a secret reference like `$secret://...` or `$env://...`, schema validation constraints (such as `enum`, `pattern`, `minLength`, `maxLength`) on that field are automatically bypassed during configuration loading. The resolved value is used directly at runtime without re-validation against the schema — ensure your secret values are valid for the target field.
+
+This applies to configuration only. Runtime data checked by plugins, such as the request body and headers checked by `request-validation`, must meet every schema constraint, including values that start with `$secret://` or `$env://`.
 
 :::
 
@@ -62,7 +66,7 @@ When a configuration field uses a secret reference like `$secret://...` or `$env
 
 If a key-value pair `key: "$ENV://ABC"` is configured in APISIX and the value of `$ENV://ABC` is unassigned in the environment variable, `$ENV://ABC` will be interpreted as a string literal, instead of `nil`.
 
-This applies to every secret reference: when a reference cannot be resolved (the secret manager is not configured, the lookup fails, or the environment variable is unset), the literal reference string is used as the field value and an error such as `failed to resolve secret reference: $secret://vault/1/foo/bar, field: password` is written to the error log. Check the error log if a plugin behaves as if its credential were wrong.
+When a reference cannot be resolved, the resolver keeps the literal reference string and logs an error such as `failed to resolve secret reference: $secret://vault/1/foo/bar, field: password`. Consumer authentication skips entries that still contain references. Check the error log if a plugin behaves as if its credential were wrong.
 
 :::
 

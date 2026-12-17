@@ -33,17 +33,26 @@ description: 这个文档包含有关 Apache APISIX brotli 插件的相关信息
 
 ## 前提条件
 
-该插件依赖 brotli 共享库。
+APISIX 会安装依赖的 Lua 模块 `resty.brotli`。其编码器和解码器依赖 Brotli 共享库，需确保系统动态库搜索路径包含这些库。
 
-如下是构建和安装 brotli 共享库的示例脚本：
+请使用发行版自带的软件包安装，这样可以持续获得安全更新：
 
 ``` shell
-wget https://github.com/google/brotli/archive/refs/tags/v1.2.1.zip
-unzip v1.2.1.zip
-cd brotli-1.2.1 && mkdir build && cd build
-cmake -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr/local/brotli ..
-sudo cmake --build . --config Release --target install
-sudo sh -c "echo /usr/local/brotli/lib >> /etc/ld.so.conf.d/brotli.conf"
+# Debian / Ubuntu
+sudo apt-get install -y brotli libbrotli1
+# RHEL / CentOS / Rocky
+sudo yum install -y brotli
+```
+
+该插件通过 LuaJIT FFI 加载共享库，加载时使用不带版本号的 soname（`libbrotlienc.so`）。
+发行版把该符号链接放在开发包中，因此请安装开发包（`libbrotli-dev`，RHEL 上为
+`brotli-devel`），或者自行创建符号链接：
+
+``` shell
+for lib in brotlicommon brotlidec brotlienc; do
+  so=$(ldconfig -p | awk -v n="lib${lib}.so.1" '$1 == n { print $NF; exit }')
+  sudo ln -sf "lib${lib}.so.1" "$(dirname "$so")/lib${lib}.so"
+done
 sudo ldconfig
 ```
 
@@ -55,7 +64,7 @@ sudo ldconfig
 | min_length   | integer              | False | 20            | >= 1         | 动态设置 `brotli_min_length` 指令。                                                                                                               |
 | comp_level   | integer              | False | 6             | [0, 11]      | 动态设置 `brotli_comp_level` 指令。                                                                                                               |
 | mode         | integer              | False | 0             | [0, 2]       | 动态设置 `brotli decompress mode`，更多信息参考 [RFC 7932](https://tools.ietf.org/html/rfc7932)。                                                      |
-| lgwin        | integer              | False | 19            | [0, 10-24]   | 动态设置 `brotli sliding window size`，`lgwin` 是滑动窗口大小的以 2 为底的对数，将其设置为 0 会让压缩器自行决定最佳值，更多信息请参考 [RFC 7932](https://tools.ietf.org/html/rfc7932)。  |
+| lgwin        | integer              | False | 19            | [0, 10-24]   | 动态设置 `brotli sliding window size`，`lgwin` 是滑动窗口大小的以 2 为底的对数，设置为 0 时使用最小窗口值 10，更多信息请参考 [RFC 7932](https://tools.ietf.org/html/rfc7932)。  |
 | lgblock      | integer              | False | 0             | [0, 16-24]   | 动态设置 `brotli input block size`，`lgblock` 是最大输入块大小的以 2 为底的对数，将其设置为 0 会让压缩器自行决定最佳值，更多信息请参考 [RFC 7932](https://tools.ietf.org/html/rfc7932)。	 |
 | http_version | number               | False | 1.1           | 1.1, 1.0     | 与 `gzip_http_version` 指令类似，用于识别 http 的协议版本。                                                                                                |
 | vary         | boolean              | False | false         |              | 与 `gzip_vary` 指令类似，用于启用或禁用 `Vary: Accept-Encoding` 响应头。                                                                                    |

@@ -18,7 +18,11 @@
 local core = require("apisix.core")
 local str_fmt = string.format
 local ngx_escape_uri = ngx.escape_uri
+local pairs = pairs
+local ipairs = ipairs
+local type = type
 
+local global_host = "aiplatform.googleapis.com"
 local host_template_fmt =
         "%s-aiplatform.googleapis.com"
 local embeddings_path_template_fmt =
@@ -27,6 +31,10 @@ local chat_completions_path_template_fmt =
         "/v1beta1/projects/%s/locations/%s/endpoints/openapi/chat/completions"
 
 local function get_host(region)
+    -- the global location has no region-prefixed host
+    if region == "global" then
+        return global_host
+    end
     return str_fmt(host_template_fmt, region)
 end
 
@@ -42,7 +50,7 @@ end
 
 
 local function get_node(instance_conf)
-    local host = "aiplatform.googleapis.com"
+    local host = global_host
     local region = core.table.try_read_attr(instance_conf, "provider_conf", "region")
     if region then
         host = get_host(region)
@@ -61,6 +69,42 @@ local function rewrite_chat_request_body(body, override, force)
             body.max_completion_tokens = override.max_tokens
         end
     end
+end
+
+
+-- per-instance fields, also copied onto each instance
+local instance_options = {task_type = true, title = true}
+
+-- :predict takes only instances and parameters; the model goes in the path
+local function apply_predict_options(body, options)
+    local changed = false
+    -- options.parameters is copied as is; flat options below win on conflict
+    if type(options.parameters) == "table" then
+        body.parameters = body.parameters or {}
+        for name, val in pairs(options.parameters) do
+            body.parameters[name] = val
+            changed = true
+        end
+    end
+    for opt, val in pairs(options) do
+        if opt ~= "model" and opt ~= "parameters" and opt ~= "dimensions" then
+            body.parameters = body.parameters or {}
+            body.parameters[opt] = val
+            if instance_options[opt] then
+                for _, instance in ipairs(body.instances or {}) do
+                    instance[opt] = val
+                end
+            end
+            changed = true
+        end
+    end
+    -- set last so it wins over a flat outputDimensionality
+    if options.dimensions ~= nil then
+        body.parameters = body.parameters or {}
+        body.parameters.outputDimensionality = options.dimensions
+        changed = true
+    end
+    return changed
 end
 
 return require("apisix.plugins.ai-providers.base").new({
@@ -90,6 +134,7 @@ return require("apisix.plugins.ai-providers.base").new({
                     return get_embeddings_path(conf.project_id, conf.region, model)
                 end
             end,
+            apply_model_options = apply_predict_options,
         },
     },
 })

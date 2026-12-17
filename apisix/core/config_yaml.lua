@@ -280,7 +280,9 @@ local function sync_data(self)
 
             local exist_items = {}
             for _, item in ipairs(items) do
-                exist_items[tostring(item.id)] = true
+                -- Consumers can be identified by username alone. Keep the old
+                -- entry so the modifiedIndex check below also applies to them.
+                exist_items[tostring(item.id or item.username)] = true
             end
             -- remove objects that exist in the self.values but do not exist in the new items.
             for _, item in ipairs(self.values) do
@@ -528,6 +530,24 @@ end
 
 function _M.close(self)
     self.running = false
+end
+
+
+--- The version of the configuration file now: its modification time, false
+-- when the Admin API drives the configuration, nil and the error when the file
+-- can not be read. A process tells with it whether the version it has loaded
+-- is still the current one.
+function _M.file_version()
+    if is_use_admin_api() then
+        return false
+    end
+
+    local attributes, err = lfs.attributes(config_file.path)
+    if not attributes then
+        return nil, err
+    end
+
+    return attributes.modification
 end
 
 

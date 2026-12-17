@@ -45,6 +45,8 @@ import TabItem from '@theme/TabItem';
 - `X-Forwarded-Uri`：规范化后的 URI，包含查询字符串
 - `X-Forwarded-For`：源 IP
 
+请求头名称不区分大小写。向授权服务发送请求时，`extra_headers` 可以覆盖 APISIX 设置的请求头。仅当同名请求头尚未设置时，APISIX 才会从客户端复制 `request_headers` 中指定的请求头。
+
 :::note
 
 这些请求头描述的是客户端发送的原始请求。如果该路由同时使用 [proxy-rewrite](./proxy-rewrite.md) 改写请求，上游服务收到的是改写后的协议、方法、主机和 URI，而上述请求头仍然携带客户端的值。
@@ -78,7 +80,7 @@ import TabItem from '@theme/TabItem';
 | keepalive         | boolean | 否     | true    |                               | 如果为 true，则保持连接以处理多个请求。                                                                                                                                                                                                                    |
 | keepalive_timeout | integer | 否     | 60000   | >= 1000                       | 已建立的 HTTP 连接在关闭前的空闲时间（毫秒）。                                                                                                                                                                                                             |
 | keepalive_pool    | integer | 否     | 5       | >= 1                          | 连接池中的最大连接数。                                                                                                                                                                                                                                     |
-| allow_degradation | boolean | 否     | false   |                               | 如果为 true，则允许在插件或其依赖项不可用时，APISIX 继续处理请求而不使用该插件。                                                                                                                                                                           |
+| allow_degradation | boolean | 否     | false   |                               | 如果为 true，则允许在插件或其依赖项不可用时，APISIX 继续处理请求而不使用该插件。如果请求会在发往授权服务的请求头中携带控制字符（制表符除外），则以 `status_on_error` 拒绝，不会降级。                                                                                                                                                                           |
 | status_on_error   | integer | 否     | 403     | 200 到 599 之间（含）         | 与外部授权服务出现网络错误时返回给客户端的 HTTP 状态码。                                                                                                                                                                                                   |
 
 ## 授权服务 HTTP 客户端

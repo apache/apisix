@@ -33,6 +33,8 @@ A Credential stores authentication plugin configuration for a [Consumer](./consu
 
 A Consumer can have Credentials for different authentication plugins. It can also have multiple Credentials for the same authentication plugin when their identifying values differ. For example, a Consumer can rotate a key by creating a second `key-auth` Credential, switching clients to the new key, and then deleting the old Credential. Credential details are stored separately and are not included when you retrieve the Consumer resource.
 
+All Credentials attached to one Consumer authenticate as that Consumer; they do not create separate Consumer identities. After any Credential succeeds, APISIX uses the same Consumer username and applies the same Consumer and Consumer Group Plugin configurations. Create separate Consumers when different Credentials need different Consumer-level or Consumer Group Plugin configurations.
+
 ### Configuration options
 
 The fields for defining a Credential are defined as below.

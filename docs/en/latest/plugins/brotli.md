@@ -33,17 +33,28 @@ The `brotli` Plugin dynamically sets the behavior of [brotli in Nginx](https://g
 
 ## Prerequisites
 
-This Plugin requires brotli shared libraries.
+APISIX installs the `resty.brotli` Lua module as a dependency. Its encoder and decoder require the Brotli shared libraries to be on the system library search path.
 
-The example commands to build and install brotli shared libraries:
+Install them from your distribution's packages, so that they keep receiving
+security updates:
 
 ``` shell
-wget https://github.com/google/brotli/archive/refs/tags/v1.2.1.zip
-unzip v1.2.1.zip
-cd brotli-1.2.1 && mkdir build && cd build
-cmake -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr/local/brotli ..
-sudo cmake --build . --config Release --target install
-sudo sh -c "echo /usr/local/brotli/lib >> /etc/ld.so.conf.d/brotli.conf"
+# Debian / Ubuntu
+sudo apt-get install -y brotli libbrotli1
+# RHEL / CentOS / Rocky
+sudo yum install -y brotli
+```
+
+The Plugin loads the libraries through LuaJIT's FFI, which resolves the
+unversioned soname (`libbrotlienc.so`). Distributions ship that symlink in the
+development package, so either install it (`libbrotli-dev`, or `brotli-devel`
+on RHEL) or create the symlinks yourself:
+
+``` shell
+for lib in brotlicommon brotlidec brotlienc; do
+  so=$(ldconfig -p | awk -v n="lib${lib}.so.1" '$1 == n { print $NF; exit }')
+  sudo ln -sf "lib${lib}.so.1" "$(dirname "$so")/lib${lib}.so"
+done
 sudo ldconfig
 ```
 
@@ -61,7 +72,7 @@ If the upstream is returning a compressed response, then the Brotli plugin won't
 | min_length     | integer              | False    | 20            | >= 1         | Dynamically sets the `brotli_min_length` directive. |
 | comp_level     | integer              | False    | 6             | [0, 11]      | Dynamically sets the `brotli_comp_level` directive. |
 | mode           | integer              | False    | 0             | [0, 2]       | Dynamically sets the `brotli decompress mode`, more info in [RFC 7932](https://tools.ietf.org/html/rfc7932). |
-| lgwin          | integer              | False    | 19            | [0, 10-24]   | Dynamically sets the `brotli sliding window size`, `lgwin` is Base 2 logarithm of the sliding window size, set to `0` lets compressor decide over the optimal value, more info in [RFC 7932](https://tools.ietf.org/html/rfc7932). |
+| lgwin          | integer              | False    | 19            | [0, 10-24]   | Dynamically sets the `brotli sliding window size`, `lgwin` is Base 2 logarithm of the sliding window size, `0` uses the minimum window of `10`, more info in [RFC 7932](https://tools.ietf.org/html/rfc7932). |
 | lgblock        | integer              | False    | 0             | [0, 16-24]   | Dynamically sets the `brotli input block size`, `lgblock` is Base 2 logarithm of the maximum input block size, set to `0` lets compressor decide over the optimal value, more info in [RFC 7932](https://tools.ietf.org/html/rfc7932). |
 | http_version   | number               | False    | 1.1           | 1.1, 1.0     | Like the `gzip_http_version` directive, sets the minimum HTTP version of a request required to compress a response. |
 | vary           | boolean              | False    | false         |              | Like the `gzip_vary` directive, enables or disables inserting the “Vary: Accept-Encoding” response header field. |

@@ -37,9 +37,9 @@ In cases where the client needs to access multiple APIs, this will significantly
 
 :::note
 
-The request headers in the user’s original request (except for headers starting with “Content-”, such as “Content-Type”) will be assigned to each request in the HTTP pipeline. Therefore, to the gateway, these HTTP pipeline requests sent to itself are no different from external requests initiated directly by users. They can only access pre-configured routes and will undergo a complete authentication process, so there are no security issues.
+Each pipeline request inherits headers from the outer request except for `Expect`, `Transfer-Encoding`, and headers starting with `Content-`, such as `Content-Type`. APISIX routes and authenticates each request individually.
 
-If the request headers of the original request conflict with those configured in the plugin, the request headers configured in the plugin will take precedence (except for the real_ip_header specified in the configuration file).
+If the request headers of the original request conflict with those configured in the plugin, the request headers configured in the plugin will take precedence (except for the real_ip_header specified in the configuration file). The HTTP client determines the framing of each item from its body. APISIX ignores `Content-Length`, `Transfer-Encoding`, and `Expect` supplied in batch or item headers. The outer request can still use `Expect: 100-continue`.
 
 :::
 
@@ -54,6 +54,8 @@ This plugin adds `/apisix/batch-requests` as an endpoint.
 :::note
 
 You may need to use the [public-api](public-api.md) plugin to expose this endpoint.
+
+If you expose this endpoint to untrusted clients, protect its Route with an authentication Plugin and a rate limiting Plugin such as [limit-count](limit-count.md). Each pipeline item is routed like any other request, so an item addressed to the batch endpoint itself runs through that Route and its Plugins again.
 
 :::
 

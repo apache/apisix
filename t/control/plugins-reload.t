@@ -281,3 +281,77 @@ load plugin times: 2
 load plugin times: 2
 start to hot reload plugins
 start to hot reload plugins
+
+
+
+=== TEST 7: reload plugins with data_plane deployment keeps the plugin list from apisix.yaml
+--- yaml_config
+apisix:
+    node_listen: 1984
+    enable_admin: false
+deployment:
+  role: data_plane
+  role_data_plane:
+    config_provider: yaml
+plugins:
+  - example-plugin
+--- apisix_yaml
+plugins:
+  - name: response-rewrite
+routes:
+  -
+    uri: /hello
+    plugins:
+      response-rewrite:
+        body: "rewritten\n"
+    upstream:
+      nodes:
+        "127.0.0.1:1980": 1
+      type: roundrobin
+#END
+--- config
+location /t {
+    content_by_lua_block {
+        local t = require("lib.test_admin")
+        local http = require("resty.http")
+
+        local uri = "http://127.0.0.1:" .. ngx.var.server_port .. "/hello"
+        local function get_bodies()
+            -- requests on fresh connections, so that both workers serve some
+            local bodies = {}
+            for i = 1, 6 do
+                local res = assert(http.new():request_uri(uri, {keepalive = false}))
+                bodies[i] = res.body
+            end
+            return table.concat(bodies)
+        end
+
+        ngx.sleep(0.5)
+        ngx.print(get_bodies())
+
+        local code, body, res = t.test('/v1/plugins/reload',
+            ngx.HTTP_PUT)
+        ngx.say(res)
+        ngx.sleep(1)
+
+        ngx.print(get_bodies())
+    }
+}
+--- request
+GET /t
+--- response_body
+rewritten
+rewritten
+rewritten
+rewritten
+rewritten
+rewritten
+done
+rewritten
+rewritten
+rewritten
+rewritten
+rewritten
+rewritten
+--- error_log
+start to hot reload plugins

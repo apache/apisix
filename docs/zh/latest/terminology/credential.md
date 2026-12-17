@@ -33,6 +33,8 @@ Credential 存储与 [Consumer](./consumer.md) 关联的认证插件配置。每
 
 一个 Consumer 可以拥有不同认证插件的 Credential，也可以为同一认证插件配置多个具有不同识别值的 Credential。例如，可以先创建第二个 `key-auth` Credential，将客户端切换到新密钥，再删除旧 Credential，以完成密钥轮换。Credential 详情独立存储，获取 Consumer 资源时不会返回这些详情。
 
+同一 Consumer 下的所有 Credential 都会认证为该 Consumer，不会形成独立的 Consumer 身份。任一 Credential 认证成功后，APISIX 都会使用同一个 Consumer 用户名，并应用相同的 Consumer 和 Consumer Group 插件配置。如果不同 Credential 需要不同的 Consumer 级或 Consumer Group 插件配置，请分别创建 Consumer。
+
 ## 配置选项
 
  定义 Credential 的字段如下：

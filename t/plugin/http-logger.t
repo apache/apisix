@@ -324,7 +324,8 @@ Batch Processor[http logger] successfully processed the entries
                                 "max_retry_count": 1,
                                 "retry_delay": 2,
                                 "buffer_duration": 2,
-                                "inactive_timeout": 2
+                                "inactive_timeout": 2,
+                                "ssl_verify": false
                             }
                         },
                         "upstream": {
@@ -590,7 +591,7 @@ done
 
 
 
-=== TEST 19: ssl_verify default is false for comppatibaility
+=== TEST 19: set route with an http endpoint
 --- config
     location /t {
         content_by_lua_block {
@@ -948,7 +949,77 @@ hello world
 --- wait: 1
 --- error_log eval
 [qr/request log:/,
-qr/init plugin-level conf version: \d+, from \{.*"include_req_body_expr":\[\["http_x_debug","~=",null\]\]/]
+qr/init plugin-level conf version: \d+ while logging request, client: /]
 --- no_error_log
 failed to run log_by_lua
 is not supported by JSON
+
+
+
+=== TEST 32: ssl_verify defaults to true
+--- config
+    location /t {
+        content_by_lua_block {
+            local plugin = require("apisix.plugins.http-logger")
+            local conf = {uri = "https://127.0.0.1:1983/echo"}
+            local ok, err = plugin.check_schema(conf)
+            if not ok then
+                ngx.say(err)
+                return
+            end
+            ngx.say("ssl_verify: ", conf.ssl_verify)
+        }
+    }
+--- response_body
+ssl_verify: true
+
+
+
+=== TEST 33: set https endpoint whose certificate does not match the host, ssl_verify unset
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+            local code, body = t('/apisix/admin/routes/1',
+                 ngx.HTTP_PUT,
+                 [[{
+                        "plugins": {
+                            "http-logger": {
+                                "uri": "https://127.0.0.1:1983/echo",
+                                "batch_max_size": 1,
+                                "max_retry_count": 1,
+                                "retry_delay": 2,
+                                "buffer_duration": 2,
+                                "inactive_timeout": 2
+                            }
+                        },
+                        "upstream": {
+                            "nodes": {
+                                "127.0.0.1:1982": 1
+                            },
+                            "type": "roundrobin"
+                        },
+                        "uri": "/hello1"
+                }]]
+                )
+            if code >= 300 then
+                ngx.status = code
+            end
+            ngx.say(body)
+        }
+    }
+--- response_body
+passed
+
+
+
+=== TEST 34: the log server certificate is verified by default
+--- request
+GET /hello1
+--- response_body
+hello1 world
+--- error_log
+certificate host mismatch
+--- no_error_log
+Batch Processor[http logger] successfully processed the entries
+--- wait: 3
