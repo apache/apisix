@@ -894,3 +894,19 @@ OIDC session revocation store unavailable
 valid=200 down_existing=500 down_nocookie=500 unwritable_login_ok=false unwritable_refresh=200 unwritable_logout=302 logout_cookie_cleared=true copy_after_failed_logout=302 down_logout=302 down_logout_cookie_cleared=false copy_after_down_logout=200 logout=302 copy_after_logout=302
 --- no_error_log
 [crit]
+
+
+
+=== TEST 13: a refresh that cannot go on is a retry, or a request of a session that is logged out
+--- config
+    location /t {
+        content_by_lua_block {
+            local status = require("apisix.plugins.openid-connect")._refresh_failure_status
+            ngx.say(status("the session is logged out"), " ",
+                    status("unable to coordinate the refresh: timeout"), " ",
+                    status("cached access token expired; retry with the latest session cookie"), " ",
+                    tostring((status("something else"))))
+        }
+    }
+--- response_body
+401 503 503 nil

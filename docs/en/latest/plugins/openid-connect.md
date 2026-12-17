@@ -427,7 +427,7 @@ A copy of a cookie stays valid until it times out whenever a logout cannot revok
 
 Requests with the same session can refresh an expired access token at once. With refresh token rotation and reuse detection, the identity provider rejects the second use of the refresh token, or revokes the whole token family. The `refresh` shared dictionary makes these requests wait for the first refresh and go on with its tokens. A logout with `revoke_tokens_on_logout` also revokes the tokens that other requests have refreshed from the cookie it presents.
 
-A request that cannot wait for the first refresh, or that finds that it failed, did not finish or has an unknown outcome, is sent to the identity provider to log in again, instead of using a refresh token that may be spent.
+A request that cannot wait for the first refresh, or that finds that it failed, did not finish or has an unknown outcome, fails with `503` instead of using a refresh token that may be spent, and is not sent to the identity provider, so that the first request can save the new session cookie. The same applies to a request with an old cookie when no cached successor can be used; it works again with the latest cookie. A request of a session that is logged out fails with `401`.
 
 The dictionary holds the refreshed tokens for `session.stale_ttl` seconds. Its size is `nginx_config.http.lua_shared_dict.refresh` in `config.yaml`, `1m` by default.
 

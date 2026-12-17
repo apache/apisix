@@ -93,6 +93,20 @@ local revocation_store_errors = {
     "unable to destroy exchanged session",
 }
 
+-- the status for a refresh of the tokens that cannot go on without sending the request to the
+-- identity provider, so that the refresh of another request can save the session cookie: a
+-- request that can be retried, or one of a session that is logged out
+local function refresh_failure_status(err)
+    if err == "the session is logged out" then
+        return 401
+    end
+
+    if core.string.find(err, "unable to coordinate the refresh")
+       or err == "cached access token expired; retry with the latest session cookie" then
+        return 503
+    end
+end
+
 local function is_revocation_store_error(err)
     for _, message in ipairs(revocation_store_errors) do
         if core.string.find(err, message) then
@@ -826,6 +840,7 @@ local _M = {
     schema = schema,
     _build_session_opts = build_session_opts,
     _flatten_openidc_options = flatten_openidc_options,
+    _refresh_failure_status = refresh_failure_status,
 }
 
 -- lua-resty-openidc rejects a JWK that lacks the members its key type needs,
@@ -1630,6 +1645,15 @@ local function authenticate(plugin_conf, ctx)
                 end
                 core.log.error("OIDC session revocation store unavailable: ", err)
                 return 503
+            end
+
+            local refresh_status = refresh_failure_status(err)
+            if refresh_status then
+                if session then
+                    session:close()
+                end
+                core.log.warn("OIDC token refresh did not go on: ", err)
+                return refresh_status
             end
 
             -- Recoverable authorization-callback failures: a stale state
