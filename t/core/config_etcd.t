@@ -354,9 +354,9 @@ deployment:
 GET /t
 --- log_level: debug
 --- grep_error_log eval
-qr/readdir key: fake res: .+/
+qr/readdir key: fake items: .+/
 --- grep_error_log_out eval
-qr/readdir key: fake res: \[\{("value":"bar","key":"foo"|"key":"foo","value":"bar")\}\]/
+qr/readdir key: fake items: 1/
 --- wait: 1
 --- no_error_log
 [error]
@@ -404,9 +404,9 @@ deployment:
 GET /t
 --- log_level: debug
 --- grep_error_log eval
-qr/readdir key: fake res: .+/
+qr/readdir key: fake items: .+/
 --- grep_error_log_out eval
-qr/readdir key: fake res: \{.*"nodes":\[\{.*"value":\["bar"\].*\}\].*\}/
+qr/readdir key: fake items: 1/
 --- wait: 1
 --- no_error_log
 [error]

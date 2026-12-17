@@ -56,7 +56,8 @@ data: test
     location /t {
         content_by_lua_block {
             local core = require("apisix.core")
-            ngx.log(ngx.ERR, "val: ", core.json.delay_encode({test="test1"}),core.json.delay_encode({test="test2"}))
+            local test1, test2 = {test="test1"}, {test="test2"}
+            ngx.log(ngx.ERR, "val: ", core.json.delay_encode(test1), core.json.delay_encode(test2))
         }
     }
 --- error_log
@@ -241,3 +242,35 @@ cjson singleton: {"arr":[]}
 cjson.safe instance: {"uri":"/a/b"}
 cjson instance: {"uri":"/a/b"}
 cjson singleton: {"uri":"/a/b"}
+
+
+
+=== TEST 11: delay_encode does not keep its data alive
+--- config
+    location /t {
+        content_by_lua_block {
+            local core = require("apisix.core")
+            local probe = setmetatable({}, {__mode = "k"})
+
+            local function encode_unlogged(force)
+                local data = {}
+                for i = 1, 100 do
+                    data[i] = {key = "key" .. i}
+                end
+                probe[data] = true
+                return core.json.delay_encode(data, force)
+            end
+
+            local plain = encode_unlogged()
+            local forced = encode_unlogged(true)
+            collectgarbage()
+
+            ngx.say("retained: ", next(probe) ~= nil)
+            ngx.say("plain: ", tostring(plain))
+            ngx.say("forced: ", tostring(forced))
+        }
+    }
+--- response_body
+retained: false
+plain: null
+forced: null

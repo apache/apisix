@@ -172,7 +172,11 @@ local max_delay_encode_items = 16
 local delay_tab_idx = 0
 local delay_tab_arr = {}
 for i = 1, max_delay_encode_items do
+    -- weak values: a slot must not keep its data alive after the log call
+    -- that created it, or a filtered log line retains whatever it was given
+    -- until 16 more calls overwrite the slot. A collected slot encodes as null.
     delay_tab_arr[i] = setmetatable({data = "", force = false}, {
+        __mode = "v",
         __tostring = function(self)
             local res, err = encode(self.data, self.force)
             if not res then
