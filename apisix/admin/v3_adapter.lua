@@ -27,6 +27,7 @@ local log               = require("apisix.core.log")
 local request           = require("apisix.core.request")
 local response          = require("apisix.core.response")
 local table             = require("apisix.core.table")
+local array_mt          = require("apisix.core.json").array_mt
 
 local _M = {}
 
@@ -110,7 +111,7 @@ local function pagination(body, args)
     local to = args.page * args.page_size
     local from =  to - args.page_size + 1
 
-    local res = table.new(20, 0)
+    local res = setmetatable(table.new(20, 0), array_mt)
 
     for i = from, to do
         if list[i] then
