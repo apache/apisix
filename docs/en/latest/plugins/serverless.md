@@ -42,43 +42,37 @@ The serverless functions consist of two plugins, `serverless-pre-function` and `
 
 | Name      | Type          | Required | Default  | Valid values                                                                 | Description                                                      |
 |-----------|---------------|----------|----------|------------------------------------------------------------------------------|------------------------------------------------------------------|
-| phase     | string        | False    | "access" | ["rewrite", "access", "header_filter", "body_filter", "log", "before_proxy"] | Phase before or after which the serverless function is executed. |
+| phase     | string        | False    | "access" | ["rewrite", "access", "header_filter", "body_filter", "log", "before_proxy"] | Phase in which the plugin runs the functions. |
 | functions | array[string] | True     |          |                                                                              | List of functions that are executed sequentially.                |
 
 ## Tips for Writing Functions
 
-Only Lua functions are allowed in the serverless plugins and not other Lua code.
+Each entry in `functions` is a Lua chunk that must return a function. The plugin loads the chunk to obtain the function, then calls the function during the configured phase.
 
-For example, anonymous functions are legal:
-
-```lua
-return function()
-    ngx.log(ngx.ERR, 'one')
-end
-```
-
-Closures are also legal:
+The chunk can initialize local variables. For example, this function counts calls and writes the count to the error log.
 
 ```lua
-local count = 1
+local count = 0
 return function()
     count = count + 1
-    ngx.say(count)
+    ngx.log(ngx.WARN, "worker ", ngx.worker.id(), " function calls: ", count)
 end
 ```
 
-But code other than functions are illegal:
+Each worker has its own counter. The counter resets when the worker reloads the function or restarts.
+
+The plugin rejects the following chunk because it returns a number instead of a function.
 
 ```lua
 local count = 1
-ngx.say(count)
+return count
 ```
 
 ### Return an Early Response
 
-The Lua chunk returns a function when the plugin loads it. When that function runs during `rewrite`, `access`, or `before_proxy`, it can return an HTTP status code and a response body to end the request before proxying. If the function returns no values, the plugin runs the next function in the list.
+During `rewrite`, `access`, or `before_proxy`, a function can return an HTTP status code and a response body to end the request before proxying. If it returns no values, the plugin runs the next function in the list.
 
-For example, apply this `serverless-pre-function` configuration to a route that accepts both `GET` and `POST`.
+Apply the following `serverless-pre-function` configuration to a test route that accepts both `GET` and `POST` requests.
 
 ```json
 {
@@ -90,9 +84,18 @@ For example, apply this `serverless-pre-function` configuration to a route that 
 }
 ```
 
-A `POST` request receives `403` with the body `POST is disabled`. The second function never runs. A `GET` request logs `continued request` and continues through the remaining plugins.
+Send both requests to the route. Replace the URL with the address of your test route.
 
-In `header_filter`, `body_filter`, and `log`, returning a status and body stops later functions in the same list but does not send a new HTTP response.
+```shell
+ROUTE_URL="http://127.0.0.1:9080/anything/early-response"
+curl -i -X POST "$ROUTE_URL"
+curl -i "$ROUTE_URL"
+```
+
+- For `POST`, APISIX returns `403` with the body `POST is disabled`. It skips the second function and does not forward the request to the upstream.
+- For `GET`, the second function writes `continued request` to the error log at the `warn` level. APISIX continues processing the request.
+
+In `header_filter`, `body_filter`, and `log`, returning a status code and body skips the remaining functions in the same list for that invocation. It does not send a new HTTP response.
 
 ## Examples
 
@@ -103,6 +106,8 @@ You can fetch the `admin_key` from `config.yaml` and save to an environment vari
 ```bash
 admin_key=$(yq '.deployment.admin.admin_key[0].key' conf/config.yaml | sed 's/"//g')
 ```
+
+For the ADC examples, use an isolated APISIX instance. Run `adc diff -f adc.yaml` before each `adc sync` and check for unexpected changes or deletions. When an example builds on a previous step, keep the earlier resources in `adc.yaml`.
 
 :::
 
