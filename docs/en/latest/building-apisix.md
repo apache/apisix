@@ -28,9 +28,6 @@ description: Guide for building and running APISIX locally for development.
 #
 -->
 
-import Tabs from '@theme/Tabs';
-import TabItem from '@theme/TabItem';
-
 If you are looking to setup a development environment or contribute to APISIX, this guide is for you.
 
 If you are looking to quickly get started with APISIX, check out the other [installation methods](./installation-guide.md).
@@ -75,36 +72,7 @@ This will install the runtime-dependent Lua libraries and `apisix-runtime` the `
 
 If you get an error message like `Could not find header file for LDAP/PCRE/openssl` while running `make deps`, use this solution.
 
-`luarocks` supports custom compile-time dependencies (See: [Config file format](https://github.com/luarocks/luarocks/wiki/Config-file-format)). You can use a third-party tool to install the missing packages and add its installation directory to the `luarocks`' variables table. This method works on macOS, Ubuntu, CentOS, and other similar operating systems.
-
-The solution below is for macOS but it works similarly for other operating systems:
-
-1. Install `openldap` by running:
-
-   ```shell
-   brew install openldap
-   ```
-
-2. Locate the installation directory by running:
-
-   ```shell
-   brew --prefix openldap
-   ```
-
-3. Add this path to the project configuration file by any of the two methods shown below:
-   1. You can use the `luarocks config` command to set `LDAP_DIR`:
-
-      ```shell
-      luarocks config variables.LDAP_DIR /opt/homebrew/cellar/openldap/2.6.1
-      ```
-
-   2. You can also change the default configuration file of `luarocks`. Open the file `~/.luaorcks/config-5.1.lua` and add the following:
-
-      ```shell
-      variables = { LDAP_DIR = "/opt/homebrew/cellar/openldap/2.6.1", LDAP_INCDIR = "/opt/homebrew/cellar/openldap/2.6.1/include", }
-      ```
-
-      `/opt/homebrew/cellar/openldap/` is default path `openldap` is installed on Apple Silicon macOS machines. For Intel machines, the default path is  `/usr/local/opt/openldap/`.
+`luarocks` supports custom compile-time dependencies (See: [Config file format](https://github.com/luarocks/luarocks/wiki/Config-file-format)). You can use a third-party tool to install the missing packages and add its installation directory to the `luarocks`' variables table. For example, if OpenLDAP is installed under `/path/to/openldap`, set `LDAP_DIR` with `luarocks config variables.LDAP_DIR /path/to/openldap`, or add the corresponding `LDAP_DIR` and `LDAP_INCDIR` entries to your LuaRocks configuration.
 
 :::
 
@@ -123,16 +91,7 @@ This operation will remove the files completely.
 
 ## Installing etcd
 
-APISIX uses [etcd](https://github.com/etcd-io/etcd) to save and synchronize configuration. Before running APISIX, you need to install etcd on your machine. Installation methods based on your operating system are mentioned below.
-
-<Tabs
-  groupId="os"
-  defaultValue="linux"
-  values={[
-    {label: 'Linux', value: 'linux'},
-    {label: 'macOS', value: 'mac'},
-  ]}>
-<TabItem value="linux">
+APISIX uses [etcd](https://github.com/etcd-io/etcd) to save and synchronize configuration. Before running APISIX, install etcd on Linux:
 
 ```shell
 ETCD_VERSION='3.4.18'
@@ -142,18 +101,6 @@ tar -xvf etcd-v${ETCD_VERSION}-linux-amd64.tar.gz && \
   sudo cp -a etcd etcdctl /usr/bin/
 nohup etcd >/tmp/etcd.log 2>&1 &
 ```
-
-</TabItem>
-
-<TabItem value="mac">
-
-```shell
-brew install etcd
-brew services start etcd
-```
-
-</TabItem>
-</Tabs>
 
 ## Running and managing APISIX server
 
