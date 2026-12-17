@@ -692,6 +692,12 @@ local function common_phase(phase_name)
 end
 
 
+-- The upstream schemes whose connection presents `api_ctx.upstream_ssl`:
+-- https and grpcs in set_http_upstream_tls and stream tls in
+-- set_stream_upstream_client_cert (apisix/upstream.lua), and wss in
+-- websocket_content_phase below.
+local CLIENT_CERT_SCHEMES = {https = true, grpcs = true, wss = true, tls = true}
+
 -- Resolve the upstream client certificate referenced by `tls.client_cert_id`
 -- into `api_ctx.upstream_ssl`. Shared by the http and stream subsystems.
 -- Returns false on error (invalid/missing referenced ssl object).
@@ -714,6 +720,10 @@ local function resolve_upstream_client_cert(api_ctx)
 
     core.log.info("matched upstream client ssl object, id: ", cert_id,
                   ", type: ", upstream_ssl.type)
+
+    if not CLIENT_CERT_SCHEMES[up_conf.scheme] then
+        return true
+    end
 
     local err
     upstream_ssl, err = apisix_secret.fetch_ssl_secrets(upstream_ssl)

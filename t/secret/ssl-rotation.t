@@ -371,6 +371,27 @@ reads: 1, other reads: 1
                 return ngx.say(body)
             end
 
+            -- a plain http upstream never presents a client certificate
+            code, body = t('/apisix/admin/routes/4',
+                ngx.HTTP_PUT,
+                [[{
+                    "uri": "/hello",
+                    "upstream": {
+                        "type": "roundrobin",
+                        "nodes": {
+                            "127.0.0.1:1980": 1
+                        },
+                        "tls": {
+                            "client_cert_id": 4
+                        }
+                    }
+                }]]
+            )
+            if code >= 300 then
+                ngx.status = code
+                return ngx.say(body)
+            end
+
             -- certs and keys are not used by a client certificate
             code, body = t('/apisix/admin/ssls/5',
                 ngx.HTTP_PUT,
@@ -559,3 +580,25 @@ on the stale entry: true
 after a failed refresh: true
 --- error_log
 failed to refresh stale obj for key
+
+
+
+=== TEST 12: a plain http upstream ignores a client cert that cannot be fetched
+--- config
+    location /t {
+        content_by_lua_block {
+            -- wait for the route and ssl objects to sync
+            ngx.sleep(0.5)
+
+            local res, err = require("resty.http").new():request_uri(
+                "http://127.0.0.1:" .. ngx.var.server_port .. "/hello")
+            if not res then
+                return ngx.say(err)
+            end
+            ngx.print(res.status, " ", res.body)
+        }
+    }
+--- response_body
+200 hello world
+--- no_error_log
+failed to get ssl cert
