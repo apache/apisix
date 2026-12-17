@@ -51,7 +51,20 @@ local function close(http_obj)
 end
 
 
+local function set_timeouts(ctx, http_obj)
+    local route = ctx.matched_route
+    local timeout = route and route.value and route.value.timeout
+        or ctx.upstream_conf and ctx.upstream_conf.timeout
+    if timeout then
+        http_obj:set_timeouts(timeout.connect * 1000,
+                              timeout.send * 1000,
+                              timeout.read * 1000)
+    end
+end
+
+
 local function get_response(ctx, http_obj)
+    set_timeouts(ctx, http_obj)
     local ok, err = http_obj:connect({
         scheme = ctx.upstream_scheme,
         host = ctx.picked_server.host,
@@ -61,7 +74,6 @@ local function get_response(ctx, http_obj)
     if not ok then
         return nil, err
     end
-    -- TODO: set timeout
     local uri, args
     if ctx.var.upstream_uri == "" then
         -- use original uri instead of rewritten one
