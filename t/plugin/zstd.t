@@ -650,3 +650,99 @@ Vary: upstream, Accept-Encoding
     }
 --- response_body
 ok
+
+
+
+=== TEST 28: explicit zero quality and wildcard precedence in Accept-Encoding
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+            local zstd = require("apisix.plugins.zstd.binding")
+            local status = t("/apisix/admin/routes/1", ngx.HTTP_PUT, {
+                uri = "/echo",
+                upstream = {type = "roundrobin", nodes = {["127.0.0.1:1980"] = 1}},
+                plugins = {zstd = {types = "*"}},
+            })
+            assert(status < 300)
+
+            local plain = ("0123456789abcd"):rep(64)
+            for _, case in ipairs({
+                {"zstd;q=0.1", "zstd"},
+                {"zstd; q=0.5", "zstd"},
+                {"gzip, *;q=0.9", "zstd"},
+                {"zstd;q=0.0", nil},
+                {"zstd;q=0.000", nil},
+                {"zstd; q=0", nil},
+                {"zstd;q=0, *;q=1", nil},
+                {"*;q=0.9, zstd;q=0", nil},
+                {"*;q=0.0", nil},
+            }) do
+                local code, _, data, headers = t("/echo", ngx.HTTP_POST, plain, nil,
+                                                 {["Accept-Encoding"] = case[1]})
+                assert(code == 200)
+                assert(headers["Content-Encoding"] == case[2], case[1])
+                if case[2] == "zstd" then
+                    local decompressor = zstd.decompressor:new()
+                    assert(decompressor:decompress(data) .. decompressor:finish() == plain)
+                else
+                    assert(data == plain)
+                end
+            end
+            ngx.say("ok")
+        }
+    }
+--- response_body
+ok
+
+
+
+=== TEST 29: explicit zero quality on a repeated Accept-Encoding header
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+            local status = t("/apisix/admin/routes/1", ngx.HTTP_PUT, {
+                uri = "/echo",
+                upstream = {type = "roundrobin", nodes = {["127.0.0.1:1980"] = 1}},
+                plugins = {zstd = {types = "*"}},
+            })
+            assert(status < 300)
+
+            local plain = ("0123456789abcd"):rep(64)
+            for _, case in ipairs({
+                {"zstd;q=0", "*;q=0.9", false},
+                {"*;q=0.9", "zstd;q=0", false},
+                {"gzip", "*;q=0.9", true},
+            }) do
+                local sock = ngx.socket.tcp()
+                local ok, err = sock:connect("127.0.0.1", ngx.var.server_port)
+                assert(ok, err)
+                local _, err = sock:send({
+                    "POST /echo HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n",
+                    "Content-Type: text/html\r\nContent-Length: ", #plain, "\r\n",
+                    "Accept-Encoding: ", case[1], "\r\n",
+                    "Accept-Encoding: ", case[2], "\r\n\r\n",
+                    plain,
+                })
+                assert(not err, err)
+                local reader = sock:receiveuntil("\r\n\r\n")
+                local head, err = reader()
+                assert(head, err)
+                local body, err = sock:receive("*a")
+                sock:close()
+                assert(body, err)
+
+                assert(head:find(" 200 ", 1, true), head)
+                local found = head:find("\nContent-Encoding: zstd", 1, true)
+                local compressed = found ~= nil
+                assert(compressed == case[3], head)
+                if not compressed then
+                    assert(body == plain)
+                end
+            end
+            ngx.say("ok")
+        }
+    }
+--- response_body
+ok

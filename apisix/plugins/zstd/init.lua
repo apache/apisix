@@ -18,14 +18,16 @@
 --
 local core = require("apisix.core")
 local ngx = ngx
-local ngx_re_gmatch = ngx.re.gmatch
+local ngx_re_match = ngx.re.match
 local ngx_header = ngx.header
 local req_http_version = ngx.req.http_version
+local str_find = string.find
+local str_lower = string.lower
 local str_sub = string.sub
 local ipairs = ipairs
 local tonumber = tonumber
 local type = type
-local is_loaded, zstd = pcall(require, "apisix.plugins.zstd.binding")
+local has_zstd, zstd = pcall(require, "apisix.plugins.zstd.binding")
 
 
 local schema = {
@@ -89,43 +91,88 @@ local function create_zstd_compressor(comp_level)
 end
 
 
+local CODING_ITEM_REGEX =
+    [=[^[ \t]*([!#$%&'*+\-.^_`|~0-9A-Za-z]+)[ \t]*(.*)\z]=]
+local WEIGHT_REGEX =
+    [[^;[ \t]*[qQ]=(0(?:\.[0-9]{0,3})?|1(?:\.0{0,3})?)[ \t]*\z]]
+
+
+-- read the weights of zstd and the wildcard from one Accept-Encoding line
+-- (RFC 9110 section 12.5.3); a weight of 0 means "not acceptable" and an
+-- invalid one is treated the same way
+local function parse_accept_encoding_line(line, zstd_q, wildcard_q)
+    local pos = 1
+    local len = #line
+
+    while pos <= len do
+        local comma = str_find(line, ",", pos, true)
+        local item
+        if comma then
+            item = str_sub(line, pos, comma - 1)
+            pos = comma + 1
+        else
+            item = str_sub(line, pos)
+            pos = len + 1
+        end
+
+        local captures, err = ngx_re_match(item, CODING_ITEM_REGEX, "sjo")
+        if err then
+            core.log.error("failed to match accept-encoding item: ", err)
+            return 0, 0
+        end
+
+        if captures then
+            local coding = str_lower(captures[1])
+            if coding == "zstd" or coding == "*" then
+                local q = 1
+                local rest = captures[2]
+                if rest ~= "" then
+                    local weight, w_err = ngx_re_match(rest, WEIGHT_REGEX, "jo")
+                    if w_err then
+                        core.log.error("failed to match qvalue: ", w_err)
+                        return 0, 0
+                    end
+                    q = weight and tonumber(weight[1]) or 0
+                end
+
+                if coding == "zstd" then
+                    -- a listed zero keeps excluding zstd
+                    if zstd_q ~= 0 then
+                        zstd_q = q
+                    end
+                elseif wildcard_q ~= 0 then
+                    wildcard_q = q
+                end
+            end
+        end
+    end
+
+    return zstd_q, wildcard_q
+end
+
+
 local function check_accept_encoding(ctx)
-    local accept_encoding = core.request.header(ctx, "Accept-Encoding")
-    -- no Accept-Encoding
+    -- a table when the request carries more than one Accept-Encoding line
+    local accept_encoding = core.request.headers(ctx)["accept-encoding"]
     if not accept_encoding then
         return false
     end
 
-    -- single Accept-Encoding
-    if accept_encoding == "*" or accept_encoding == "zstd" then
-        return true
+    local zstd_q, wildcard_q
+    if type(accept_encoding) == "table" then
+        for _, line in ipairs(accept_encoding) do
+            zstd_q, wildcard_q = parse_accept_encoding_line(line, zstd_q, wildcard_q)
+        end
+    else
+        zstd_q, wildcard_q = parse_accept_encoding_line(accept_encoding, nil, nil)
     end
 
-    -- multi Accept-Encoding
-    local iterator, err = ngx_re_gmatch(accept_encoding,
-                                        [[([a-z\*]+)(;q=)?([0-9.]*)?]], "jo")
-    if not iterator then
-        core.log.error("gmatch failed, error: ", err)
-        return false
+    -- the wildcard only matches codings that are not explicitly listed
+    if zstd_q ~= nil then
+        return zstd_q > 0
     end
 
-    local captures
-    while true do
-        captures, err = iterator()
-        if not captures then
-            break
-        end
-        if err then
-            core.log.error("iterator failed, error: ", err)
-            return false
-        end
-        if (captures[1] == "zstd" or captures[1] == "*") and
-           (not captures[2] or captures[3] ~= "0") then
-            return true
-        end
-    end
-
-    return false
+    return wildcard_q ~= nil and wildcard_q > 0
 end
 
 
@@ -159,8 +206,8 @@ end
 
 
 function _M.header_filter(conf, ctx)
-    if not is_loaded then
-        core.log.error("please check the zstd library")
+    if not has_zstd then
+        core.log.error("failed to load the zstd library: ", zstd)
         return
     end
 
