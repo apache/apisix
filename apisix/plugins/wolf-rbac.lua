@@ -385,9 +385,7 @@ end
 local function request_to_wolf_server(method, uri, headers, body, ssl_verify)
     headers["Content-Type"] = "application/json; charset=utf-8"
     local timeout = 1000 * 5
-    local request_debug = core.json.delay_encode(
-        {method = method, uri = uri, timeout = timeout}
-    )
+    local request_debug = "method: " .. method .. ", uri: " .. uri .. ", timeout: " .. timeout
 
     core.log.info("request [", request_debug, "] ....")
     local encoded_body, err = core.json.encode(body)

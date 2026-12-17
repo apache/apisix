@@ -410,8 +410,9 @@ local function send_to_kafka(log_message)
         return false, "get config failed: " .. err
     end
 
+    local redacted_brokers = redact_brokers(config.kafka.brokers)
     core.log.info("sending a batch logs to kafka brokers: ",
-                  core.json.delay_encode(redact_brokers(config.kafka.brokers)))
+                  core.json.delay_encode(redacted_brokers))
 
     local broker_config = {}
     broker_config["request_timeout"] = config.timeout * 1000

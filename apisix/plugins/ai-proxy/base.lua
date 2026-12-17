@@ -356,8 +356,9 @@ function _M.before_proxy(conf, ctx, on_error)
                 end
             end
 
+            local redacted_params = log_sanitize.redact_params(params)
             core.log.info("sending request to LLM server: ",
-                          core.json.delay_encode(log_sanitize.redact_params(params), true))
+                          core.json.delay_encode(redacted_params, true))
 
             -- Step 4: Send via transport
             local res, transport_err, err_meta = transport_http.request(params, conf.timeout)

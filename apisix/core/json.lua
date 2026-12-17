@@ -197,6 +197,11 @@ end
 -- OpenResty by checking if there is a metamethod registered for `__tostring`, and if so,
 -- calling this method to convert it to string.
 --
+-- The returned table is one slot of a small ring buffer and only holds `data` weakly:
+-- the caller must keep `data` strongly referenced until the log call returns, and must
+-- pass the result straight to the log call, never keeping it across other code or a
+-- yield. A slot whose data has been collected encodes as `null`.
+--
 -- @function core.json.delay_encode
 -- @tparam string|table data The data to be encoded.
 -- @tparam boolean force encode data can't be encoded as JSON with tostring

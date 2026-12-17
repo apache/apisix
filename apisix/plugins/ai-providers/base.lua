@@ -875,8 +875,9 @@ function _M.request(self, conf, request_table, extra_opts)
         return 500, nil, err
     end
 
+    local redacted_params = log_sanitize.redact_params(params)
     core.log.info("sending sidecar request to LLM server: ",
-                  core.json.delay_encode(log_sanitize.redact_params(params), true))
+                  core.json.delay_encode(redacted_params, true))
 
     local res, req_err = transport_http.request(params, conf.timeout)
     if not res then
