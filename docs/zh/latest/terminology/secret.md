@@ -52,7 +52,7 @@ APISIX 目前支持通过以下方式存储密钥：
 - **SSL 证书**：SSL 资源的 `cert`、`key`、`certs` 和 `keys` 字段。密钥引用在 TLS 握手时解析。同一个 SSL 资源的证书和私钥会一起获取、缓存和刷新，因此握手时不会把证书与另一个版本的私钥配在一起。请把证书和对应的私钥放在同一个 secret 中（同一个 Vault 路径，或同一个 AWS、GCP secret），这样轮换时两者由同一次请求读取。握手时获取证书和私钥，其中任意一个无法解析，TLS 握手失败，该失败会缓存 `apisix.lru.secret.neg_ttl`（默认 60 秒）。获取成功后，缓存 TTL 到期时在后台刷新，后台刷新失败期间握手继续使用之前的证书和私钥。任何 `/secrets` 资源发生变更，或缓存条目被淘汰后，下一次握手会重新获取，此时无法解析则该次握手失败。
 - **消费者认证配置**：消费者或凭据的认证插件配置中的任意字符串字段。若认证配置中的密钥引用无法解析，APISIX 会跳过该条记录。
 
-APISIX 会对发往密钥管理服务的读取去重。一起解析的引用（例如同一个 SSL 资源的证书和私钥，或 APISIX 构建消费者凭据查找表时所有消费者的凭据）对每个 secret（同一个 Vault 路径、GCP secret，或以 `$secret_id:$key` 引用的 AWS secret）只读取一次。同一个 worker 内对同一个 secret 的并发读取会等待同一个请求。读取结果不会在此之外保留，因此密钥管理服务中的变更会在下一次读取时生效，而已解析的引用按 `apisix.lru.secret` 的配置缓存。
+有两类解析对其引用的每个 secret（同一个 Vault 路径、GCP secret，或以 `$secret_id:$key` 引用的 AWS secret）只读取一次：SSL 资源的证书和私钥，以及 APISIX 构建消费者凭据查找表时所有消费者的凭据。其他引用（例如插件配置中的引用）通过 `apisix.lru.secret` 缓存逐个解析，因此指向同一个 secret 且尚未缓存的两个引用会读取该 secret 两次。同一个 worker 内对同一个 secret 的并发读取会等待同一个请求。读取完成后不保留读取结果，因此密钥管理服务中的变更会在下一次读取时生效。
 
 对于 `key-auth`（`key`）、`basic-auth`（`username`）、`hmac-auth`（`key_id`）和 `jwt-auth`（`key`），APISIX 会为直接配置的查找键建立索引。例如，当所有 `basic-auth` 用户名都直接配置时，APISIX 先查找用户名，再通过密钥缓存解析匹配的密码。用户名不存在时不会查询密码。如果某个插件的任一查找键使用密钥引用，APISIX 会在构建该插件的完整查找表时解析引用。
 
@@ -243,7 +243,7 @@ $secret://$manager/$id/$secret_name/$key
 $secret://aws/$id/$secret_id:$key
 ```
 
-密钥名称不能包含冒号，因此该格式没有歧义：APISIX 读取名为 `$secret_id` 的密钥并返回其中的 `$key` 字段，不会尝试其他密钥名称。因此一起解析的多个字段只需读取该密钥一次。例如 `$secret://aws/1/john/secret:john-key-auth` 读取名为 `john/secret` 的密钥。`$secret_id` 也可以是密钥的 ARN，例如 `$secret://aws/1/arn:aws:secretsmanager:us-east-1:123456789012:secret:john/secret-AbCdEf:john-key-auth`。`$key` 不能包含冒号。以 `arn:` 开头的引用会被当作 ARN 解析，因此名为 `arn` 的密钥需要改用 `$secret_name/$key` 格式引用，例如 `arn/user`。Secret 资源 ID 之后的部分只要包含冒号就会按该格式解析，因此名称中包含冒号的 JSON 字段也无法通过 `$secret_name/$key` 格式引用。
+密钥名称不能包含冒号，因此该格式没有歧义：APISIX 读取名为 `$secret_id` 的密钥并返回其中的 `$key` 字段，不会尝试其他密钥名称。因此在对每个 secret 只读取一次的解析中，同一个密钥的多个字段只需一次读取。例如 `$secret://aws/1/john/secret:john-key-auth` 读取名为 `john/secret` 的密钥。`$secret_id` 也可以是密钥的 ARN，例如 `$secret://aws/1/arn:aws:secretsmanager:us-east-1:123456789012:secret:john/secret-AbCdEf:john-key-auth`。`$key` 不能包含冒号。以 `arn:` 开头的引用会被当作 ARN 解析，因此名为 `arn` 的密钥需要改用 `$secret_name/$key` 格式引用，例如 `arn/user`。Secret 资源 ID 之后的部分只要包含冒号就会按该格式解析，因此名称中包含冒号的 JSON 字段也无法通过 `$secret_name/$key` 格式引用。
 
 ### 相关参数
 

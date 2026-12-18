@@ -286,7 +286,7 @@ reads: 2
 
 
 
-=== TEST 4: vault: a read in a phase that cannot yield does not wait
+=== TEST 4: vault: a read in a phase that cannot yield while a read is in flight returns at once
 --- config
     location /t {
         content_by_lua_block {
@@ -302,6 +302,8 @@ reads: 2
             ngx.say("done")
         }
         header_filter_by_lua_block {
+            -- a guard against a hang here: the read fails at once, as it
+            -- does without a read in flight
             local vault = require("apisix.secret.vault")
             local start = ngx.now()
             local ok, err = pcall(vault.get, ngx.ctx.conf, "pair/k2")
