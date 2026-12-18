@@ -32,6 +32,8 @@ local ngx = ngx
 local get_phase = ngx.get_phase
 local ngx_now = ngx.now
 local timer_every = ngx.timer.every
+local timer_at = ngx.timer.at
+local next = next
 local exiting = ngx.worker.exiting
 
 
@@ -54,9 +56,17 @@ local can_yield_phases = {
 -- must not be kept alive by its pending refresh entries
 local stale_obj_pool = setmetatable({}, {__mode = "k"})
 
+-- the lrucaches whose refresh run is in flight; weak keys for the same reason
+local refreshing_pool = setmetatable({}, {__mode = "k"})
+
+-- lru_obj -> `refresh_retry_interval`; weak keys for the same reason
+local refresh_retry_pool = setmetatable({}, {__mode = "k"})
+
 -- lru_obj -> {inactive = seconds, access_times = {key -> last access time}}
 -- for the lrucaches created with `inactive`; weak keys for the same reason
 local inactive_lru_pool = setmetatable({}, {__mode = "k"})
+
+local REFRESH_FAILURE_LOG_INTERVAL = 60  -- seconds
 
 local GLOBAL_ITEMS_COUNT = 1024
 local GLOBAL_TTL         = 60 * 60          -- 60 min
@@ -87,12 +97,14 @@ local function fetch_valid_cache(lru_obj, invalid_stale, refresh_stale, item_ttl
                 pending.args = {...}
                 pending.ver = version
                 pending.ttl = item_ttl
+                pending.item = stale_obj
             else
                 stale_obj_pool[lru_obj][key] = {
                     fn = create_obj_fun,
                     args = {...},
                     ver = version,
                     ttl = item_ttl,
+                    item = stale_obj,
                 }
             end
             return stale_obj
@@ -103,6 +115,15 @@ local function fetch_valid_cache(lru_obj, invalid_stale, refresh_stale, item_ttl
 end
 
 
+-- `refresh_stale`: an expired item is served while `create_obj_fun` runs again
+-- in a background timer. When that run returns `nil, err`, the stale item is
+-- kept and retried, and so is it when the run raises an error; when it returns
+-- `nil, err, true`, the object is gone: the item is deleted so the next lookup
+-- creates it synchronously. A refresh is dropped once its item is no longer
+-- cached, evicted or replaced, so it never writes back or deletes another item.
+-- `refresh_retry_interval`: after a failed refresh, the item is not refreshed
+-- again for this many seconds instead of on the next run; the wait belongs to
+-- the pending refresh, so it ends with the item.
 local function new_lru_fun(opts)
     local item_count, item_ttl
     if opts and opts.type == 'plugin' then
@@ -123,7 +144,9 @@ local function new_lru_fun(opts)
         neg_lru_obj = lru_new(opts.neg_count)
     end
 
-    stale_obj_pool[lru_obj] = {}
+    local pending_refreshes = {}
+    stale_obj_pool[lru_obj] = pending_refreshes
+    refresh_retry_pool[lru_obj] = opts and opts.refresh_retry_interval
 
     -- `inactive`: drop an item not accessed for this many seconds, so an
     -- expired item nobody asks for anymore is not kept until count eviction
@@ -158,6 +181,8 @@ local function new_lru_fun(opts)
             local obj, err = create_obj_fun(...)
             if obj ~= nil then
                 lru_obj:set(key, {val = obj, ver = version}, item_ttl)
+                -- a refresh queued for the replaced item must not touch this one
+                pending_refreshes[key] = nil
                 if access_times then
                     access_times[key] = ngx_now()
                 end
@@ -205,6 +230,7 @@ local function new_lru_fun(opts)
         local obj, err = create_obj_fun(...)
         if obj ~= nil then
             lru_obj:set(key, {val = obj, ver = version}, item_ttl)
+            pending_refreshes[key] = nil
             if access_times then
                 access_times[key] = ngx_now()
             end
@@ -262,38 +288,115 @@ local function plugin_ctx_id(api_ctx, extra_key)
 end
 
 
-local function refresh_stale_objs()
-    -- snapshot first: creating an object may yield, and the pool can change
-    -- meanwhile (new stale hits, purge_inactive_objs)
+-- whether the item a refresh was queued for is still the one cached under its
+-- key: it is not once evicted for capacity or replaced. lru_obj:get() would
+-- move the item to the head of the LRU queue, so a refresh retried every
+-- second would keep an item nobody asks for from ever being evicted.
+local function is_resident(lru_obj, key, item)
+    return lru_obj.hasht[key] == item
+end
+
+
+local function refresh_lru_stale_objs(lru_obj, keys)
+    local retry_interval = refresh_retry_pool[lru_obj]
+    -- snapshot first: creating an object may yield, and the pending refreshes
+    -- can change meanwhile (new stale hits, purge_inactive_objs)
     local pending = {}
-    for lru_obj, keys in pairs(stale_obj_pool) do
-        for key, new_obj in pairs(keys) do
-            pending[#pending + 1] = {lru_obj, keys, key, new_obj}
-        end
+    for key, new_obj in pairs(keys) do
+        pending[#pending + 1] = {key, new_obj}
     end
 
     for _, item in ipairs(pending) do
-        local lru_obj, keys, key, new_obj = item[1], item[2], item[3], item[4]
+        if exiting() then
+            return
+        end
+
+        local key, new_obj = item[1], item[2]
         if keys[key] ~= new_obj then
             goto continue
         end
 
+        if not is_resident(lru_obj, key, new_obj.item) then
+            keys[key] = nil
+            goto continue
+        end
+
+        if new_obj.retry_at and ngx_now() < new_obj.retry_at then
+            goto continue
+        end
+
         local ver, ttl = new_obj.ver, new_obj.ttl
-        local obj, err = new_obj.fn(unpack(new_obj.args))
+        local ok, obj, err, gone = pcall(new_obj.fn, unpack(new_obj.args))
+        if not ok then
+            obj, err, gone = nil, obj, nil
+        end
+
+        -- the item may have been purged, evicted or replaced while refreshing
+        if keys[key] ~= new_obj then
+            goto continue
+        end
+        if not is_resident(lru_obj, key, new_obj.item) then
+            keys[key] = nil
+            goto continue
+        end
+
         if obj ~= nil then
-            -- the item may have been purged while refreshing; writing it back
-            -- then would resurrect it without an access record
-            if keys[key] == new_obj then
-                lru_obj:set(key, {val = obj, ver = ver}, ttl)
-                keys[key] = nil
-                log.info("successfully refresh stale obj for key ",
-                            tostring(key), " to ver ", ver)
+            lru_obj:set(key, {val = obj, ver = ver}, ttl)
+            keys[key] = nil
+            log.info("successfully refresh stale obj for key ",
+                        tostring(key), " to ver ", ver)
+        elseif gone then
+            lru_obj:delete(key)
+            keys[key] = nil
+            local inactive_lru = inactive_lru_pool[lru_obj]
+            if inactive_lru then
+                inactive_lru.access_times[key] = nil
             end
+            log.info("removed stale obj for key ", tostring(key), ": ", err)
         else
-            log.error("failed to refresh stale obj for key ", key, ": ", err)
+            -- the stale object keeps being served and the refresh is retried:
+            -- log the failure once per interval, not per retry
+            local now = ngx_now()
+            if retry_interval then
+                new_obj.retry_at = now + retry_interval
+            end
+            if not new_obj.failure_logged_at
+               or now - new_obj.failure_logged_at >= REFRESH_FAILURE_LOG_INTERVAL
+            then
+                new_obj.failure_logged_at = now
+                log.warn("failed to refresh stale obj for key ", tostring(key),
+                         ", keep serving it: ", err)
+            end
         end
 
         ::continue::
+    end
+end
+
+
+local function run_lru_refresh(premature, lru_obj, keys)
+    if not premature then
+        local ok, err = pcall(refresh_lru_stale_objs, lru_obj, keys)
+        if not ok then
+            log.error("failed to refresh stale objs: ", err)
+        end
+    end
+    refreshing_pool[lru_obj] = nil
+end
+
+
+-- each lrucache refreshes its stale objects in its own timer, one run at a
+-- time, so a slow refresh only delays the other refreshes of its own lrucache
+local function refresh_stale_objs()
+    for lru_obj, keys in pairs(stale_obj_pool) do
+        if next(keys) and not refreshing_pool[lru_obj] then
+            local ok, err = timer_at(0, run_lru_refresh, lru_obj, keys)
+            if ok then
+                refreshing_pool[lru_obj] = true
+            else
+                log.error("failed to create the timer to refresh stale objs: ", err)
+            end
+        end
     end
 end
 
