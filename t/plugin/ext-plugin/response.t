@@ -48,6 +48,9 @@ ext-plugin:
     path_for_test: $unix_socket_path
     cmd: $cmd
 _EOC_
+    if (defined $block->extra_yaml_config) {
+        $extra_yaml_config .= "\n" . $block->extra_yaml_config;
+    }
 
     $block->set_value("extra_yaml_config", $extra_yaml_config);
 
@@ -559,3 +562,53 @@ GET /hello
 headtail
 --- error_log eval
 qr/"upstream_latency":[3-9]\d\d\b/
+
+
+
+=== TEST 22: custom exclude_resp_header via plugin_attr preserves Location
+--- extra_yaml_config
+plugin_attr:
+    ext-plugin-post-resp:
+        exclude_resp_header:
+            - connection
+            - content-length
+            - transfer-encoding
+--- config
+    location /redirect_backend {
+        content_by_lua_block {
+            ngx.header["Location"] = "https://example.com/next"
+            ngx.say("redirecting")
+        }
+    }
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin")
+            local http = require("resty.http")
+            local code, msg = t.test("/apisix/admin/routes/1",
+                ngx.HTTP_PUT,
+                [[{
+                    "uri": "/go_redirect",
+                    "plugins": {
+                        "proxy-rewrite": {"uri": "/redirect_backend"},
+                        "ext-plugin-post-resp": {}
+                    },
+                    "upstream": {
+                        "nodes": {"127.0.0.1:1984": 1},
+                        "type": "roundrobin"
+                    }
+                }]]
+            )
+            assert(code < 300, msg)
+            ngx.sleep(0.3)
+
+            local httpc = http.new()
+            local res, err = httpc:request_uri(
+                "http://127.0.0.1:" .. ngx.var.server_port .. "/go_redirect"
+            )
+            ngx.say("location=", res and res.headers["Location"] or err)
+        }
+    }
+--- request
+GET /t
+--- response_body
+location=https://example.com/next
