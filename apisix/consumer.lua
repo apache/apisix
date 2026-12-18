@@ -28,6 +28,8 @@ local type           = type
 local tostring       = tostring
 local string_sub     = string.sub
 local setmetatable   = setmetatable
+local min            = math.min
+local ngx_now        = ngx.now
 local consumers
 local index
 
@@ -205,25 +207,102 @@ function _M.consumers()
 end
 
 
+-- A lookup map built while the secrets of a consumer failed to resolve is
+-- rebuilt by the first lookup after its retry deadline. The deadline backs off
+-- from 1 to 60 seconds while the rebuilds keep failing.
+local MAX_RETRY_INTERVAL = 60
+local map_retries = {}
+
+local function map_generation(map_key)
+    local retry = map_retries[map_key]
+    if not retry then
+        return 0
+    end
+
+    if retry.deadline and retry.deadline <= ngx_now() then
+        retry.generation = retry.generation + 1
+        retry.deadline = nil
+    end
+    return retry.generation
+end
+
+
+local function map_rebuilt(map_key, generation, complete)
+    local retry = map_retries[map_key]
+    if not retry then
+        if complete then
+            return
+        end
+        retry = {generation = 0}
+        map_retries[map_key] = retry
+    end
+
+    -- a rebuild of an earlier generation
+    if retry.generation ~= generation then
+        return
+    end
+
+    if complete then
+        retry.interval = nil
+        retry.deadline = nil
+        return
+    end
+
+    -- another rebuild of this generation has already set the deadline
+    if retry.deadline then
+        return
+    end
+    retry.interval = retry.interval and min(retry.interval * 2, MAX_RETRY_INTERVAL) or 1
+    retry.deadline = ngx_now() + retry.interval
+end
+
+
 local create_consume_cache
 do
     local consumer_lrucache = core.lrucache.new({
             count = consumers_count_for_lrucache
         })
 
-local function fill_consumer_secret(consumer)
+-- returns the resolved copy, or nil and the copy that failed to resolve, which
+-- is not cached
+local function fill_consumer_secret(consumer, reads)
     local new_consumer = core.table.clone(consumer)
-    new_consumer.auth_conf = secret.fetch_secrets(new_consumer.auth_conf, false)
+    new_consumer.auth_conf = secret.fetch_secrets(new_consumer.auth_conf, false, reads)
+    if secret.has_secret_ref(new_consumer.auth_conf) then
+        return nil, new_consumer
+    end
     return new_consumer
 end
 
 
-function create_consume_cache(consumers_conf, key_attr)
-    local consumer_names = {}
+local function resolve_consumer(consumer, reads)
+    local new_consumer, unresolved = consumer_lrucache(consumer, nil,
+                                        fill_consumer_secret, consumer, reads)
+    return new_consumer or unresolved
+end
 
-    for _, consumer in ipairs(consumers_conf.nodes) do
-        local new_consumer = consumer_lrucache(consumer, nil,
-                                fill_consumer_secret, consumer)
+
+function create_consume_cache(consumers_conf, key_attr, map_key, generation)
+    local consumer_names = {}
+    -- the consumers of one rebuild share the reads of their secrets
+    local reads = secret.new_read_context()
+
+    local nodes = consumers_conf.nodes
+    local resolved = {}
+    for i, consumer in ipairs(nodes) do
+        resolved[i] = resolve_consumer(consumer, reads)
+    end
+    -- a consumer that failed tries again once the others are resolved: the read
+    -- it failed on may have succeeded for another consumer since, or is tried
+    -- once more now
+    for i, consumer in ipairs(nodes) do
+        if secret.has_secret_ref(resolved[i].auth_conf) then
+            resolved[i] = resolve_consumer(consumer, reads)
+        end
+    end
+
+    local complete = true
+    for _, new_consumer in ipairs(resolved) do
         local key_value = new_consumer.auth_conf[key_attr]
         -- fail closed: skip if the credential is unset or an unresolved secret ref,
         -- else a client could auth with the literal $ENV://... reference string
@@ -234,12 +313,14 @@ function create_consume_cache(consumers_conf, key_attr)
         elseif secret.has_secret_ref(new_consumer.auth_conf) then
             core.log.error("failed to resolve secret reference in consumer auth ",
                            "credential, skipping consumer: ", new_consumer.consumer_name)
+            complete = false
 
         else
             consumer_names[key_value] = new_consumer
         end
     end
 
+    map_rebuilt(map_key, generation, complete)
     return consumer_names
 end
 
@@ -247,8 +328,10 @@ end
 
 
 function _M.consumers_kv(plugin_name, consumer_conf, key_attr)
-    local consumers = lrucache("consumers_key#" .. plugin_name, consumer_conf.conf_version,
-        create_consume_cache, consumer_conf, key_attr)
+    local map_key = "consumers_key#" .. plugin_name
+    local generation = map_generation(map_key)
+    local consumers = lrucache(map_key, consumer_conf.conf_version .. "#" .. generation,
+        create_consume_cache, consumer_conf, key_attr, map_key, generation)
 
     return consumers
 end

@@ -20,7 +20,7 @@
 
 local core       = require("apisix.core")
 local http       = require("resty.http")
-local secret     = require("apisix.secret")
+local shared_read = require("apisix.utils.secret-shared-read")
 
 local norm_path = require("pl.path").normpath
 
@@ -53,10 +53,14 @@ local function request_path(conf, key)
     return norm_path("/v1/" .. conf.prefix .. "/" .. key)
 end
 
+local function request_timeout(conf)
+    -- config timeout or default to 5 s
+    return conf.timeout or 5
+end
+
 local function make_request_to_vault(conf, method, key, data)
     local httpc = http.new()
-    -- config timeout or default to 5000 ms
-    httpc:set_timeout((conf.timeout or 5)*1000)
+    httpc:set_timeout(request_timeout(conf) * 1000)
 
     local req_addr = conf.uri .. request_path(conf, key)
 
@@ -87,6 +91,23 @@ local function make_request_to_vault(conf, method, key, data)
     return res.body
 end
 
+
+-- a response that holds no data is a failed read, which is tried again
+local function read_data(conf, main_key)
+    local res, err = make_request_to_vault(conf, "GET", main_key)
+    if not res then
+        return nil, "failed to retrtive data from vault kv engine: " .. err
+    end
+
+    local ret = core.json.decode(res)
+    if not ret or not ret.data then
+        return nil, "failed to decode result, path: " .. main_key
+    end
+
+    return ret.data
+end
+
+
 -- key is the vault kv engine path
 local function get(conf, key, reads)
     core.log.info("fetching data from vault for key: ", key)
@@ -107,18 +128,13 @@ local function get(conf, key, reads)
 
     core.log.info("main: ", main_key, " sub: ", sub_key)
 
-    local res, err = secret.read_container(reads, conf, request_path(conf, main_key),
-                                           make_request_to_vault, conf, "GET", main_key)
-    if not res then
-        return nil, "failed to retrtive data from vault kv engine: " .. err
+    local data, err = shared_read.read(reads, conf, request_path(conf, main_key),
+                                       request_timeout(conf), read_data, conf, main_key)
+    if not data then
+        return nil, err
     end
 
-    local ret = core.json.decode(res)
-    if not ret or not ret.data then
-        return nil, "failed to decode result, path: " .. main_key
-    end
-
-    return ret.data[sub_key]
+    return data[sub_key]
 end
 
 _M.get = get
