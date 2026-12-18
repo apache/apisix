@@ -192,7 +192,13 @@ function _M.attach_consumer(ctx, consumer, conf)
 
     core.request.set_header(ctx, "X-Consumer-Username", consumer.username)
     core.request.set_header(ctx, "X-Credential-Identifier", consumer.credential_id)
-    core.request.set_header(ctx, "X-Consumer-Custom-ID", consumer.custom_id)
+    if consumer.labels and consumer.labels.custom_id then
+        core.request.set_header(ctx, "X-Consumer-Custom-ID", consumer.labels.custom_id)
+    else
+        -- if the consumer has no custom_id label, set it to nil
+        -- to avoid the malicious request's value being used.
+        core.request.set_header(ctx, "X-Consumer-Custom-ID", nil)
+    end
 end
 
 

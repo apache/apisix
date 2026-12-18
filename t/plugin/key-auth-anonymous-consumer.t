@@ -67,6 +67,9 @@ __DATA__
                 ngx.HTTP_PUT,
                 [[{
                     "username": "anonymous",
+                    "labels": {
+                        "custom_id": "271fc4a264bb"
+                    },
                     "plugins": {
                         "limit-count": {
                             "count": 1,
@@ -295,3 +298,11 @@ GET /print_request_received?auth=invalid-key
 apikey: invalid-key
 --- response_body_like eval
 qr/(?s)^(?!.*invalid-key).*x-consumer-username: anonymous/
+
+
+
+=== TEST 12: anonymous consumer's custom_id label is forwarded upstream
+--- request
+GET /print_request_received
+--- response_body_like eval
+qr/(?s)x-consumer-custom-id: 271fc4a264bb\n.*x-consumer-username: anonymous\n/
