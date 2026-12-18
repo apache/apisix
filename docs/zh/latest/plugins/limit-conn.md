@@ -67,6 +67,7 @@ import TabItem from '@theme/TabItem';
 | redis_cluster_name | string | 否 | | | Redis 集群的名称。当 `policy` 为 `redis-cluster` 时必填。|
 | redis_cluster_ssl | boolean | 否 | false | | 如果为 true，则在 `policy` 为 `redis-cluster` 时使用 SSL 连接到 Redis 集群。|
 | redis_cluster_ssl_verify | boolean | 否 | false | | 如果为 true，则在 `policy` 为 `redis-cluster` 时验证服务器 SSL 证书。|
+| redis_cluster_server_name | string | 否 |       | | 当 `policy` 为 `redis-cluster` 且 `redis_cluster_ssl` 为 true 时使用的 TLS SNI。由于集群节点通过地址发现，因此没有默认值。当 `redis_cluster_ssl_verify` 为 true 时，证书还必须与该名称匹配。|
 | rules | array[object] | 否 | | | 按顺序应用的速率限制规则数组。从 APISIX 3.16.0 起可用。你应配置以下参数集之一，但不能同时配置两者：`conn`、`burst`、`default_conn_delay`、`key` 或 `rules`、`default_conn_delay`。|
 | rules.conn | integer 或 string | 是 | | > 0 或 [lua-resty-expr](https://github.com/api7/lua-resty-expr) | 允许的最大并发请求数。超过配置的限制且低于 `conn + burst` 的请求将被延迟。该参数也支持 string 数据类型，并允许使用以美元符号（`$`）为前缀的内置变量。|
 | rules.burst | integer 或 string | 是 | | >= 0 或 [lua-resty-expr](https://github.com/api7/lua-resty-expr) | 允许延迟的过多并发请求数。超过 `conn + burst` 的请求将被立即拒绝。该参数也支持 string 数据类型，并允许使用以美元符号（`$`）为前缀的内置变量。|

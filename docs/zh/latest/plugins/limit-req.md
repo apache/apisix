@@ -73,6 +73,7 @@ import TabItem from '@theme/TabItem';
 | redis_cluster_name | string | 否 | | | Redis 集群的名称。当 `policy` 为 `redis-cluster` 时必须使用。|
 | redis_cluster_ssl | boolean | 否 | false | | 如果为 `true`，当 `policy` 为 `redis-cluster` 时，使用 SSL 连接 Redis 集群。|
 | redis_cluster_ssl_verify | boolean | 否 | false | | 如果为 `true`，当 `policy` 为 `redis-cluster` 时，验证服务器 SSL 证书。|
+| redis_cluster_server_name | string | 否 |       | | 当 `policy` 为 `redis-cluster` 且 `redis_cluster_ssl` 为 true 时使用的 TLS SNI。由于集群节点通过地址发现，因此没有默认值。当 `redis_cluster_ssl_verify` 为 true 时，证书还必须与该名称匹配。|
 
 注意：schema 中还定义了 `encrypt_fields = {"redis_password"}`，这意味着该字段将会被加密存储在 etcd 中。具体参考[加密存储字段](../plugin-develop.md#加密存储字段)。
 

@@ -82,6 +82,7 @@ This Plugin shares the same schema as the [limit-count](./limit-count.md) Plugin
 | redis_cluster_name | string | False | | | Name of the Redis cluster. Required when `policy` is `redis-cluster`. |
 | redis_cluster_ssl | boolean | False | false | | When true, use SSL to connect to the Redis cluster. Used when `policy` is `redis-cluster`. |
 | redis_cluster_ssl_verify | boolean | False | false | | When true, verify the Redis cluster server SSL certificate. Used when `policy` is `redis-cluster`. |
+| redis_cluster_server_name | string | False |       | | TLS SNI when `policy` is `redis-cluster` and `redis_cluster_ssl` is true. There is no default, because cluster nodes are discovered by address. When `redis_cluster_ssl_verify` is true the certificate must also match this name. |
 
 ### Query cost attributes
 
