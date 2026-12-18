@@ -636,3 +636,154 @@ replacement kept: true
 --- no_error_log
 removed stale obj
 --- timeout: 10
+
+
+
+=== TEST 17: refresh_stale: a refresh queued for an item evicted for capacity is dropped
+--- config
+    location /t {
+        content_by_lua_block {
+            local core = require("apisix.core")
+
+            local lru_get = core.lrucache.new({
+                ttl = 0.2, count = 2, invalid_stale = true, refresh_stale = true,
+            })
+            local refreshed = {}
+            local function create_obj(key)
+                if ngx.get_phase() == "timer" then
+                    refreshed[key] = true
+                end
+                return {key = key}
+            end
+
+            lru_get("a", "ver", create_obj, "a")
+            ngx.sleep(0.3)
+            -- served stale, queues a refresh of a
+            lru_get("a", "ver", create_obj, "a")
+            -- two newer items evict a before its refresh runs
+            local b = lru_get("b", "ver", create_obj, "b")
+            local c = lru_get("c", "ver", create_obj, "c")
+
+            -- a stale item queued now is refreshed in the same pass as a
+            local probe = core.lrucache.new({
+                ttl = 0.1, count = 8, invalid_stale = true, refresh_stale = true,
+            })
+            probe("probe", nil, create_obj, "probe")
+            ngx.sleep(0.15)
+            probe("probe", nil, create_obj, "probe")
+            local deadline = ngx.now() + 5
+            repeat
+                ngx.sleep(0.1)
+            until refreshed["probe"] or ngx.now() > deadline
+            ngx.say("refresh timer ran: ", refreshed["probe"])
+
+            ngx.say("evicted item refreshed: ", refreshed["a"] == true)
+            ngx.say("newer items kept: ", lru_get("b", "ver", create_obj, "b") == b
+                                          and lru_get("c", "ver", create_obj, "c") == c)
+        }
+    }
+--- request
+GET /t
+--- response_body
+refresh timer ran: true
+evicted item refreshed: false
+newer items kept: true
+--- timeout: 10
+
+
+
+=== TEST 18: refresh_stale: a refresh whose item is evicted while it runs does not write it back
+--- config
+    location /t {
+        content_by_lua_block {
+            local core = require("apisix.core")
+
+            local lru_get = core.lrucache.new({
+                ttl = 0.2, count = 2, invalid_stale = true, refresh_stale = true,
+            })
+            local refresh_started, refresh_done = false, false
+            local function create_obj(key)
+                if ngx.get_phase() == "timer" and key == "a" then
+                    refresh_started = true
+                    ngx.sleep(0.5)
+                    refresh_done = true
+                end
+                return {key = key}
+            end
+
+            lru_get("a", "ver", create_obj, "a")
+            ngx.sleep(0.3)
+            -- served stale, queues a refresh of a
+            lru_get("a", "ver", create_obj, "a")
+            local deadline = ngx.now() + 5
+            repeat
+                ngx.sleep(0.05)
+            until refresh_started or ngx.now() > deadline
+
+            -- two newer items evict a while its refresh waits
+            local b = lru_get("b", "ver", create_obj, "b")
+            local c = lru_get("c", "ver", create_obj, "c")
+            repeat
+                ngx.sleep(0.05)
+            until refresh_done or ngx.now() > deadline
+            ngx.sleep(0.05)
+
+            ngx.say("refresh done: ", refresh_done)
+            ngx.say("newer items kept: ", lru_get("b", "ver", create_obj, "b") == b
+                                          and lru_get("c", "ver", create_obj, "c") == c)
+        }
+    }
+--- request
+GET /t
+--- response_body
+refresh done: true
+newer items kept: true
+--- no_error_log
+successfully refresh stale obj for key a
+--- timeout: 10
+
+
+
+=== TEST 19: refresh_stale: a refresh raising an error keeps its stale item and does not stop the others
+--- config
+    location /t {
+        content_by_lua_block {
+            local core = require("apisix.core")
+
+            local lru_get = core.lrucache.new({
+                ttl = 0.2, count = 8, invalid_stale = true, refresh_stale = true,
+            })
+            local function create_obj(key, gen)
+                if ngx.get_phase() == "timer" and key == "broken" then
+                    error("bad object")
+                end
+                return {gen = gen}
+            end
+
+            local broken = lru_get("broken", "ver", create_obj, "broken", 1)
+            lru_get("fine", "ver", create_obj, "fine", 1)
+            ngx.sleep(0.3)
+            -- served stale, queues both refreshes
+            lru_get("broken", "ver", create_obj, "broken", 2)
+            lru_get("fine", "ver", create_obj, "fine", 2)
+
+            local deadline = ngx.now() + 5
+            local fine
+            repeat
+                ngx.sleep(0.1)
+                fine = lru_get("fine", "ver", create_obj, "fine", 2)
+            until fine.gen == 2 or ngx.now() > deadline
+            ngx.say("other item refreshed: ", fine.gen == 2)
+            ngx.say("stale item served: ",
+                    lru_get("broken", "ver", create_obj, "broken", 2) == broken)
+        }
+    }
+--- request
+GET /t
+--- response_body
+other item refreshed: true
+stale item served: true
+--- error_log
+failed to refresh stale obj for key broken, keep serving it:
+bad object
+--- timeout: 10

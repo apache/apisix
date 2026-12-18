@@ -89,12 +89,14 @@ local function fetch_valid_cache(lru_obj, invalid_stale, refresh_stale, item_ttl
                 pending.args = {...}
                 pending.ver = version
                 pending.ttl = item_ttl
+                pending.item = stale_obj
             else
                 stale_obj_pool[lru_obj][key] = {
                     fn = create_obj_fun,
                     args = {...},
                     ver = version,
                     ttl = item_ttl,
+                    item = stale_obj,
                 }
             end
             return stale_obj
@@ -107,8 +109,10 @@ end
 
 -- `refresh_stale`: an expired item is served while `create_obj_fun` runs again
 -- in a background timer. When that run returns `nil, err`, the stale item is
--- kept and retried; when it returns `nil, err, true`, the object is gone: the
--- item is deleted so the next lookup creates it synchronously.
+-- kept and retried, and so is it when the run raises an error; when it returns
+-- `nil, err, true`, the object is gone: the item is deleted so the next lookup
+-- creates it synchronously. A refresh is dropped once its item is no longer
+-- cached, evicted or replaced, so it never writes back or deletes another item.
 local function new_lru_fun(opts)
     local item_count, item_ttl
     if opts and opts.type == 'plugin' then
@@ -272,6 +276,15 @@ local function plugin_ctx_id(api_ctx, extra_key)
 end
 
 
+-- whether the item a refresh was queued for is still the one cached under its
+-- key: it is not once evicted for capacity or replaced. lru_obj:get() would
+-- move the item to the head of the LRU queue, so a refresh retried every
+-- second would keep an item nobody asks for from ever being evicted.
+local function is_resident(lru_obj, key, item)
+    return lru_obj.hasht[key] == item
+end
+
+
 local function refresh_stale_objs()
     -- snapshot first: creating an object may yield, and the pool can change
     -- meanwhile (new stale hits, purge_inactive_objs)
@@ -288,27 +301,39 @@ local function refresh_stale_objs()
             goto continue
         end
 
+        if not is_resident(lru_obj, key, new_obj.item) then
+            keys[key] = nil
+            goto continue
+        end
+
         local ver, ttl = new_obj.ver, new_obj.ttl
-        local obj, err, gone = new_obj.fn(unpack(new_obj.args))
+        local ok, obj, err, gone = pcall(new_obj.fn, unpack(new_obj.args))
+        if not ok then
+            obj, err, gone = nil, obj, nil
+        end
+
+        -- the item may have been purged, evicted or replaced while refreshing
+        if keys[key] ~= new_obj then
+            goto continue
+        end
+        if not is_resident(lru_obj, key, new_obj.item) then
+            keys[key] = nil
+            goto continue
+        end
+
         if obj ~= nil then
-            -- the item may have been purged while refreshing; writing it back
-            -- then would resurrect it without an access record
-            if keys[key] == new_obj then
-                lru_obj:set(key, {val = obj, ver = ver}, ttl)
-                keys[key] = nil
-                log.info("successfully refresh stale obj for key ",
-                            tostring(key), " to ver ", ver)
-            end
+            lru_obj:set(key, {val = obj, ver = ver}, ttl)
+            keys[key] = nil
+            log.info("successfully refresh stale obj for key ",
+                        tostring(key), " to ver ", ver)
         elseif gone then
-            if keys[key] == new_obj then
-                lru_obj:delete(key)
-                keys[key] = nil
-                local inactive_lru = inactive_lru_pool[lru_obj]
-                if inactive_lru then
-                    inactive_lru.access_times[key] = nil
-                end
-                log.info("removed stale obj for key ", tostring(key), ": ", err)
+            lru_obj:delete(key)
+            keys[key] = nil
+            local inactive_lru = inactive_lru_pool[lru_obj]
+            if inactive_lru then
+                inactive_lru.access_times[key] = nil
             end
+            log.info("removed stale obj for key ", tostring(key), ": ", err)
         else
             -- the stale object keeps being served and the refresh is retried
             -- every second: log the failure once per interval, not per retry
