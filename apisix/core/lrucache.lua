@@ -32,6 +32,8 @@ local ngx = ngx
 local get_phase = ngx.get_phase
 local ngx_now = ngx.now
 local timer_every = ngx.timer.every
+local timer_at = ngx.timer.at
+local next = next
 local exiting = ngx.worker.exiting
 
 
@@ -53,6 +55,9 @@ local can_yield_phases = {
 -- weak keys: an lrucache dropped by its owner (e.g. rebuilt with a new ttl)
 -- must not be kept alive by its pending refresh entries
 local stale_obj_pool = setmetatable({}, {__mode = "k"})
+
+-- the lrucaches whose refresh run is in flight; weak keys for the same reason
+local refreshing_pool = setmetatable({}, {__mode = "k"})
 
 -- lru_obj -> {inactive = seconds, access_times = {key -> last access time}}
 -- for the lrucaches created with `inactive`; weak keys for the same reason
@@ -285,18 +290,20 @@ local function is_resident(lru_obj, key, item)
 end
 
 
-local function refresh_stale_objs()
-    -- snapshot first: creating an object may yield, and the pool can change
-    -- meanwhile (new stale hits, purge_inactive_objs)
+local function refresh_lru_stale_objs(lru_obj, keys)
+    -- snapshot first: creating an object may yield, and the pending refreshes
+    -- can change meanwhile (new stale hits, purge_inactive_objs)
     local pending = {}
-    for lru_obj, keys in pairs(stale_obj_pool) do
-        for key, new_obj in pairs(keys) do
-            pending[#pending + 1] = {lru_obj, keys, key, new_obj}
-        end
+    for key, new_obj in pairs(keys) do
+        pending[#pending + 1] = {key, new_obj}
     end
 
     for _, item in ipairs(pending) do
-        local lru_obj, keys, key, new_obj = item[1], item[2], item[3], item[4]
+        if exiting() then
+            return
+        end
+
+        local key, new_obj = item[1], item[2]
         if keys[key] ~= new_obj then
             goto continue
         end
@@ -348,6 +355,33 @@ local function refresh_stale_objs()
         end
 
         ::continue::
+    end
+end
+
+
+local function run_lru_refresh(premature, lru_obj, keys)
+    if not premature then
+        local ok, err = pcall(refresh_lru_stale_objs, lru_obj, keys)
+        if not ok then
+            log.error("failed to refresh stale objs: ", err)
+        end
+    end
+    refreshing_pool[lru_obj] = nil
+end
+
+
+-- each lrucache refreshes its stale objects in its own timer, one run at a
+-- time, so a slow refresh only delays the other refreshes of its own lrucache
+local function refresh_stale_objs()
+    for lru_obj, keys in pairs(stale_obj_pool) do
+        if next(keys) and not refreshing_pool[lru_obj] then
+            local ok, err = timer_at(0, run_lru_refresh, lru_obj, keys)
+            if ok then
+                refreshing_pool[lru_obj] = true
+            else
+                log.error("failed to create the timer to refresh stale objs: ", err)
+            end
+        end
     end
 end
 

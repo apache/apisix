@@ -583,7 +583,15 @@ failed to refresh stale obj for key key, keep serving it: upstream unavailable
                 ttl = 0.2, count = 256, invalid_stale = true, refresh_stale = true,
             })
             local created = 0
+            local probe_refreshed = false
             local function create_obj(ver)
+                if ver == "probe" then
+                    if ngx.get_phase() == "timer" then
+                        probe_refreshed = true
+                    end
+                    return {}
+                end
+
                 created = created + 1
                 if ngx.get_phase() == "timer" then
                     if ver == "v1" then
@@ -595,27 +603,16 @@ failed to refresh stale obj for key key, keep serving it: upstream unavailable
             end
 
             lru_get("key", "v1", create_obj, "v1")
+            lru_get("probe", "v1", create_obj, "probe")
             ngx.sleep(0.3)
             -- served stale, queues a refresh of v1
             lru_get("key", "v1", create_obj, "v1")
             -- replaced synchronously before the refresh runs
             local obj = lru_get("key", "v2", create_obj, "v2")
 
-            -- a stale item queued now is refreshed in the same pass as the
-            -- v1 refresh, had it still been pending
-            local probe = core.lrucache.new({
-                ttl = 0.1, count = 8, invalid_stale = true, refresh_stale = true,
-            })
-            local probe_refreshed = false
-            local function create_probe()
-                if ngx.get_phase() == "timer" then
-                    probe_refreshed = true
-                end
-                return {}
-            end
-            probe("probe", nil, create_probe)
-            ngx.sleep(0.15)
-            probe("probe", nil, create_probe)
+            -- a stale item of the same lrucache queued now is refreshed in the
+            -- same run as the v1 refresh, had it still been pending
+            lru_get("probe", "v1", create_obj, "probe")
             local deadline = ngx.now() + 5
             repeat
                 ngx.sleep(0.1)
@@ -646,7 +643,7 @@ removed stale obj
             local core = require("apisix.core")
 
             local lru_get = core.lrucache.new({
-                ttl = 0.2, count = 2, invalid_stale = true, refresh_stale = true,
+                ttl = 0.2, count = 3, invalid_stale = true, refresh_stale = true,
             })
             local refreshed = {}
             local function create_obj(key)
@@ -657,20 +654,15 @@ removed stale obj
             end
 
             lru_get("a", "ver", create_obj, "a")
+            lru_get("probe", "ver", create_obj, "probe")
             ngx.sleep(0.3)
             -- served stale, queues a refresh of a
             lru_get("a", "ver", create_obj, "a")
+            -- a stale item of the same lrucache, refreshed in the same run as a
+            lru_get("probe", "ver", create_obj, "probe")
             -- two newer items evict a before its refresh runs
             local b = lru_get("b", "ver", create_obj, "b")
             local c = lru_get("c", "ver", create_obj, "c")
-
-            -- a stale item queued now is refreshed in the same pass as a
-            local probe = core.lrucache.new({
-                ttl = 0.1, count = 8, invalid_stale = true, refresh_stale = true,
-            })
-            probe("probe", nil, create_obj, "probe")
-            ngx.sleep(0.15)
-            probe("probe", nil, create_obj, "probe")
             local deadline = ngx.now() + 5
             repeat
                 ngx.sleep(0.1)
@@ -787,3 +779,56 @@ stale item served: true
 failed to refresh stale obj for key broken, keep serving it:
 bad object
 --- timeout: 10
+
+
+
+=== TEST 20: refresh_stale: a slow refresh does not delay the refreshes of another lrucache
+--- config
+    location /t {
+        content_by_lua_block {
+            local core = require("apisix.core")
+
+            local slow = core.lrucache.new({
+                ttl = 0.2, count = 8, invalid_stale = true, refresh_stale = true,
+            })
+            local function create_slow(key)
+                if ngx.get_phase() == "timer" then
+                    ngx.sleep(2)
+                end
+                return {key = key}
+            end
+
+            local fast = core.lrucache.new({
+                ttl = 0.2, count = 8, invalid_stale = true, refresh_stale = true,
+            })
+            local fast_refreshes = 0
+            local function create_fast()
+                if ngx.get_phase() == "timer" then
+                    fast_refreshes = fast_refreshes + 1
+                end
+                return {}
+            end
+
+            for i = 1, 5 do
+                slow("key" .. i, "ver", create_slow, "key" .. i)
+            end
+            fast("key", "ver", create_fast)
+            ngx.sleep(0.3)
+            -- the slow lrucache needs 10s to refresh its five items
+            for i = 1, 5 do
+                slow("key" .. i, "ver", create_slow, "key" .. i)
+            end
+
+            local deadline = ngx.now() + 5
+            while ngx.now() < deadline do
+                fast("key", "ver", create_fast)
+                ngx.sleep(0.25)
+            end
+            ngx.say("refreshed meanwhile: ", fast_refreshes >= 3)
+        }
+    }
+--- request
+GET /t
+--- response_body
+refreshed meanwhile: true
+--- timeout: 15
