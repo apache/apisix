@@ -832,3 +832,112 @@ GET /t
 --- response_body
 refreshed meanwhile: true
 --- timeout: 15
+
+
+
+=== TEST 21: refresh_retry_interval: a failed refresh is retried after the interval, and other items are not held back
+--- config
+    location /t {
+        content_by_lua_block {
+            local core = require("apisix.core")
+
+            local lru_get = core.lrucache.new({
+                ttl = 0.2, count = 8, invalid_stale = true, refresh_stale = true,
+                refresh_retry_interval = 2,
+            })
+            local attempts = {}
+            local good_refreshes = 0
+            local function create_obj(key)
+                if ngx.get_phase() == "timer" then
+                    if key == "failing" then
+                        attempts[#attempts + 1] = ngx.now()
+                        return nil, "source unavailable"
+                    end
+                    good_refreshes = good_refreshes + 1
+                end
+                return {key = key}
+            end
+
+            lru_get("failing", "ver", create_obj, "failing")
+            lru_get("good", "ver", create_obj, "good")
+            ngx.sleep(0.3)
+            local deadline = ngx.now() + 5
+            while ngx.now() < deadline do
+                -- served stale, and their refreshes queued again
+                lru_get("failing", "ver", create_obj, "failing")
+                lru_get("good", "ver", create_obj, "good")
+                ngx.sleep(0.1)
+            end
+
+            local shortest = math.huge
+            for i = 2, #attempts do
+                shortest = math.min(shortest, attempts[i] - attempts[i - 1])
+            end
+            ngx.say("failing item retried: ", #attempts >= 2)
+            ngx.say("not before the interval: ", shortest >= 1.95)
+            ngx.say("other item refreshed meanwhile: ", good_refreshes >= 4)
+        }
+    }
+--- request
+GET /t
+--- response_body
+failing item retried: true
+not before the interval: true
+other item refreshed meanwhile: true
+--- timeout: 10
+
+
+
+=== TEST 22: refresh_retry_interval: an item created again synchronously is refreshed without waiting
+--- config
+    location /t {
+        content_by_lua_block {
+            local core = require("apisix.core")
+
+            local lru_get = core.lrucache.new({
+                ttl = 0.2, count = 8, invalid_stale = true, refresh_stale = true,
+                refresh_retry_interval = 30,
+            })
+            local attempts = {}
+            local function create_obj(ver)
+                if ngx.get_phase() == "timer" then
+                    attempts[ver] = (attempts[ver] or 0) + 1
+                    return nil, "source unavailable"
+                end
+                return {ver = ver}
+            end
+
+            lru_get("key", "v1", create_obj, "v1")
+            ngx.sleep(0.3)
+            lru_get("key", "v1", create_obj, "v1")
+            local deadline = ngx.now() + 3
+            repeat
+                ngx.sleep(0.1)
+            until attempts["v1"] or ngx.now() > deadline
+            ngx.say("v1 refresh failed: ", attempts["v1"])
+            -- served stale, and its refresh waits for the interval
+            for _ = 1, 15 do
+                lru_get("key", "v1", create_obj, "v1")
+                ngx.sleep(0.1)
+            end
+
+            -- a new version is created synchronously; its own refresh does
+            -- not inherit the 30s wait of the failed v1 refresh
+            lru_get("key", "v2", create_obj, "v2")
+            ngx.sleep(0.3)
+            deadline = ngx.now() + 3
+            repeat
+                lru_get("key", "v2", create_obj, "v2")
+                ngx.sleep(0.1)
+            until attempts["v2"] or ngx.now() > deadline
+            ngx.say("v2 refreshed at once: ", attempts["v2"] ~= nil)
+            ngx.say("v1 not retried: ", attempts["v1"])
+        }
+    }
+--- request
+GET /t
+--- response_body
+v1 refresh failed: 1
+v2 refreshed at once: true
+v1 not retried: 1
+--- timeout: 10

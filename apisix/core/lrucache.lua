@@ -59,6 +59,9 @@ local stale_obj_pool = setmetatable({}, {__mode = "k"})
 -- the lrucaches whose refresh run is in flight; weak keys for the same reason
 local refreshing_pool = setmetatable({}, {__mode = "k"})
 
+-- lru_obj -> `refresh_retry_interval`; weak keys for the same reason
+local refresh_retry_pool = setmetatable({}, {__mode = "k"})
+
 -- lru_obj -> {inactive = seconds, access_times = {key -> last access time}}
 -- for the lrucaches created with `inactive`; weak keys for the same reason
 local inactive_lru_pool = setmetatable({}, {__mode = "k"})
@@ -118,6 +121,9 @@ end
 -- `nil, err, true`, the object is gone: the item is deleted so the next lookup
 -- creates it synchronously. A refresh is dropped once its item is no longer
 -- cached, evicted or replaced, so it never writes back or deletes another item.
+-- `refresh_retry_interval`: after a failed refresh, the item is not refreshed
+-- again for this many seconds instead of on the next run; the wait belongs to
+-- the pending refresh, so it ends with the item.
 local function new_lru_fun(opts)
     local item_count, item_ttl
     if opts and opts.type == 'plugin' then
@@ -140,6 +146,7 @@ local function new_lru_fun(opts)
 
     local pending_refreshes = {}
     stale_obj_pool[lru_obj] = pending_refreshes
+    refresh_retry_pool[lru_obj] = opts and opts.refresh_retry_interval
 
     -- `inactive`: drop an item not accessed for this many seconds, so an
     -- expired item nobody asks for anymore is not kept until count eviction
@@ -291,6 +298,7 @@ end
 
 
 local function refresh_lru_stale_objs(lru_obj, keys)
+    local retry_interval = refresh_retry_pool[lru_obj]
     -- snapshot first: creating an object may yield, and the pending refreshes
     -- can change meanwhile (new stale hits, purge_inactive_objs)
     local pending = {}
@@ -310,6 +318,10 @@ local function refresh_lru_stale_objs(lru_obj, keys)
 
         if not is_resident(lru_obj, key, new_obj.item) then
             keys[key] = nil
+            goto continue
+        end
+
+        if new_obj.retry_at and ngx_now() < new_obj.retry_at then
             goto continue
         end
 
@@ -342,9 +354,12 @@ local function refresh_lru_stale_objs(lru_obj, keys)
             end
             log.info("removed stale obj for key ", tostring(key), ": ", err)
         else
-            -- the stale object keeps being served and the refresh is retried
-            -- every second: log the failure once per interval, not per retry
+            -- the stale object keeps being served and the refresh is retried:
+            -- log the failure once per interval, not per retry
             local now = ngx_now()
+            if retry_interval then
+                new_obj.retry_at = now + retry_interval
+            end
             if not new_obj.failure_logged_at
                or now - new_obj.failure_logged_at >= REFRESH_FAILURE_LOG_INTERVAL
             then
