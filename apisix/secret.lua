@@ -252,8 +252,16 @@ local secrets_cache = new_lrucache()
 local ssl_material_cache = new_lrucache()
 
 
+-- Returns a context for one resolution, see read_container. With `fresh` set,
+-- each container is read from its secret manager: the reads neither use the
+-- short-lived cache of the secret managers nor join a read in flight.
+function _M.new_read_context(fresh)
+    return {confs = {}, containers = {}, fresh = fresh}
+end
 
-local function fetch(uri, use_cache)
+
+
+local function fetch(uri, use_cache, reads)
     -- do a quick filter to improve retrieval speed
     if byte(uri, 1, 1) ~= byte('$') then
         return nil
@@ -269,7 +277,7 @@ local function fetch(uri, use_cache)
     end
 
     if not use_cache then
-        return fetch_by_uri(uri)
+        return fetch_by_uri(uri, reads or _M.new_read_context(true))
     end
 
     -- pass the secrets conf_version so the cache re-resolves when /secrets changes
@@ -278,7 +286,7 @@ local function fetch(uri, use_cache)
 end
 
 -- `skip`, when given, names top-level fields of `refs` that are left as they are
-local function retrieve_refs(refs, use_cache, skip)
+local function retrieve_refs(refs, use_cache, skip, reads)
     for k, v in pairs(refs) do
         if skip and skip[k] then
             goto continue
@@ -286,7 +294,7 @@ local function retrieve_refs(refs, use_cache, skip)
 
         local typ = type(v)
         if typ == "string" then
-            local val, err = fetch(v, use_cache)
+            local val, err = fetch(v, use_cache, reads)
             if val == nil and _M.is_secret_ref(v) then
                 -- an unresolved reference is kept as-is, so it would otherwise
                 -- be used verbatim as a password, key or token
@@ -295,7 +303,7 @@ local function retrieve_refs(refs, use_cache, skip)
             end
             refs[k] = val or v
         elseif typ == "table" then
-            retrieve_refs(v, use_cache)
+            retrieve_refs(v, use_cache, nil, reads)
         end
 
         ::continue::
@@ -303,13 +311,20 @@ local function retrieve_refs(refs, use_cache, skip)
     return refs
 end
 
-function _M.fetch_secrets(refs, use_cache)
+-- Without `use_cache`, every reference is read from its secret manager. Several
+-- calls can then share one fresh read context, see new_read_context, so that
+-- each container is read once for all of them.
+function _M.fetch_secrets(refs, use_cache, reads)
     if not refs or type(refs) ~= "table" then
         return nil
     end
 
+    if not use_cache and not reads then
+        reads = _M.new_read_context(true)
+    end
+
     local new_refs = core.table.deepcopy(refs)
-    return retrieve_refs(new_refs, use_cache)
+    return retrieve_refs(new_refs, use_cache, nil, reads)
 end
 
 
@@ -328,7 +343,7 @@ local function fetch_all(uris)
     local vals = {}
     -- the certificates and keys share their container reads, so a pair is read
     -- from one version of its secret whatever happens between the two fields
-    local reads = {confs = {}, containers = {}}
+    local reads = _M.new_read_context()
     for _, uri in ipairs(uris) do
         local val, err
         if string.has_prefix(uri, PREFIX) then

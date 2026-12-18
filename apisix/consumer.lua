@@ -211,19 +211,21 @@ do
             count = consumers_count_for_lrucache
         })
 
-local function fill_consumer_secret(consumer)
+local function fill_consumer_secret(consumer, reads)
     local new_consumer = core.table.clone(consumer)
-    new_consumer.auth_conf = secret.fetch_secrets(new_consumer.auth_conf, false)
+    new_consumer.auth_conf = secret.fetch_secrets(new_consumer.auth_conf, false, reads)
     return new_consumer
 end
 
 
 function create_consume_cache(consumers_conf, key_attr)
     local consumer_names = {}
+    -- the consumers of one rebuild share the reads of their secrets
+    local reads = secret.new_read_context(true)
 
     for _, consumer in ipairs(consumers_conf.nodes) do
         local new_consumer = consumer_lrucache(consumer, nil,
-                                fill_consumer_secret, consumer)
+                                fill_consumer_secret, consumer, reads)
         local key_value = new_consumer.auth_conf[key_attr]
         -- fail closed: skip if the credential is unset or an unresolved secret ref,
         -- else a client could auth with the literal $ENV://... reference string

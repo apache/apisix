@@ -52,19 +52,43 @@ local in_flight = setmetatable({}, {__mode = "v"})
 local _M = {}
 
 
+-- the order in which reads start
+local read_seq = 0
+
+
+-- An entry holds its conf, so no other conf gets its address while it lives.
+local function cache_key_of(conf, key)
+    return tostring(conf) .. "\0" .. key
+end
+
+
 local function read_and_cache(cache_key, conf, read, ...)
+    read_seq = read_seq + 1
+    local seq = read_seq
+
     local res = {read(...)}
     if res[3] then
-        res.conf = conf
-        cache:set(cache_key, res, TTL)
+        -- a read that finishes late does not replace the result of a later one
+        local cur, stale = cache:get(cache_key)
+        cur = cur or stale
+        if not (cur and cur.conf == conf and cur.seq > seq) then
+            res.conf = conf
+            res.seq = seq
+            cache:set(cache_key, res, TTL)
+        end
     end
     return res
 end
 
 
+local function fresh_read(conf, key, read, ...)
+    local res = read_and_cache(cache_key_of(conf, key), conf, read, ...)
+    return res[1], res[2], res[3]
+end
+
+
 local function shared_read(conf, key, timeout, read, ...)
-    -- An entry holds its conf, so no other conf gets its address while it lives.
-    local cache_key = tostring(conf) .. "\0" .. key
+    local cache_key = cache_key_of(conf, key)
     local res = cache:get(cache_key)
     if res and res.conf == conf then
         return res[1], res[2], res[3]
@@ -113,8 +137,13 @@ end
 -- requests, a result returned with `cacheable` set is reused for a few seconds
 -- by the same conf; a changed secret manager config is a new conf and reads
 -- afresh. Concurrent reads of one container share one read, waited for at most
--- `timeout` seconds, the request timeout of the secret manager.
+-- `timeout` seconds, the request timeout of the secret manager. A fresh `reads`
+-- (see secret.new_read_context) reads the container itself, and only stores
+-- the result.
 function _M.read(reads, conf, key, timeout, read, ...)
+    if reads and reads.fresh then
+        return secret.read_container(reads, conf, key, fresh_read, conf, key, read, ...)
+    end
     return secret.read_container(reads, conf, key, shared_read, conf, key, timeout, read, ...)
 end
 

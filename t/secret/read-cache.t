@@ -43,6 +43,8 @@ _EOC_
     # Mock Vault, AWS Secrets Manager and GCP Secret Manager backends that
     # count their reads. A read waits for "delay:<id>" seconds, or for
     # "delay_once:<id>" seconds the first time, and fails with "status:<id>".
+    # The Vault data holds "k6" once it is set, as it was when the read began.
+    # The AWS secret "rotating" holds the number of its reads so far.
     my $http_config = $block->http_config // <<_EOC_;
     lua_shared_dict mock_secrets 1m;
 
@@ -51,14 +53,16 @@ _EOC_
 
         location /v1/ {
             content_by_lua_block {
+                local data = {
+                    k1 = "v1", k2 = "v2", k3 = "v3", k4 = "v4", k5 = "v5",
+                    k6 = ngx.shared.mock_secrets:get("k6"),
+                }
                 local status = mock_read(ngx.var.uri)
                 if status then
                     ngx.status = status
                     return ngx.say('{"errors":["mock error"]}')
                 end
-                ngx.say(require("toolkit.json").encode({data = {
-                    k1 = "v1", k2 = "v2", k3 = "v3", k4 = "v4", k5 = "v5",
-                }}))
+                ngx.say(require("toolkit.json").encode({data = data}))
             }
         }
 
@@ -67,6 +71,7 @@ _EOC_
                 local json = require("toolkit.json")
                 ngx.req.read_body()
                 local id = json.decode(ngx.req.get_body_data()).SecretId
+                local version = reads(id) + 1
                 local status = mock_read(id)
 
                 ngx.header["Content-Type"] = "application/x-amz-json-1.1"
@@ -91,6 +96,8 @@ _EOC_
                     ["a/b"] = "secret a/b",
                     plain = "plain text",
                     falsy = "false",
+                    arn = json.encode({user = "field user of arn"}),
+                    rotating = json.encode({version = version}),
                 }
                 local value = secrets[id]
                 if not value then
@@ -455,7 +462,7 @@ team: 0
 
 
 
-=== TEST 8: aws: an ARN secret id, with and without a json key
+=== TEST 8: aws: an ARN secret id, with and without a json key, and a secret named arn
 --- config
     location /t {
         content_by_lua_block {
@@ -466,13 +473,19 @@ team: 0
             ngx.say(aws.get(conf, arn))
             ngx.say(aws.get(conf, arn .. "/password"))
             ngx.say("reads: ", reads(arn), ", all reads: ", reads(""))
+
+            -- a secret named arn is referenced with a slash, as arn: starts an ARN
+            ngx.say(aws.get(conf, "arn/user"))
+            ngx.say(select(2, aws.get(conf, "arn:user")))
         }
     }
---- response_body
+--- response_body_like
 arn-pass
-{"password":"arn-pass"}
+\{"password":"arn-pass"\}
 arn-pass
 reads: 1, all reads: 2
+field user of arn
+failed to retrieve data from aws secret manager: invalid status code 400, .*ResourceNotFoundException.*
 
 
 
@@ -597,3 +610,132 @@ reads: 1
 v1 v2 v3
 v1
 reads: 2
+
+
+
+=== TEST 13: aws: a read that finishes late does not replace the result of a later read
+--- config
+    location /t {
+        content_by_lua_block {
+            local aws = require("apisix.secret.aws")
+            local conf = aws_conf()
+            -- the first read outlasts the 5 second wait of the second one
+            ngx.shared.mock_secrets:set("delay_once:rotating", 7)
+
+            local first = ngx.thread.spawn(aws.get, conf, "rotating:version")
+            ngx.sleep(0.1)
+            ngx.say("second: ", aws.get(conf, "rotating:version"))
+            local _, version = ngx.thread.wait(first)
+            ngx.say("first: ", version)
+            ngx.say("third: ", aws.get(conf, "rotating:version"), ", reads: ", reads("rotating"))
+        }
+    }
+--- response_body
+second: 2
+first: 1
+third: 2, reads: 2
+--- timeout: 15
+
+
+
+=== TEST 14: vault: a resolution without the cache reads afresh, without joining a read in flight
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+            local secret = require("apisix.secret")
+            local dict = ngx.shared.mock_secrets
+            local path = "/v1/kv/apisix/pair"
+
+            local code, body = t('/apisix/admin/secrets/vault/mock',
+                ngx.HTTP_PUT,
+                [[{
+                    "uri": "http://127.0.0.1:18300",
+                    "prefix": "kv/apisix",
+                    "token": "root"
+                }]]
+            )
+            if code >= 300 then
+                return ngx.say(body)
+            end
+            ngx.sleep(0.5)
+
+            -- a read in flight that began before k6 was added
+            dict:set("delay_once:" .. path, 1)
+            local cached = ngx.thread.spawn(secret.fetch_by_uri, "$secret://vault/mock/pair/k1")
+            ngx.sleep(0.1)
+            dict:set("k6", "v6")
+
+            local start = ngx.now()
+            local refs = secret.fetch_secrets({k6 = "$secret://vault/mock/pair/k6",
+                                               k1 = "$secret://vault/mock/pair/k1"}, false)
+            ngx.update_time()
+            ngx.say(refs.k6, " ", refs.k1, ", waited: ", ngx.now() - start > 0.5,
+                    ", reads: ", reads(path))
+
+            ngx.say(select(2, ngx.thread.wait(cached)))
+            -- the read in flight finished last, but the fresh read stays cached
+            ngx.say(secret.fetch_by_uri("$secret://vault/mock/pair/k6"), ", reads: ", reads(path))
+        }
+    }
+--- response_body
+v6 v1, waited: false, reads: 2
+v1
+v6, reads: 2
+
+
+
+=== TEST 15: vault: a consumer added within the cache TTL, with a new field of a cached secret, is found
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+            local dict = ngx.shared.mock_secrets
+            local path = "/v1/kv/apisix/pair"
+
+            local function put(uri, conf)
+                local code, body = t(uri, ngx.HTTP_PUT, conf)
+                if code >= 300 then
+                    ngx.say(uri, ": ", body)
+                end
+            end
+            put("/apisix/admin/secrets/vault/mock", [[{
+                "uri": "http://127.0.0.1:18300",
+                "prefix": "kv/apisix",
+                "token": "root"
+            }]])
+            for name, field in pairs({jack = "k1", rose = "k2"}) do
+                put("/apisix/admin/consumers", [[{
+                    "username": "]] .. name .. [[",
+                    "plugins": {"key-auth": {"key": "$secret://vault/mock/pair/]] .. field .. [["}}
+                }]])
+            end
+            put("/apisix/admin/routes/1", [[{
+                "uri": "/hello",
+                "plugins": {"key-auth": {}},
+                "upstream": {"type": "roundrobin", "nodes": {"127.0.0.1:1980": 1}}
+            }]])
+            ngx.sleep(0.5)
+
+            local http = require("resty.http")
+            local function request(key)
+                local res = http.new():request_uri("http://127.0.0.1:" .. ngx.var.server_port
+                                                   .. "/hello", {headers = {apikey = key}})
+                return res.status
+            end
+
+            -- one read for both consumers
+            ngx.say("jack: ", request("v1"), ", rose: ", request("v2"), ", reads: ", reads(path))
+
+            dict:set("k6", "v6")
+            put("/apisix/admin/consumers", [[{
+                "username": "tom",
+                "plugins": {"key-auth": {"key": "$secret://vault/mock/pair/k6"}}
+            }]])
+            ngx.sleep(0.5)
+            ngx.say("tom: ", request("v6"), ", jack: ", request("v1"), ", reads: ", reads(path))
+        }
+    }
+--- response_body
+jack: 200, rose: 200, reads: 1
+tom: 200, jack: 200, reads: 2

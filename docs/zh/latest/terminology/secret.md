@@ -52,7 +52,7 @@ APISIX 目前支持通过以下方式存储密钥：
 - **SSL 证书**：SSL 资源的 `cert`、`key`、`certs` 和 `keys` 字段。密钥引用在 TLS 握手时解析。同一个 SSL 资源的证书和私钥会一起获取、缓存和刷新，因此握手时不会把证书与另一个版本的私钥配在一起。请把证书和对应的私钥放在同一个 secret 中（同一个 Vault 路径，或同一个 AWS、GCP secret），这样轮换时两者由同一次请求读取。握手时获取证书和私钥，其中任意一个无法解析，TLS 握手失败，该失败会缓存 `apisix.lru.secret.neg_ttl`（默认 60 秒）。获取成功后，缓存 TTL 到期时在后台刷新，后台刷新失败期间握手继续使用之前的证书和私钥。任何 `/secrets` 资源发生变更，或缓存条目被淘汰后，下一次握手会重新获取，此时无法解析则该次握手失败。
 - **消费者认证配置**：消费者或凭据的认证插件配置中的任意字符串字段。若认证配置中的密钥引用无法解析，APISIX 会跳过该条记录。
 
-每个 worker 会把从密钥管理服务读取到的响应缓存 10 秒，因此引用同一个 secret（同一个 Vault 路径、GCP secret，或以 `$secret_id:$key` 引用的 AWS secret）中不同字段的引用共享一次读取，同时解析的引用（例如重启之后）也是如此。读取失败的结果不会缓存，唯一的例外是 AWS Secrets Manager 返回 secret 不存在。对同一个 secret 的并发读取会等待同一个请求。该缓存属于某个 `/secrets` 资源：修改该资源后，后续读取会重新访问密钥管理服务。因此，在 `apisix.lru.secret` 对解析结果的缓存之外，密钥管理服务中的变更最多还会延迟 10 秒才被 APISIX 读取到。
+每个 worker 会把从密钥管理服务读取到的响应缓存 10 秒，因此引用同一个 secret（同一个 Vault 路径、GCP secret，或以 `$secret_id:$key` 引用的 AWS secret）中不同字段的引用共享一次读取，同时解析的引用（例如重启之后）也是如此。读取失败的结果不会缓存，唯一的例外是 AWS Secrets Manager 返回 secret 不存在。对同一个 secret 的并发读取会等待同一个请求。该缓存属于某个 `/secrets` 资源：修改该资源后，后续读取会重新访问密钥管理服务。因此，在 `apisix.lru.secret` 对解析结果的缓存之外，密钥管理服务中的变更最多还会延迟 10 秒才被 APISIX 读取到。APISIX 构建消费者凭据的查找表时，不使用该缓存，而是直接从密钥管理服务读取，所有消费者对同一个密钥只读取一次。
 
 对于 `key-auth`（`key`）、`basic-auth`（`username`）、`hmac-auth`（`key_id`）和 `jwt-auth`（`key`），APISIX 会为直接配置的查找键建立索引。例如，当所有 `basic-auth` 用户名都直接配置时，APISIX 先查找用户名，再通过密钥缓存解析匹配的密码。用户名不存在时不会查询密码。如果某个插件的任一查找键使用密钥引用，APISIX 会在构建该插件的完整查找表时解析引用。
 
@@ -243,7 +243,7 @@ $secret://$manager/$id/$secret_name/$key
 $secret://aws/$id/$secret_id:$key
 ```
 
-密钥名称不能包含冒号，因此该格式没有歧义：APISIX 读取名为 `$secret_id` 的密钥并返回其中的 `$key` 字段，不会尝试其他密钥名称。无论从中解析多少个字段，该密钥只读取一次，因此同一个密钥的多个字段只需一次读取。例如 `$secret://aws/1/john/secret:john-key-auth` 读取名为 `john/secret` 的密钥。`$secret_id` 也可以是密钥的 ARN，例如 `$secret://aws/1/arn:aws:secretsmanager:us-east-1:123456789012:secret:john/secret-AbCdEf:john-key-auth`。`$key` 不能包含冒号。Secret 资源 ID 之后的部分只要包含冒号就会按该格式解析，因此名称中包含冒号的 JSON 字段也无法通过 `$secret_name/$key` 格式引用。
+密钥名称不能包含冒号，因此该格式没有歧义：APISIX 读取名为 `$secret_id` 的密钥并返回其中的 `$key` 字段，不会尝试其他密钥名称。无论从中解析多少个字段，该密钥只读取一次，因此同一个密钥的多个字段只需一次读取。例如 `$secret://aws/1/john/secret:john-key-auth` 读取名为 `john/secret` 的密钥。`$secret_id` 也可以是密钥的 ARN，例如 `$secret://aws/1/arn:aws:secretsmanager:us-east-1:123456789012:secret:john/secret-AbCdEf:john-key-auth`。`$key` 不能包含冒号。以 `arn:` 开头的引用会被当作 ARN 解析，因此名为 `arn` 的密钥需要改用 `$secret_name/$key` 格式引用，例如 `arn/user`。Secret 资源 ID 之后的部分只要包含冒号就会按该格式解析，因此名称中包含冒号的 JSON 字段也无法通过 `$secret_name/$key` 格式引用。
 
 ### 相关参数
 
