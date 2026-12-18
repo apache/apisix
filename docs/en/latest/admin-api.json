@@ -8953,7 +8953,8 @@
               "OPTIONS",
               "CONNECT",
               "TRACE",
-              "PURGE"
+              "PURGE",
+              "QUERY"
             ],
             "type": "string"
           },
@@ -9593,7 +9594,8 @@
                       "OPTIONS",
                       "CONNECT",
                       "TRACE",
-                      "PURGE"
+                      "PURGE",
+                      "QUERY"
                     ],
                     "type": "string"
                   },
@@ -10163,7 +10165,8 @@
                       "OPTIONS",
                       "CONNECT",
                       "TRACE",
-                      "PURGE"
+                      "PURGE",
+                      "QUERY"
                     ],
                     "type": "string"
                   },
@@ -11099,7 +11102,8 @@
                           "OPTIONS",
                           "CONNECT",
                           "TRACE",
-                          "PURGE"
+                          "PURGE",
+                          "QUERY"
                         ],
                         "type": "string"
                       },
@@ -11475,7 +11479,8 @@
                 "OPTIONS",
                 "CONNECT",
                 "TRACE",
-                "PURGE"
+                "PURGE",
+                "QUERY"
               ],
               "type": "string",
               "description": "HTTP method"
@@ -11904,7 +11909,8 @@
                 "OPTIONS",
                 "CONNECT",
                 "TRACE",
-                "PURGE"
+                "PURGE",
+                "QUERY"
               ],
               "type": "string",
               "description": "HTTP method"
@@ -12325,7 +12331,8 @@
                           "OPTIONS",
                           "CONNECT",
                           "TRACE",
-                          "PURGE"
+                          "PURGE",
+                          "QUERY"
                         ],
                         "type": "string"
                       },
@@ -13712,7 +13719,8 @@
                           "OPTIONS",
                           "CONNECT",
                           "TRACE",
-                          "PURGE"
+                          "PURGE",
+                          "QUERY"
                         ],
                         "type": "string"
                       },
@@ -15385,7 +15393,8 @@
                                           "OPTIONS",
                                           "CONNECT",
                                           "TRACE",
-                                          "PURGE"
+                                          "PURGE",
+                                          "QUERY"
                                         ],
                                         "type": "string"
                                       },
@@ -15931,7 +15940,8 @@
                     "OPTIONS",
                     "CONNECT",
                     "TRACE",
-                    "PURGE"
+                    "PURGE",
+                    "QUERY"
                   ],
                   "type": "string"
                 },
@@ -16781,7 +16791,8 @@
                                           "OPTIONS",
                                           "CONNECT",
                                           "TRACE",
-                                          "PURGE"
+                                          "PURGE",
+                                          "QUERY"
                                         ],
                                         "type": "string"
                                       },
@@ -17787,7 +17798,8 @@
                                   "OPTIONS",
                                   "CONNECT",
                                   "TRACE",
-                                  "PURGE"
+                                  "PURGE",
+                                  "QUERY"
                                 ],
                                 "type": "string"
                               },
@@ -19320,7 +19332,8 @@
                 "OPTIONS",
                 "CONNECT",
                 "TRACE",
-                "PURGE"
+                "PURGE",
+                "QUERY"
               ],
               "type": "string"
             },
