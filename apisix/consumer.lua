@@ -221,7 +221,7 @@ end
 function create_consume_cache(consumers_conf, key_attr)
     local consumer_names = {}
     -- the consumers of one rebuild share the reads of their secrets
-    local reads = secret.new_read_context(true)
+    local reads = secret.new_read_context()
 
     for _, consumer in ipairs(consumers_conf.nodes) do
         local new_consumer = consumer_lrucache(consumer, nil,

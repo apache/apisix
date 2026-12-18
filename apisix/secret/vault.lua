@@ -20,7 +20,7 @@
 
 local core       = require("apisix.core")
 local http       = require("resty.http")
-local read_cache = require("apisix.utils.secret-read-cache")
+local shared_read = require("apisix.utils.secret-shared-read")
 
 local norm_path = require("pl.path").normpath
 
@@ -88,7 +88,7 @@ local function make_request_to_vault(conf, method, key, data)
         return nil, err
     end
 
-    return res.body, nil, res.status == 200
+    return res.body
 end
 
 -- key is the vault kv engine path
@@ -111,9 +111,9 @@ local function get(conf, key, reads)
 
     core.log.info("main: ", main_key, " sub: ", sub_key)
 
-    local res, err = read_cache.read(reads, conf, request_path(conf, main_key),
-                                     request_timeout(conf), make_request_to_vault,
-                                     conf, "GET", main_key)
+    local res, err = shared_read.read(reads, conf, request_path(conf, main_key),
+                                      request_timeout(conf), make_request_to_vault,
+                                      conf, "GET", main_key)
     if not res then
         return nil, "failed to retrtive data from vault kv engine: " .. err
     end

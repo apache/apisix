@@ -21,7 +21,7 @@ require("resty.aws.config") -- to read env vars before initing aws module
 local core = require("apisix.core")
 local http = require("resty.http")
 local aws = require("resty.aws")
-local read_cache = require("apisix.utils.secret-read-cache")
+local shared_read = require("apisix.utils.secret-shared-read")
 local aws_instance
 
 local sub = core.string.sub
@@ -116,14 +116,14 @@ local function make_request_to_aws(conf, key)
         return nil, "no SecretString in secret: " .. key
     end
 
-    return res.body.SecretString, nil, true
+    return res.body.SecretString
 end
 
 
 -- returns the secret, or nil, the error and whether the secret does not exist
 local function read_secret(conf, reads, secret_id)
-    return read_cache.read(reads, conf, secret_id, REQUEST_TIMEOUT,
-                           make_request_to_aws, conf, secret_id)
+    return shared_read.read(reads, conf, secret_id, REQUEST_TIMEOUT,
+                            make_request_to_aws, conf, secret_id)
 end
 
 

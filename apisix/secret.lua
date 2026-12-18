@@ -252,11 +252,9 @@ local secrets_cache = new_lrucache()
 local ssl_material_cache = new_lrucache()
 
 
--- Returns a context for one resolution, see read_container. With `fresh` set,
--- each container is read from its secret manager: the reads neither use the
--- short-lived cache of the secret managers nor join a read in flight.
-function _M.new_read_context(fresh)
-    return {confs = {}, containers = {}, fresh = fresh}
+-- Returns a context for one resolution, see read_container.
+function _M.new_read_context()
+    return {confs = {}, containers = {}}
 end
 
 
@@ -277,7 +275,7 @@ local function fetch(uri, use_cache, reads)
     end
 
     if not use_cache then
-        return fetch_by_uri(uri, reads or _M.new_read_context(true))
+        return fetch_by_uri(uri, reads)
     end
 
     -- pass the secrets conf_version so the cache re-resolves when /secrets changes
@@ -311,16 +309,16 @@ local function retrieve_refs(refs, use_cache, skip, reads)
     return refs
 end
 
--- Without `use_cache`, every reference is read from its secret manager. Several
--- calls can then share one fresh read context, see new_read_context, so that
--- each container is read once for all of them.
+-- Without `use_cache`, every reference is read from its secret manager, each
+-- container once in `reads`. Several calls can share one read context, see
+-- new_read_context, so that each container is read once for all of them.
 function _M.fetch_secrets(refs, use_cache, reads)
     if not refs or type(refs) ~= "table" then
         return nil
     end
 
     if not use_cache and not reads then
-        reads = _M.new_read_context(true)
+        reads = _M.new_read_context()
     end
 
     local new_refs = core.table.deepcopy(refs)

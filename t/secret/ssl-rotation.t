@@ -172,8 +172,7 @@ apisix:
             ngx.sleep(0.5)
 
             local failed = 0
-            -- past the 10 seconds the reads of the secret manager are cached
-            local deadline = ngx.now() + 11.5
+            local deadline = ngx.now() + 3.5
             while ngx.now() < deadline do
                 local sock = ngx.socket.tcp()
                 sock:settimeout(2000)
@@ -198,7 +197,6 @@ failed handshakes: 0
 rotated: true
 --- error_log
 successfully refresh stale obj for key
---- timeout: 15
 
 
 
@@ -251,8 +249,7 @@ apisix:
             ngx.sleep(0.5)
 
             local failed = 0
-            -- past the 10 seconds the reads of the secret manager are cached
-            local deadline = ngx.now() + 11.5
+            local deadline = ngx.now() + 3.5
             while ngx.now() < deadline do
                 local res = http.new():request_uri("http://127.0.0.1:" .. ngx.var.server_port
                                                    .. "/client_dn")
@@ -271,7 +268,6 @@ failed requests: 0
 rotated: true
 --- error_log
 successfully refresh stale obj for key
---- timeout: 15
 
 
 
@@ -556,17 +552,10 @@ vault/missing
             -- wait for the secret config to sync
             ngx.sleep(0.5)
 
-            -- every read misses the cache of the secret manager, so only
-            -- secret.read_container keeps the reads of one resolution together
-            local lrucache = require("resty.lrucache")
-            local lru_get = lrucache.get
-            lrucache.get = function() return nil end
-
             local conf, err = require("apisix.secret").fetch_ssl_secrets({
                 cert = "$secret://vault/pair/pair/cert",
                 key = "$secret://vault/pair/pair//key",
             })
-            lrucache.get = lru_get
             if not conf then
                 return ngx.say("failed to fetch: ", err)
             end
@@ -616,8 +605,7 @@ apisix:
             ngx.say("before the secret manager fails: ", handshake())
 
             dict:set("fail", true)
-            -- past the 10 seconds the reads of the secret manager are cached
-            ngx.sleep(11)
+            ngx.sleep(1.5)
             ngx.say("on the stale entry: ", handshake())
             ngx.sleep(1.5)
             ngx.say("after a failed refresh: ", handshake())
@@ -629,7 +617,6 @@ on the stale entry: true
 after a failed refresh: true
 --- error_log
 failed to refresh stale obj for key
---- timeout: 20
 
 
 
