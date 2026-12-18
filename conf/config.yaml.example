@@ -225,11 +225,6 @@ apisix:
       count: 512        # Cache size
       neg_ttl: 60       # Negative cache TTL
       neg_count: 512    # Negative cache size
-      serve_stale_on_change: true  # When the secret object a cached reference points to
-                                   # changes, keep serving the cached value while it is
-                                   # re-resolved in the background, instead of re-fetching
-                                   # it synchronously in every request. If the re-resolution
-                                   # fails, the cached value is dropped.
     consumer:
       count: 4096       # Size of each per-worker cache of Consumer and Credential authentication
                         # entries. Set it above the number of entries that carry auth plugins.

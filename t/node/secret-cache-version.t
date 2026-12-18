@@ -33,20 +33,12 @@ add_block_preprocessor(sub {
         type = "object",
         properties = {
             prefix = {type = "string"},
-            delay = {type = "number"},
-            fail = {type = "boolean"},
         },
         required = {"prefix"},
     }
 
     function mock.get(conf, key)
         mock.calls = mock.calls + 1
-        if conf.delay then
-            ngx.sleep(conf.delay)
-        end
-        if conf.fail then
-            return nil, "mock secret manager failure"
-        end
         return conf.prefix .. key
     end
 
@@ -146,318 +138,115 @@ v1-jack calls=1
 
 
 
-=== TEST 2: writing a secret object again with the same content keeps the cache
+=== TEST 2: changing a secret object re-resolves only the references to it
 --- config
     location /t {
         content_by_lua_block {
             local secret = require("apisix.secret")
             local mock = require("apisix.secret.mock")
 
-            mock.put("mock/1", [[{"prefix": "v1-"}]])
+            mock.put("mock/1", [[{"prefix": "a-"}]])
+            mock.put("mock/2", [[{"prefix": "b-"}]])
 
-            local ref = {key = "$secret://mock/1/jack"}
-            ngx.say(secret.fetch_secrets(ref, true).key, " calls=", mock.calls)
-
-            -- e.g. a deployment that re-applies every resource
-            mock.put("mock/1", [[{"prefix": "v1-"}]])
-
-            ngx.say(secret.fetch_secrets(ref, true).key, " calls=", mock.calls)
-        }
-    }
---- response_body
-v1-jack calls=1
-v1-jack calls=1
-
-
-
-=== TEST 3: a changed secret object is re-resolved in the background
---- config
-    location /t {
-        content_by_lua_block {
-            local secret = require("apisix.secret")
-            local mock = require("apisix.secret.mock")
-
-            mock.put("mock/1", [[{"prefix": "v1-"}]])
-
-            local ref = {key = "$secret://mock/1/jack"}
-            ngx.say(secret.fetch_secrets(ref, true).key, " calls=", mock.calls)
-
-            mock.put("mock/1", [[{"prefix": "v2-"}]])
-
-            -- the request is not blocked on the secret manager
-            ngx.say(secret.fetch_secrets(ref, true).key, " calls=", mock.calls)
-
-            -- the stale refresh timer runs every second
-            ngx.sleep(1.5)
-            ngx.say(secret.fetch_secrets(ref, true).key, " calls=", mock.calls)
-        }
-    }
---- response_body
-v1-jack calls=1
-v1-jack calls=1
-v2-jack calls=2
---- timeout: 10
-
-
-
-=== TEST 4: changing a secret object does not re-resolve references to other objects
---- config
-    location /t {
-        content_by_lua_block {
-            local secret = require("apisix.secret")
-            local mock = require("apisix.secret.mock")
-
-            mock.put("mock/1", [[{"prefix": "a1-"}]])
-            mock.put("mock/2", [[{"prefix": "b1-"}]])
-
-            local ref = {
-                a = "$secret://mock/1/jack",
-                b = "$secret://mock/2/jack",
-            }
-            local res = secret.fetch_secrets(ref, true)
-            ngx.say(res.a, " ", res.b, " calls=", mock.calls)
-
-            mock.put("mock/1", [[{"prefix": "a2-"}]])
-
-            res = secret.fetch_secrets({b = ref.b}, true)
-            ngx.say(res.b, " calls=", mock.calls)
-        }
-    }
---- response_body
-a1-jack b1-jack calls=2
-b1-jack calls=2
-
-
-
-=== TEST 5: a deleted secret object stops resolving, a re-created one is fetched again
---- config
-    location /t {
-        content_by_lua_block {
-            local secret = require("apisix.secret")
-            local mock = require("apisix.secret.mock")
-
-            mock.put("mock/1", [[{"prefix": "v1-"}]])
-
-            local ref = {key = "$secret://mock/1/jack"}
-            ngx.say(secret.fetch_secrets(ref, true).key)
-
-            mock.delete("mock/1")
-            ngx.say(secret.fetch_secrets(ref, true).key)
-
-            -- the value cached before the deletion must not come back
-            mock.put("mock/1", [[{"prefix": "v2-"}]])
-            ngx.say(secret.fetch_secrets(ref, true).key, " calls=", mock.calls)
-        }
-    }
---- response_body
-v1-jack
-$secret://mock/1/jack
-v2-jack calls=2
---- error_log
-failed to resolve secret reference: $secret://mock/1/jack, field: key, err: no secret conf
-
-
-
-=== TEST 6: a failed background refresh stops serving the old value
---- config
-    location /t {
-        content_by_lua_block {
-            local secret = require("apisix.secret")
-            local mock = require("apisix.secret.mock")
-
-            mock.put("mock/1", [[{"prefix": "v1-"}]])
-
-            local ref = {key = "$secret://mock/1/jack"}
-            ngx.say(secret.fetch_secrets(ref, true).key)
-
-            mock.put("mock/1", [[{"prefix": "v1-", "fail": true}]])
-            ngx.say(secret.fetch_secrets(ref, true).key)
-
-            ngx.sleep(1.5)
-            ngx.say(secret.fetch_secrets(ref, true).key)
-        }
-    }
---- response_body
-v1-jack
-v1-jack
-$secret://mock/1/jack
---- error_log
-failed to refresh stale obj for key $secret://mock/1/jack: mock secret manager failure
-failed to resolve secret reference: $secret://mock/1/jack, field: key, err: mock secret manager failure
---- timeout: 10
-
-
-
-=== TEST 7: concurrent requests that miss the cache share one call to the secret manager
---- config
-    location /t {
-        content_by_lua_block {
-            local secret = require("apisix.secret")
-            local mock = require("apisix.secret.mock")
-
-            mock.put("mock/1", [[{"prefix": "v1-", "delay": 0.3}]])
-
-            local threads = {}
-            for i = 1, 5 do
-                threads[i] = ngx.thread.spawn(function ()
-                    return secret.fetch_secrets({key = "$secret://mock/1/jack"}, true).key
-                end)
+            local function show(step)
+                local start = mock.calls
+                local one = secret.fetch_secrets({key = "$secret://mock/1/jack"}, true).key
+                local two = secret.fetch_secrets({key = "$secret://mock/2/rose"}, true).key
+                ngx.say(step, ": ", one, " ", two, " calls=", mock.calls - start)
             end
-            for i = 1, 5 do
-                local _, val = ngx.thread.wait(threads[i])
-                ngx.say(val)
-            end
-            ngx.say("calls=", mock.calls)
+
+            show("first")
+            show("cached")
+
+            -- adding a third secret object does not touch the other references
+            mock.put("mock/3", [[{"prefix": "c-"}]])
+            show("other object added")
+
+            -- changing mock/2 only re-resolves the reference to mock/2
+            mock.put("mock/2", [[{"prefix": "b2-"}]])
+            show("mock/2 changed")
+            show("cached again")
         }
     }
 --- response_body
-v1-jack
-v1-jack
-v1-jack
-v1-jack
-v1-jack
-calls=1
+first: a-jack b-rose calls=2
+cached: a-jack b-rose calls=0
+other object added: a-jack b-rose calls=0
+mock/2 changed: a-jack b2-rose calls=1
+cached again: a-jack b2-rose calls=0
 
 
 
-=== TEST 8: serve_stale_on_change: false re-resolves a changed object in the request
---- yaml_config
-apisix:
-  lru:
-    secret:
-      serve_stale_on_change: false
+=== TEST 3: a deleted secret object stops resolving, a re-created one is fetched again
 --- config
     location /t {
         content_by_lua_block {
             local secret = require("apisix.secret")
             local mock = require("apisix.secret.mock")
 
-            mock.put("mock/1", [[{"prefix": "v1-"}]])
+            local ref = "$secret://mock/2/rose"
+            ngx.say("before: ", secret.fetch_secrets({key = ref}, true).key)
 
-            local ref = {key = "$secret://mock/1/jack"}
-            ngx.say(secret.fetch_secrets(ref, true).key, " calls=", mock.calls)
+            mock.delete("mock/2")
+            ngx.say("deleted: ", secret.fetch_secrets({key = ref}, true).key)
 
-            mock.put("mock/1", [[{"prefix": "v1-"}]])
-            ngx.say(secret.fetch_secrets(ref, true).key, " calls=", mock.calls)
-
-            mock.put("mock/1", [[{"prefix": "v2-"}]])
-            ngx.say(secret.fetch_secrets(ref, true).key, " calls=", mock.calls)
+            mock.put("mock/2", [[{"prefix": "b3-"}]])
+            ngx.say("re-created: ", secret.fetch_secrets({key = ref}, true).key)
         }
     }
 --- response_body
-v1-jack calls=1
-v1-jack calls=1
-v2-jack calls=2
+before: b2-rose
+deleted: $secret://mock/2/rose
+re-created: b3-rose
+--- error_log
+failed to resolve secret reference
 
 
 
-=== TEST 9: the version ignores id, timestamps and key order
+=== TEST 4: the version of several references covers every secret object involved
 --- config
     location /t {
         content_by_lua_block {
             local secret = require("apisix.secret")
-            local c = secret._canonical
+            local core = require("apisix.core")
 
-            ngx.say(c({id = "mock/1", prefix = "a", update_time = 1, n = {x = 1, y = 2}})
-                    == c({n = {y = 2, x = 1}, prefix = "a", create_time = 2}))
-            ngx.say(c({prefix = "a"}) == c({prefix = "b"}))
-            ngx.say(c({prefix = "a", n = {id = 1}}) == c({prefix = "a", n = {id = 2}}))
-            ngx.say(c({prefix = "1"}) == c({prefix = 1}))
+            local secrets = core.config.fetch_created_obj("/secrets")
+            local idx1 = secrets:get("mock/1").modifiedIndex
+            local idx2 = secrets:get("mock/2").modifiedIndex
+
+            ngx.say(secret._ref_version("$secret://mock/1/jack") == "mock/1#" .. idx1)
+
+            -- sorted and joined whatever the order of the references, each object once
+            local ver = secret._refs_version({
+                "$secret://mock/2/cert", "$secret://mock/1/key", "$secret://mock/2/key",
+            })
+            ngx.say(ver == "mock/1#" .. idx1 .. ",mock/2#" .. idx2)
+
+            -- a reference to a missing object falls back to the collection version
+            ngx.say(secret._refs_version({"$secret://mock/1/key", "$secret://mock/9/key"})
+                    == secrets.conf_version)
         }
     }
 --- response_body
 true
-false
-false
-false
+true
+true
 
 
 
-=== TEST 10: set up a consumer that uses a secret reference
---- config
-    location /t {
-        content_by_lua_block {
-            local t = require("lib.test_admin").test
-            local mock = require("apisix.secret.mock")
-
-            mock.put("mock/1", [[{"prefix": "key-"}]])
-
-            local code, body = t('/apisix/admin/consumers', ngx.HTTP_PUT, [[{
-                "username": "jack",
-                "plugins": {"key-auth": {"key": "$secret://mock/1/jack"}}
-            }]])
-            if code >= 300 then
-                ngx.status = code
-                return ngx.say(body)
-            end
-
-            code, body = t('/apisix/admin/routes/1', ngx.HTTP_PUT, [[{
-                "uri": "/hello",
-                "plugins": {"key-auth": {}},
-                "upstream": {"nodes": {"127.0.0.1:1980": 1}, "type": "roundrobin"}
-            }]])
-            if code >= 300 then
-                ngx.status = code
-                return ngx.say(body)
-            end
-            ngx.say("passed")
-        }
-    }
---- response_body
-passed
-
-
-
-=== TEST 11: rebuilding a consumer uses the secret cache
---- config
-    location /t {
-        content_by_lua_block {
-            local t = require("lib.test_admin").test
-            local http = require("resty.http")
-            local mock = require("apisix.secret.mock")
-
-            local function hit()
-                local httpc = http.new()
-                local res, err = httpc:request_uri("http://127.0.0.1:" .. ngx.var.server_port
-                                                   .. "/hello", {headers = {apikey = "key-jack"}})
-                if not res then
-                    return err
-                end
-                return res.status
-            end
-
-            ngx.say(hit(), " calls=", mock.calls)
-
-            -- re-apply the consumer as it is: the consumer is rebuilt
-            local code, body = t('/apisix/admin/consumers', ngx.HTTP_PUT, [[{
-                "username": "jack",
-                "plugins": {"key-auth": {"key": "$secret://mock/1/jack"}}
-            }]])
-            if code >= 300 then
-                ngx.status = code
-                return ngx.say(body)
-            end
-            ngx.sleep(0.5)
-
-            ngx.say(hit(), " calls=", mock.calls)
-        }
-    }
---- response_body
-200 calls=1
-200 calls=1
-
-
-
-=== TEST 12: ssl material is kept when its secret object is written again unchanged
+=== TEST 5: ssl material is fetched again only when one of its secret objects changes
 --- config
     location /t {
         content_by_lua_block {
             local secret = require("apisix.secret")
             local mock = require("apisix.secret.mock")
 
+            mock.put("mock/ssl1", [[{"prefix": "c1-"}]])
+            mock.put("mock/ssl2", [[{"prefix": "k1-"}]])
+
             local ssl = {
                 cert = "$secret://mock/ssl1/cert",
-                key = "$secret://mock/ssl1/key",
+                key = "$secret://mock/ssl2/key",
             }
             local function show(step)
                 local start = mock.calls
@@ -469,42 +258,36 @@ passed
                 ngx.say(step, ": ", conf.cert, " ", conf.key, " calls=", mock.calls - start)
             end
 
-            mock.put("mock/ssl1", [[{"prefix": "v1-"}]])
             show("first")
             show("cached")
 
-            -- the same content again, as a reload of apisix.yaml does
-            mock.put("mock/ssl1", [[{"prefix": "v1-"}]])
-            show("same content")
+            -- an unrelated secret object does not touch the ssl material
+            mock.put("mock/1", [[{"prefix": "a2-"}]])
+            show("unrelated object changed")
 
-            -- a changed object is fetched again in the next handshake
-            mock.put("mock/ssl1", [[{"prefix": "v2-"}]])
-            show("changed")
+            -- a change to either object fetches the cert and key again, together
+            mock.put("mock/ssl2", [[{"prefix": "k2-"}]])
+            show("key object changed")
             show("cached again")
-
-            mock.delete("mock/ssl1")
         }
     }
 --- response_body
-first: v1-cert v1-key calls=2
-cached: v1-cert v1-key calls=0
-same content: v1-cert v1-key calls=0
-changed: v2-cert v2-key calls=2
-cached again: v2-cert v2-key calls=0
+first: c1-cert k1-key calls=2
+cached: c1-cert k1-key calls=0
+unrelated object changed: c1-cert k1-key calls=0
+key object changed: c1-cert k2-key calls=2
+cached again: c1-cert k2-key calls=0
 
 
 
-=== TEST 13: clean up
+=== TEST 6: clean up
 --- config
     location /t {
         content_by_lua_block {
-            local t = require("lib.test_admin").test
             local mock = require("apisix.secret.mock")
-
-            t('/apisix/admin/routes/1', ngx.HTTP_DELETE)
-            t('/apisix/admin/consumers/jack', ngx.HTTP_DELETE)
-            mock.delete("mock/1")
-            mock.delete("mock/2")
+            for _, id in ipairs({"mock/1", "mock/2", "mock/3", "mock/ssl1", "mock/ssl2"}) do
+                mock.delete(id)
+            end
             ngx.say("passed")
         }
     }

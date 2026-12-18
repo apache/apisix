@@ -65,35 +65,8 @@ local PLUGIN_ITEMS_COUNT = 8
 local global_lru_fun
 
 
-local function queue_refresh(lru_obj, key, version, item_ttl, drop_on_error,
-                             create_obj_fun, ...)
-    -- update a pending refresh in place: refresh_stale_objs writes
-    -- back only while the pending entry is still the one it ran
-    local pending = stale_obj_pool[lru_obj][key]
-    if pending then
-        -- a refresh to this version is already queued: keep it
-        if drop_on_error and pending.ver == version then
-            return
-        end
-        pending.fn = create_obj_fun
-        pending.args = {...}
-        pending.ver = version
-        pending.ttl = item_ttl
-        pending.drop_on_error = drop_on_error
-    else
-        stale_obj_pool[lru_obj][key] = {
-            fn = create_obj_fun,
-            args = {...},
-            ver = version,
-            ttl = item_ttl,
-            drop_on_error = drop_on_error,
-        }
-    end
-end
-
-
-local function fetch_valid_cache(lru_obj, invalid_stale, refresh_stale, stale_on_ver_change,
-                                 item_ttl, key, version, create_obj_fun, ...)
+local function fetch_valid_cache(lru_obj, invalid_stale, refresh_stale, item_ttl,
+                                 key, version, create_obj_fun, ...)
     local obj, stale_obj = lru_obj:get(key)
     if obj and obj.ver == version then
         return obj
@@ -106,24 +79,23 @@ local function fetch_valid_cache(lru_obj, invalid_stale, refresh_stale, stale_on
         end
 
         if refresh_stale then
-            queue_refresh(lru_obj, key, version, item_ttl, false, create_obj_fun, ...)
+            -- update a pending refresh in place: refresh_stale_objs writes
+            -- back only while the pending entry is still the one it ran
+            local pending = stale_obj_pool[lru_obj][key]
+            if pending then
+                pending.fn = create_obj_fun
+                pending.args = {...}
+                pending.ver = version
+                pending.ttl = item_ttl
+            else
+                stale_obj_pool[lru_obj][key] = {
+                    fn = create_obj_fun,
+                    args = {...},
+                    ver = version,
+                    ttl = item_ttl,
+                }
+            end
             return stale_obj
-        end
-    end
-
-    -- The version changed. With `stale_on_ver_change`, keep serving the value
-    -- we already have and rebuild it in the background, instead of letting
-    -- every concurrent request rebuild it synchronously at the same moment.
-    -- `stale_on_ver_change` is `true`, or `function(old_ver, new_ver)` that
-    -- decides per entry whether the old value may still be served.
-    -- If the rebuild fails, the entry is dropped (see refresh_stale_objs),
-    -- so the next access rebuilds it synchronously and sees the real error.
-    if stale_on_ver_change then
-        local old = obj or stale_obj
-        if old and (stale_on_ver_change == true
-                    or stale_on_ver_change(old.ver, version)) then
-            queue_refresh(lru_obj, key, version, item_ttl, true, create_obj_fun, ...)
-            return old
         end
     end
 
@@ -143,7 +115,6 @@ local function new_lru_fun(opts)
 
     local invalid_stale = opts and opts.invalid_stale
     local refresh_stale = opts and opts.refresh_stale
-    local stale_on_ver_change = opts and opts.stale_on_ver_change
     local serial_creating = opts and opts.serial_creating
     local lru_obj = lru_new(item_count)
 
@@ -176,7 +147,7 @@ local function new_lru_fun(opts)
 
         if not serial_creating or not can_yield_phases[get_phase()] then
             local cache_obj = fetch_valid_cache(lru_obj, invalid_stale, refresh_stale,
-                                stale_on_ver_change, item_ttl, key, version, create_obj_fun, ...)
+                                item_ttl, key, version, create_obj_fun, ...)
             if cache_obj then
                 if access_times then
                     access_times[key] = ngx_now()
@@ -198,8 +169,8 @@ local function new_lru_fun(opts)
             return obj, err
         end
 
-        local cache_obj = fetch_valid_cache(lru_obj, invalid_stale, refresh_stale,
-                            stale_on_ver_change, item_ttl, key, version, create_obj_fun, ...)
+        local cache_obj = fetch_valid_cache(lru_obj, invalid_stale, refresh_stale, item_ttl,
+                            key, version, create_obj_fun, ...)
         if cache_obj then
             if access_times then
                 access_times[key] = ngx_now()
@@ -220,8 +191,8 @@ local function new_lru_fun(opts)
             return nil, "failed to acquire the lock: " .. err
         end
 
-        cache_obj = fetch_valid_cache(lru_obj, invalid_stale, refresh_stale,
-                        stale_on_ver_change, item_ttl, key, version, create_obj_fun, ...)
+        cache_obj = fetch_valid_cache(lru_obj, invalid_stale, refresh_stale, item_ttl,
+                        key, version, create_obj_fun, ...)
         if cache_obj then
             lock:unlock()
             log.info("unlock with key ", key_s)
@@ -320,13 +291,6 @@ local function refresh_stale_objs()
             end
         else
             log.error("failed to refresh stale obj for key ", key, ": ", err)
-            if new_obj.drop_on_error and keys[key] == new_obj then
-                -- the old value was kept only while its replacement was being
-                -- built: stop serving it, so the next access rebuilds it
-                -- synchronously and reports the error to the caller
-                lru_obj:delete(key)
-                keys[key] = nil
-            end
         end
 
         ::continue::

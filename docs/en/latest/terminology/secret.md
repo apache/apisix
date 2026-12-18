@@ -49,7 +49,7 @@ You can use APISIX Secret functions by specifying format variables in the consum
 Secret references (`$secret://...`, `$env://...`, `$ENV://...`) can be used in the following contexts:
 
 - **Plugin configurations**: Any string field in any plugin configuration. Secret references are automatically resolved at runtime in `plugin.filter()` before the plugin executes.
-- **SSL certificates**: The `cert`, `key`, `certs`, and `keys` fields in SSL resources. Secret references are resolved during TLS handshake, including stream (L4) TLS mode. The certificates and keys of an SSL resource are fetched, cached and refreshed together, so a handshake never pairs a certificate with a key from another version of the secret. Keep a certificate and its key in the same secret (the same Vault path, or the same AWS or GCP secret) so that both are read in one request when the secret is rotated. If any of them cannot be resolved when a handshake fetches them, the TLS handshake fails, and the failure is cached for `apisix.lru.secret.neg_ttl` (60 seconds by default). Once fetched, they are refreshed in the background when their cache TTL expires, and handshakes keep using the previous certificates and keys while a background refresh fails. A change to the content of a `/secrets` resource they reference, or the eviction of the cached entry, makes the next handshake fetch them again (writing a resource again with the same content does not), so that handshake fails if they cannot be resolved at that moment.
+- **SSL certificates**: The `cert`, `key`, `certs`, and `keys` fields in SSL resources. Secret references are resolved during TLS handshake, including stream (L4) TLS mode. The certificates and keys of an SSL resource are fetched, cached and refreshed together, so a handshake never pairs a certificate with a key from another version of the secret. Keep a certificate and its key in the same secret (the same Vault path, or the same AWS or GCP secret) so that both are read in one request when the secret is rotated. If any of them cannot be resolved when a handshake fetches them, the TLS handshake fails, and the failure is cached for `apisix.lru.secret.neg_ttl` (60 seconds by default). Once fetched, they are refreshed in the background when their cache TTL expires, and handshakes keep using the previous certificates and keys while a background refresh fails. A change to a `/secrets` resource they reference, or the eviction of the cached entry, makes the next handshake fetch them again, so that handshake fails if they cannot be resolved at that moment.
 - **Consumer auth configurations**: Any string field in a Consumer or Credential authentication plugin configuration. APISIX skips an entry if a reference in its authentication configuration cannot be resolved.
 
 For `key-auth` (`key`), `basic-auth` (`username`), `hmac-auth` (`key_id`), and `jwt-auth` (`key`), APISIX indexes literal lookup keys. For example, when all `basic-auth` usernames are literal, APISIX looks up the username first and resolves the matching password through the Secret cache. An unknown username does not trigger a password lookup. If any lookup key for a plugin is a Secret reference, APISIX resolves references when building that plugin's full lookup table.
@@ -72,27 +72,7 @@ When a reference cannot be resolved, the resolver keeps the literal reference st
 
 ### Caching
 
-Resolved secret references are cached in each worker, and the cache is tuned with `apisix.lru.secret` in `config.yaml`:
-
-```yaml
-apisix:
-  lru:
-    secret:
-      ttl: 300                     # seconds; an expired value is still served while it is refreshed in the background
-      count: 512                   # cached references per worker
-      neg_ttl: 60                  # seconds a failed lookup is cached
-      neg_count: 512
-      serve_stale_on_change: true
-```
-
-A cached value of `$secret://<manager>/<id>/<key>` is tied to the content of the secret object `<manager>/<id>`:
-
-- Writing a secret object again with the same content (for example, a deployment that re-applies every resource, or a reload of `apisix.yaml` in standalone mode) keeps the cached values.
-- Changing a secret object re-resolves only the references to that object. With `serve_stale_on_change: true` (the default), the cached value is served while the new one is fetched in the background; if the fetch fails, the cached value is dropped and the next request gets the error. Set it to `false` to fetch the new value in the request.
-- Deleting a secret object stops its references from resolving immediately.
-- Requests of one worker that need the same uncached reference at the same time share one call to the secret manager.
-
-Consumer credentials use the same cache. Set `count` above the number of distinct references in use (for example, one per consumer), or references are evicted and fetched again.
+Resolved references are cached in each worker (see `apisix.lru.secret` in `config.yaml`). A cached `$secret://` reference depends on the secret resource it points to (`<manager>/<id>`) and its `modifiedIndex`: updating or deleting a secret resource re-resolves only the references to that resource, and adding a secret resource does not touch the cached references. An update is treated as a change even if the content is the same. In file-driven standalone mode, an item without an explicit `modifiedIndex` gets a new one on every reload of `apisix.yaml`, so its references are resolved again after each reload.
 
 ## Use environment variables to manage secrets
 
