@@ -379,6 +379,7 @@ properties:
                   - CONNECT
                   - TRACE
                   - PURGE
+                  - QUERY
                 type: string
               http_path:
                 default: /
@@ -653,6 +654,7 @@ properties:
         - CONNECT
         - TRACE
         - PURGE
+        - QUERY
       type: string
       description: HTTP method
     type: array

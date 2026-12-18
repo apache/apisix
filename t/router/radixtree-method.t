@@ -111,3 +111,52 @@ passed
 --- request
 PURGE /hello
 --- error_code: 200
+
+
+
+=== TEST 5: set route with QUERY method
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+            local code, body = t('/apisix/admin/routes/1',
+                 ngx.HTTP_PUT,
+                 [[{
+                        "methods": ["QUERY"],
+                        "upstream": {
+                            "nodes": {
+                                "127.0.0.1:1980": 1
+                            },
+                            "type": "roundrobin"
+                        },
+                        "uri": "/hello"
+                }]]
+                )
+
+            if code >= 300 then
+                ngx.status = code
+            end
+            ngx.say(body)
+        }
+    }
+--- response_body
+passed
+
+
+
+=== TEST 6: route match QUERY method
+--- request
+QUERY /hello
+{"q":"apisix"}
+--- more_headers
+Content-Type: application/json
+--- error_code: 200
+--- response_body
+hello world
+
+
+
+=== TEST 7: route mismatch GET method
+--- request
+GET /hello
+--- error_code: 404

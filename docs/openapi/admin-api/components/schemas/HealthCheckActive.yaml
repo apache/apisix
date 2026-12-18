@@ -28,6 +28,7 @@ properties:
       - CONNECT
       - TRACE
       - PURGE
+      - QUERY
     type: string
   port:
     maximum: 65535

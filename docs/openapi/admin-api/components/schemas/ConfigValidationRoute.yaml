@@ -140,6 +140,7 @@ properties:
         - CONNECT
         - TRACE
         - PURGE
+        - QUERY
       type: string
     uniqueItems: true
     type: array
