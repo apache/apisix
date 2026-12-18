@@ -530,6 +530,8 @@ reload_lists "prometheus" "ip-restriction"
 for i in 1 2; do
     wait_tickets $i https_port no
     wait_tickets $i tls_port no
+    # every worker, not only the one that served the handshake
+    wait_status $i off
 done
 expect_eq "$(handshake "$(https_port 2)" 1.2 "$hot_sess.3" "$hot_sess")" New \
           "a session once no list has the plugin"
@@ -539,6 +541,7 @@ reload_lists "prometheus ssl-session-ticket" "ip-restriction ssl-session-ticket"
 for i in 1 2; do
     wait_tickets $i https_port yes
     wait_tickets $i tls_port yes
+    wait_status $i ok
 done
 cross_all 1 2 any "https_port tls_port"
 echo "passed: hot reload of the plugin lists"

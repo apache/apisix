@@ -363,10 +363,10 @@ failed to apply the TLS session ticket keys: context 1: failed: injected
 
 
 
-=== TEST 10: a handshake that waits in the ClientHello follows a switch made meanwhile
-The connection is created while the context issues tickets; the keys are
-gone before its ClientHello is processed: it issues no ticket. Only the
-handshakes apply the target here, the timer of the worker does not run.
+=== TEST 10: a handshake that waits in the ClientHello issues no ticket once the keys are gone
+The connection is created while the context issues tickets and keeps that
+option; the keys are gone before its ClientHello is processed: it issues no
+ticket. The timer of the worker does not run, the test applies the target.
 --- extra_init_worker_by_lua
     local h = require("lib.ssl_session_ticket")
     require("apisix.timers").unregister_timer("ssl#session_ticket")
@@ -380,8 +380,10 @@ handshakes apply the target here, the timer of the worker does not run.
         lua_ssl_protocols TLSv1.2;
         content_by_lua_block {
             local h = require("lib.ssl_session_ticket")
+            local consumer = require("apisix.ssl.session_ticket")
             h.put_keys(8)
             h.wait_state(function(s) return #s.keys == 1 and s.keys[1] == h.key(8) end)
+            assert(consumer.reconcile())
             local r = assert(h.connect(1994, {http = true}))
             ngx.say("before: tickets=", r.tickets, " key 8: ", r.ticket == h.name(8))
 
@@ -390,6 +392,7 @@ handshakes apply the target here, the timer of the worker does not run.
             ngx.say("held: ", h.wait_held())
             h.put_keys()
             h.wait_state(function(s) return s.state == "empty" end)
+            assert(consumer.reconcile())
             h.hold(false)
 
             local ok, res = ngx.thread.wait(th)
@@ -399,7 +402,7 @@ handshakes apply the target here, the timer of the worker does not run.
 --- response_body
 before: tickets=on key 8: true
 held: true
-after: true tickets=off ticket=nil
+after: true tickets=on ticket=nil
 --- timeout: 15
 
 
