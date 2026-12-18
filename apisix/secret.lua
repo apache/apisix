@@ -208,11 +208,7 @@ function _M.read_container(reads, conf, key, read, ...)
     local res = containers[key]
     if not res then
         res = {read(...)}
-        -- a fresh context keeps only what the secret manager may cache, so one
-        -- failed read does not fail every reference resolved after it
-        if not reads.fresh or res[3] then
-            containers[key] = res
-        end
+        containers[key] = res
     end
     return res[1], res[2], res[3]
 end
@@ -258,8 +254,7 @@ local ssl_material_cache = new_lrucache()
 
 -- Returns a context for one resolution, see read_container. With `fresh` set,
 -- each container is read from its secret manager: the reads neither use the
--- short-lived cache of the secret managers nor join a read in flight, and a
--- read that fails is not remembered, so the next reference reads again.
+-- short-lived cache of the secret managers nor join a read in flight.
 function _M.new_read_context(fresh)
     return {confs = {}, containers = {}, fresh = fresh}
 end
