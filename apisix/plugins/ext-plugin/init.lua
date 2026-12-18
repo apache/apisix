@@ -69,7 +69,7 @@ local ngx = ngx
 
 
 local events_list
-local exclude_resp_header = {
+local default_exclude_resp_header = {
     ["connection"] = true,
     ["content-length"] = true,
     ["transfer-encoding"] = true,
@@ -81,6 +81,19 @@ local exclude_resp_header = {
     ["content-location"] = true,
     ["content-language"] = true,
 }
+
+local function get_exclude_resp_header()
+    local plugin = require("apisix.plugin")
+    local attr = plugin.plugin_attr("ext-plugin-post-resp")
+    if attr and type(attr.exclude_resp_header) == "table" then
+        local excluded = {}
+        for _, h in ipairs(attr.exclude_resp_header) do
+            excluded[str_lower(h)] = true
+        end
+        return excluded
+    end
+    return default_exclude_resp_header
+end
 
 local function new_lrucache()
     return core.lrucache.new({
@@ -808,8 +821,9 @@ local rpc_handlers = {
             end
         else
             -- Filter out origin headeres
+            local excluded_headers = get_exclude_resp_header()
             for k, v in pairs(res.headers) do
-                if not exclude_resp_header[str_lower(k)] then
+                if not excluded_headers[str_lower(k)] then
                     core.response.set_header(k, v)
                 end
             end
