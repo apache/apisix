@@ -692,6 +692,7 @@ function _M.parse_streaming_response(self, ctx, res, target_proto, converter, co
 
         for _, event in ipairs(events) do
             -- Target protocol parses the provider's SSE format
+            -- `parsed` may be a shared table (e.g. SKIP_RESULT); never mutate it.
             local parsed = target_proto.parse_sse_event(event, ctx, sse_state)
             if target_proto.is_error_event
                and target_proto.is_error_event(event, parsed and parsed.data) then

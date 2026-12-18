@@ -1157,3 +1157,55 @@ Content-Type: application/json
 --- error_log
 failed to send request to AI service
 attempt to index
+
+
+
+=== TEST 31: SSE parsing handles blank data, padded JSON and null gaps like ipairs
+--- config
+    location /t {
+        content_by_lua_block {
+            local chat = require("apisix.plugins.ai-protocols.openai-chat")
+            local responses = require("apisix.plugins.ai-protocols.openai-responses")
+
+            for _, data in ipairs({"", " \t\n\v\f\r"}) do
+                assert(chat.parse_sse_event({type = "message", data = data}).type == "skip")
+            end
+
+            local event = {
+                type = "message",
+                data = ' \t\r\n{"choices":[{"delta":{"content":"hello"}}],"usage":null}',
+            }
+            local parsed = chat.parse_sse_event(event)
+            assert(parsed.type == "delta")
+            assert(parsed.texts[1] == "hello")
+            assert(parsed.data.usage == nil)
+            assert(chat.parse_sse_event({type = "message", data = "[DONE]"}).type == "done")
+
+            -- A null leaves a gap; # may report a border before or after it, so use
+            -- a short and a long array. Elements after the gap must be ignored.
+            for _, choices in ipairs({
+                '[{"delta":{"content":"a"}},null,{"delta":{"tool_calls":[{}]}}]',
+                '[{"delta":{"content":"a"}},null,{},{"delta":{"tool_calls":[{}]}}]',
+            }) do
+                parsed = chat.parse_sse_event({type = "message",
+                                               data = '{"choices":' .. choices .. '}'})
+                assert(#parsed.texts == 1 and parsed.texts[1] == "a")
+                assert(parsed.has_tool_call == nil)
+            end
+
+            for _, output in ipairs({
+                '[{"type":"message"},null,{"type":"function_call"}]',
+                '[{"type":"message"},null,{},{"type":"function_call"}]',
+            }) do
+                parsed = responses.parse_sse_event({type = "response.completed",
+                    data = '{"response":{"output":' .. output .. '}}'})
+                assert(parsed.type == "done" and parsed.has_tool_call == nil)
+            end
+
+            ngx.say("passed")
+        }
+    }
+--- response_body
+passed
+--- no_error_log
+failed to decode
