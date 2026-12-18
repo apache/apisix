@@ -179,6 +179,22 @@ if ssl_session_ticket_takeover; then
         printf 'Q\n' | timeout 10 openssl s_client -connect "127.0.0.1:$1" -servername test.com \
             -tls1_2 -sess_in logs/sess 2>&1 | grep -q '^Reused,'
     }
+    # until every worker has applied the keys, as the Control API tells
+    wait_applied() {
+        deadline=$(( $(date +%s) + 20 ))
+        until curl -s --max-time 2 http://127.0.0.1:9090/v1/ssl_session_ticket | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+sys.exit(0 if d.get("status") == "ok" and d.get("fully_applied") is True else 1)' 2> /dev/null
+        do
+            if [ "$(date +%s)" -ge "$deadline" ]; then
+                echo "failed: the workers do not all apply the shared key ($line)"
+                tail -n 30 logs/error.log
+                exit 1
+            fi
+            sleep 0.5
+        done
+    }
 
     for line in "ssl_session_ticket_key $PWD/logs/ticket.key;" "include $PWD/logs/ticket.conf;"; do
         write_conf true
@@ -204,6 +220,7 @@ nginx_config:
                 fi
                 sleep 0.5
             done
+            wait_applied
             if ! resumed $port; then
                 echo "failed: a session of $port does not resume ($line)"
                 exit 1
