@@ -20,11 +20,12 @@
 -- Every worker process applies the target of the neutral state to the SSL
 -- contexts of the business TLS listeners of its subsystem, the ones the nginx
 -- template marks with `apisix_ssl_session_ticket_takeover on`: once when it
--- starts, then every second, and before a handshake whenever the target has
--- changed. Those contexts start with tickets off, and only get them on once a
--- complete non-empty set of keys is installed. When the worker starts to shut
--- down, it turns them all off for good. It reads the neutral state only:
--- never the plugin, its metadata or etcd.
+-- starts, then every second. Those contexts start with tickets off, and only
+-- get them on once a complete non-empty set of keys is installed. A connection
+-- keeps the ticket option its context had when it was created, but its
+-- context issues and accepts no ticket once the keys are removed. When the
+-- worker starts to shut down, it turns them all off for good. It reads the
+-- neutral state only: never the plugin, its metadata or etcd.
 --
 -- @module apisix.ssl.session_ticket
 
@@ -79,10 +80,6 @@ local applied = {
     -- not resolved
     version = nil,
     gate = nil,
-    -- the target last tried, so that a handshake does not retry a failure
-    -- each time
-    tried_version = nil,
-    tried_gate = nil,
     contexts = {},
     error = nil,
     at = nil,
@@ -153,8 +150,6 @@ function _M.reconcile()
                    and #snap.keys > 0)
     end
 
-    applied.tried_version = snap and snap.version
-    applied.tried_gate = snap and snap.gate
     dirty = true
 
     local list, err = ticket.contexts()
@@ -280,28 +275,6 @@ local function on_exit_hook(premature)
     -- revoked meanwhile, and say so until the process is gone.
     applied.exiting = true
     tick()
-end
-
-
---- Called in the ClientHello phase of the business TLS listeners.
---
--- Applies a changed target first, then aligns the options of the current
--- connection with its context: an SSL object copies them only when it is
--- created.
-function _M.client_hello()
-    if not ticket then
-        return
-    end
-
-    if not applied.exiting then
-        local ctl = state.read_control()
-        if ctl and (ctl.version ~= applied.tried_version or ctl.gate ~= applied.tried_gate) then
-            _M.reconcile()
-        end
-    end
-
-    -- "not_marked" for a listener that is not a business one
-    ticket.sync_connection()
 end
 
 
