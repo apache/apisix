@@ -237,13 +237,19 @@ local function map_rebuilt(map_key, generation, complete)
         map_retries[map_key] = retry
     end
 
-    -- a rebuild of an earlier generation, or of one already given a deadline
-    if retry.generation ~= generation or retry.deadline then
+    -- a rebuild of an earlier generation
+    if retry.generation ~= generation then
         return
     end
 
     if complete then
         retry.interval = nil
+        retry.deadline = nil
+        return
+    end
+
+    -- another rebuild of this generation has already set the deadline
+    if retry.deadline then
         return
     end
     retry.interval = retry.interval and min(retry.interval * 2, MAX_RETRY_INTERVAL) or 1

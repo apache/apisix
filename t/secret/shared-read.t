@@ -862,3 +862,77 @@ jack: 200, rose: 200, tom: 200
 --- error_log
 failed to resolve secret reference in consumer auth credential
 --- timeout: 15
+
+
+
+=== TEST 18: vault: a clean rebuild clears a pending retry
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+            local dict = ngx.shared.mock_secrets
+            local path = "/v1/kv/apisix/pair"
+
+            local function put(uri, conf)
+                local code, body = t(uri, ngx.HTTP_PUT, conf)
+                if code >= 300 then
+                    ngx.say(uri, ": ", body)
+                end
+            end
+            put("/apisix/admin/secrets/vault/mock", [[{
+                "uri": "http://127.0.0.1:18300",
+                "prefix": "kv/apisix",
+                "token": "root"
+            }]])
+            for name, field in pairs({jack = "k1", rose = "k2", tom = "k3"}) do
+                put("/apisix/admin/consumers", [[{
+                    "username": "]] .. name .. [[",
+                    "plugins": {"key-auth": {"key": "$secret://vault/mock/pair/]] .. field .. [["}}
+                }]])
+            end
+            put("/apisix/admin/routes/1", [[{
+                "uri": "/hello",
+                "plugins": {"key-auth": {}},
+                "upstream": {"type": "roundrobin", "nodes": {"127.0.0.1:1980": 1}}
+            }]])
+            ngx.sleep(0.5)
+
+            local http = require("resty.http")
+            local function request(key)
+                local res = http.new():request_uri("http://127.0.0.1:" .. ngx.var.server_port
+                                                   .. "/hello", {headers = {apikey = key}})
+                return res.status
+            end
+
+            dict:set("status:" .. path, 500)
+            ngx.say("outage: ", request("v1"))
+
+            -- the reference is fixed before the retry deadline
+            dict:delete("status:" .. path)
+            put("/apisix/admin/consumers", [[{
+                "username": "tom",
+                "plugins": {"key-auth": {"key": "$secret://vault/mock/pair/k3"}}
+            }]])
+            ngx.sleep(0.5)
+            ngx.say("fixed: ", request("v1"))
+
+            -- no rebuild once the deadline of the failed one has passed
+            local secret = require("apisix.secret")
+            local new_read_context = secret.new_read_context
+            local rebuilds = 0
+            secret.new_read_context = function()
+                rebuilds = rebuilds + 1
+                return new_read_context()
+            end
+            ngx.sleep(1)
+            local status = request("v1")
+            secret.new_read_context = new_read_context
+            ngx.say("after the deadline: ", status, ", rebuilds: ", rebuilds)
+        }
+    }
+--- response_body
+outage: 401
+fixed: 200
+after the deadline: 200, rebuilds: 0
+--- error_log
+failed to resolve secret reference in consumer auth credential
