@@ -565,7 +565,7 @@ qr/"upstream_latency":[3-9]\d\d\b/
 
 
 
-=== TEST 22: custom exclude_resp_header via plugin_attr preserves Location
+=== TEST 22: custom exclude_resp_header via plugin_attr preserves upstream headers
 --- extra_yaml_config
 plugin_attr:
     ext-plugin-post-resp:
@@ -577,6 +577,8 @@ plugin_attr:
     location /redirect_backend {
         content_by_lua_block {
             ngx.header["Location"] = "https://example.com/next"
+            ngx.header["WWW-Authenticate"] = "Bearer realm=example"
+            ngx.header["Content-Type"] = "application/json"
             ngx.say("redirecting")
         }
     }
@@ -606,9 +608,13 @@ plugin_attr:
                 "http://127.0.0.1:" .. ngx.var.server_port .. "/go_redirect"
             )
             ngx.say("location=", res and res.headers["Location"] or err)
+            ngx.say("www-authenticate=", res and res.headers["WWW-Authenticate"] or err)
+            ngx.say("content-type=", res and res.headers["Content-Type"] or err)
         }
     }
 --- request
 GET /t
 --- response_body
 location=https://example.com/next
+www-authenticate=Bearer realm=example
+content-type=application/json
