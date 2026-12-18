@@ -253,6 +253,58 @@ local ssl_material_cache = new_lrucache()
 
 
 
+
+-- The cache version of the `$secret://` reference `uri` is the version of
+-- the secret object `<manager>/<confid>` it points to, so a change to one
+-- secret object only re-resolves the references to that object. Other
+-- references (`$env://`), and references whose secret object cannot be found,
+-- use the version of the whole /secrets collection.
+local function object_version(uri)
+    if string.has_prefix(uri, PREFIX) then
+        local opts = parse_secret_uri(uri)
+        if opts then
+            local id = opts.manager .. "/" .. opts.confid
+            local item = secrets and secrets.values and secrets:get(id)
+            if item and item.modifiedIndex then
+                return id .. "#" .. item.modifiedIndex
+            end
+        end
+    end
+    return nil
+end
+
+
+local function collection_version()
+    return secrets and secrets.conf_version or ""
+end
+
+
+local function ref_version(uri)
+    return object_version(uri) or collection_version()
+end
+_M._ref_version = ref_version   -- for test
+
+
+-- The cache version of a value resolved from several references: the
+-- versions of every secret object involved, sorted and joined.
+local function refs_version(uris)
+    local seen, vers = {}, {}
+    for _, uri in ipairs(uris) do
+        local ver = object_version(uri)
+        if not ver then
+            return collection_version()
+        end
+        if not seen[ver] then
+            seen[ver] = true
+            vers[#vers + 1] = ver
+        end
+    end
+    sort(vers)
+    return concat(vers, ",")
+end
+_M._refs_version = refs_version   -- for test
+
+
 local function fetch(uri, use_cache)
     -- do a quick filter to improve retrieval speed
     if byte(uri, 1, 1) ~= byte('$') then
@@ -272,9 +324,7 @@ local function fetch(uri, use_cache)
         return fetch_by_uri(uri)
     end
 
-    -- pass the secrets conf_version so the cache re-resolves when /secrets changes
-    local version = secrets and secrets.conf_version or ""
-    return secrets_cache(uri, version, fetch_by_uri, uri)
+    return secrets_cache(uri, ref_version(uri), fetch_by_uri, uri)
 end
 
 -- `skip`, when given, names top-level fields of `refs` that are left as they are
@@ -381,7 +431,7 @@ function _M.fetch_ssl_secrets(ssl_conf)
     if #uris > 0 then
         -- the same references share one entry whichever ssl object holds them
         sort(uris)
-        local version = secrets and secrets.conf_version or ""
+        local version = refs_version(uris)
         local vals, err = ssl_material_cache(concat(uris, "\0"), version, fetch_all, uris)
         if not vals then
             return nil, err
