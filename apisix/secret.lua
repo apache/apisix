@@ -191,9 +191,11 @@ _M.fetch_by_uri = fetch_by_uri_secret
 -- manager config `conf` with read(...).
 --
 -- `reads` is optional and lives for one resolution, such as the certificates
--- and keys of one ssl object: a container read once in it, whatever the
--- outcome, is not read again, so the fields resolved in it come from the same
--- read.
+-- and keys of one ssl object: a container read successfully in it is not read
+-- again, so the fields resolved in it come from the same read. A failed read is
+-- tried once more by the next field that needs the container, and a second
+-- failure is kept, so an unavailable secret manager costs two reads of each
+-- container.
 function _M.read_container(reads, conf, key, read, ...)
     if not reads then
         return read(...)
@@ -206,8 +208,10 @@ function _M.read_container(reads, conf, key, read, ...)
     end
 
     local res = containers[key]
-    if not res then
+    if not res or (res[1] == nil and not res.retried) then
+        local retried = res ~= nil
         res = {read(...)}
+        res.retried = retried
         containers[key] = res
     end
     return res[1], res[2], res[3]

@@ -42,7 +42,8 @@ _EOC_
 
     # Mock Vault, AWS Secrets Manager and GCP Secret Manager backends that
     # count their reads. A read waits for "delay:<id>" seconds, or for
-    # "delay_once:<id>" seconds the first time, and fails with "status:<id>".
+    # "delay_once:<id>" seconds the first time, and fails with "status:<id>",
+    # or with "status_once:<id>" the first time.
     # The Vault data holds "k6" once it is set, as it was when the read began.
     my $http_config = $block->http_config // <<_EOC_;
     lua_shared_dict mock_secrets 1m;
@@ -144,6 +145,11 @@ _EOC_
         end
         if delay then
             ngx.sleep(delay)
+        end
+        local status = dict:get("status_once:" .. id)
+        if status then
+            dict:delete("status_once:" .. id)
+            return status
         end
         return dict:get("status:" .. id)
     end
@@ -727,3 +733,132 @@ v1
 --- response_body
 jack: 200, rose: 200, reads: 3
 tom: 200, jack: 200, reads: 5
+
+
+
+=== TEST 16: vault: a failed read is read again in the same rebuild, and no consumer is skipped
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+            local dict = ngx.shared.mock_secrets
+            local path = "/v1/kv/apisix/pair"
+
+            local function put(uri, conf)
+                local code, body = t(uri, ngx.HTTP_PUT, conf)
+                if code >= 300 then
+                    ngx.say(uri, ": ", body)
+                end
+            end
+            put("/apisix/admin/secrets/vault/mock", [[{
+                "uri": "http://127.0.0.1:18300",
+                "prefix": "kv/apisix",
+                "token": "root"
+            }]])
+            for name, field in pairs({jack = "k1", rose = "k2", tom = "k3"}) do
+                put("/apisix/admin/consumers", [[{
+                    "username": "]] .. name .. [[",
+                    "plugins": {"key-auth": {"key": "$secret://vault/mock/pair/]] .. field .. [["}}
+                }]])
+            end
+            put("/apisix/admin/routes/1", [[{
+                "uri": "/hello",
+                "plugins": {"key-auth": {}},
+                "upstream": {"type": "roundrobin", "nodes": {"127.0.0.1:1980": 1}}
+            }]])
+            ngx.sleep(0.5)
+
+            local http = require("resty.http")
+            local function request(key)
+                local res = http.new():request_uri("http://127.0.0.1:" .. ngx.var.server_port
+                                                   .. "/hello", {headers = {apikey = key}})
+                return res.status
+            end
+
+            dict:set("status_once:" .. path, 500)
+            ngx.say("jack: ", request("v1"), ", rose: ", request("v2"), ", tom: ", request("v3"))
+            -- the rebuild reads the path twice, then the plugin configuration of
+            -- each consumer found resolves its own reference
+            ngx.say("reads: ", reads(path))
+        }
+    }
+--- response_body
+jack: 200, rose: 200, tom: 200
+reads: 5
+--- error_log
+failed to resolve secret reference: $secret://vault/mock/pair/k1
+
+
+
+=== TEST 17: vault: after an outage, the consumers are found again within the retry backoff
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+            local dict = ngx.shared.mock_secrets
+            local path = "/v1/kv/apisix/pair"
+
+            local function put(uri, conf)
+                local code, body = t(uri, ngx.HTTP_PUT, conf)
+                if code >= 300 then
+                    ngx.say(uri, ": ", body)
+                end
+            end
+            put("/apisix/admin/secrets/vault/mock", [[{
+                "uri": "http://127.0.0.1:18300",
+                "prefix": "kv/apisix",
+                "token": "root"
+            }]])
+            for name, field in pairs({jack = "k1", rose = "k2", tom = "k3"}) do
+                put("/apisix/admin/consumers", [[{
+                    "username": "]] .. name .. [[",
+                    "plugins": {"key-auth": {"key": "$secret://vault/mock/pair/]] .. field .. [["}}
+                }]])
+            end
+            put("/apisix/admin/routes/1", [[{
+                "uri": "/hello",
+                "plugins": {"key-auth": {}},
+                "upstream": {"type": "roundrobin", "nodes": {"127.0.0.1:1980": 1}}
+            }]])
+            ngx.sleep(0.5)
+
+            local http = require("resty.http")
+            local function request(key)
+                local res = http.new():request_uri("http://127.0.0.1:" .. ngx.var.server_port
+                                                   .. "/hello", {headers = {apikey = key}})
+                return res.status
+            end
+
+            dict:set("status:" .. path, 500)
+            local allowed = 0
+            local deadline = ngx.now() + 1.5
+            while ngx.now() < deadline do
+                if request("v1") ~= 401 then
+                    allowed = allowed + 1
+                end
+                ngx.sleep(0.1)
+            end
+            -- two rebuilds, 1 second apart, each reading the path twice
+            ngx.say("outage: allowed: ", allowed, ", reads: ", reads(path))
+
+            dict:delete("status:" .. path)
+            local start = ngx.now()
+            local status = request("v1")
+            while status ~= 200 and ngx.now() < start + 5 do
+                ngx.sleep(0.1)
+                status = request("v1")
+            end
+            ngx.update_time()
+            local elapsed = ngx.now() - start
+            -- the next rebuild waits 2 seconds after the second one
+            ngx.say("recovered after the backoff: ", elapsed > 1 and elapsed < 2.5)
+            ngx.say("jack: ", status, ", rose: ", request("v2"), ", tom: ", request("v3"))
+        }
+    }
+--- response_body
+outage: allowed: 0, reads: 4
+recovered after the backoff: true
+jack: 200, rose: 200, tom: 200
+--- error_log
+failed to resolve secret reference in consumer auth credential
+--- timeout: 15

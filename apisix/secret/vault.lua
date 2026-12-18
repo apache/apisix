@@ -91,6 +91,23 @@ local function make_request_to_vault(conf, method, key, data)
     return res.body
 end
 
+
+-- a response that holds no data is a failed read, which is tried again
+local function read_data(conf, main_key)
+    local res, err = make_request_to_vault(conf, "GET", main_key)
+    if not res then
+        return nil, "failed to retrtive data from vault kv engine: " .. err
+    end
+
+    local ret = core.json.decode(res)
+    if not ret or not ret.data then
+        return nil, "failed to decode result, path: " .. main_key
+    end
+
+    return ret.data
+end
+
+
 -- key is the vault kv engine path
 local function get(conf, key, reads)
     core.log.info("fetching data from vault for key: ", key)
@@ -111,19 +128,13 @@ local function get(conf, key, reads)
 
     core.log.info("main: ", main_key, " sub: ", sub_key)
 
-    local res, err = shared_read.read(reads, conf, request_path(conf, main_key),
-                                      request_timeout(conf), make_request_to_vault,
-                                      conf, "GET", main_key)
-    if not res then
-        return nil, "failed to retrtive data from vault kv engine: " .. err
+    local data, err = shared_read.read(reads, conf, request_path(conf, main_key),
+                                       request_timeout(conf), read_data, conf, main_key)
+    if not data then
+        return nil, err
     end
 
-    local ret = core.json.decode(res)
-    if not ret or not ret.data then
-        return nil, "failed to decode result, path: " .. main_key
-    end
-
-    return ret.data[sub_key]
+    return data[sub_key]
 end
 
 _M.get = get
