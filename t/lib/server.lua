@@ -1866,7 +1866,13 @@ function _M.plugin_proxy_rewrite_multi_header()
         else
             ngx.say(key, ": ", v)
         end
-    end
+      end
+end
+
+
+-- echo the HTTP version the upstream request arrived with
+function _M.server_protocol()
+    ngx.say("protocol: ", ngx.var.server_protocol)
 end
 
 
