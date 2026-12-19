@@ -103,6 +103,17 @@ apisix:
     ssl_trusted_certificate: /path/to/certs/ca-certificates.crt       # path of CA certificate used by the etcd server
 ```
 
+When `etcd.tls.verify` is enabled (the default), APISIX also checks that the etcd server certificate matches `etcd.tls.sni`, or the host of the etcd endpoint when `sni` is not set. An IP address is matched against the IP address entries of the certificate's subject alternative names. If the endpoint address is not covered by the certificate, set `sni` to a name the certificate contains:
+
+```yaml title="conf/config.yaml"
+deployment:
+  etcd:
+    host:
+      - "https://127.0.0.1:2379"
+    tls:
+      sni: etcd.example.com       # a name in the etcd server certificate
+```
+
 ## Protect Route
 
 ### Why use it
@@ -213,3 +224,7 @@ This also works in the stream (L4) subsystem: when an upstream uses the `tls`
 scheme and configures `tls.client_cert`/`tls.client_key` (or
 `tls.client_cert_id`), APISIX presents the client certificate while
 establishing the TLS connection to the upstream.
+
+## See Also
+
+- [Post-Quantum Cryptography](./post-quantum-cryptography.md) for hybrid TLS 1.3 key exchange (`X25519MLKEM768`) support in Apache APISIX 3.20.0 and later.

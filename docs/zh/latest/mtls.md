@@ -99,6 +99,17 @@ apisix:
     ssl_trusted_certificate: /path/to/certs/ca-certificates.crt       # path of CA certificate used by the etcd server
 ```
 
+启用 `etcd.tls.verify`（默认启用）时，APISIX 还会检查 etcd server 证书是否与 `etcd.tls.sni` 匹配；未设置 `sni` 时，则与 etcd 地址中的主机名匹配。IP 地址只与证书 subjectAltName 中的 IP 地址条目匹配。如果证书不包含 etcd 地址，请把 `sni` 设置为证书中包含的域名：
+
+```yaml title="conf/config.yaml"
+deployment:
+  etcd:
+    host:
+      - "https://127.0.0.1:2379"
+    tls:
+      sni: etcd.example.com       # a name in the etcd server certificate
+```
+
 ## 保护路由
 
 ### 为什么使用
@@ -203,3 +214,7 @@ curl http://127.0.0.1:9180/apisix/admin/upstreams/1 \
     }
 }'
 ```
+
+## 相关文档
+
+- [后量子密码学](./post-quantum-cryptography.md)：了解 Apache APISIX 3.20.0 及以上版本的 TLS 1.3 混合密钥交换（`X25519MLKEM768`）支持。

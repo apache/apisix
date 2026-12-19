@@ -28,6 +28,7 @@ add_block_preprocessor(sub {
 plugins:
     - public-api
     - batch-requests
+    - ip-restriction
 _EOC_
 
     $block->set_value("extra_yaml_config", $extra_yaml_config);
@@ -1460,3 +1461,131 @@ POST /apisix/batch-requests
 --- error_code: 502
 --- response_body
 {"error_msg":"response body of pipeline request 11 exceeds max_response_body_size_total"}
+
+
+
+=== TEST 43: frame each batch item independently of the chunked outer request
+--- config
+    location = /echo-body {
+        content_by_lua_block {
+            ngx.req.read_body()
+            ngx.print(ngx.var.http_content_length, ":", ngx.req.get_body_data())
+        }
+    }
+--- request eval
+my $body = '{
+    "headers": {"Content-Length": "003", "Connection": "keep-alive"},
+    "pipeline": [
+        {"method": "POST", "path": "/echo-body", "body": "one"},
+        {"method": "POST", "path": "/echo-body", "body": "three",
+         "headers": {"cOnTeNt-LeNgTh": "005"}}
+    ]
+}';
+"POST /apisix/batch-requests\n" . sprintf("%x\r\n%s\r\n0\r\n\r\n", length($body), $body)
+--- more_headers
+Transfer-Encoding: chunked
+--- response_body_like: "body":"3:one".*"body":"5:three"
+
+
+
+=== TEST 44: enforce the destination route's IP allowlist for a chunked batch
+--- yaml_config
+deployment:
+    role: data_plane
+    role_data_plane:
+        config_provider: yaml
+--- apisix_yaml
+routes:
+  - id: batch
+    uri: /apisix/batch-requests
+    plugins:
+      public-api: {}
+  - id: restricted
+    uri: /restricted
+    plugins:
+      ip-restriction:
+        whitelist:
+          - 192.0.2.10
+    upstream:
+      type: roundrobin
+      nodes:
+        "127.0.0.1:1980": 1
+#END
+--- http_config
+set_real_ip_from 127.0.0.1;
+real_ip_header X-Real-IP;
+--- config
+    location = /upstream-hits {
+        content_by_lua_block {
+            ngx.print(ngx.shared.test:get("restricted-hits") or 0)
+        }
+    }
+--- upstream_server_config
+    location = /restricted {
+        content_by_lua_block {
+            assert(ngx.shared.test:incr("restricted-hits", 1, 0))
+            ngx.req.read_body()
+            ngx.print(ngx.req.get_body_data())
+        }
+    }
+--- request eval
+my $body = '{"pipeline":[{"method":"POST","path":"/restricted","body":"hello"}]}';
+my $batch = "POST /apisix/batch-requests\n" . sprintf("%x\r\n%s\r\n0\r\n\r\n", length($body), $body);
+[$batch, "GET /upstream-hits", $batch, "GET /upstream-hits"]
+--- more_headers eval
+[
+    "Transfer-Encoding: chunked\nX-Real-IP: 192.0.2.20",
+    "",
+    "Transfer-Encoding: chunked\nX-Real-IP: 192.0.2.10",
+    ""
+]
+--- error_code eval
+[200, 200, 200, 200]
+--- response_body_like eval
+[qr/"status":403/, qr/^0$/, qr/(?=.*"status":200)(?=.*"body":"hello")/s, qr/^1$/]
+
+
+
+=== TEST 45: do not propagate Expect to generated requests
+--- config
+    location = /t {
+        content_by_lua_block {
+            local json = require("apisix.core").json
+            local t = require("lib.test_admin").test
+
+            for _, source in ipairs({"outer", "batch", "item"}) do
+                local item = {method = "POST", path = "/echo-body", body = "hello"}
+                local batch = {pipeline = {item}, timeout = 500}
+                local headers = {}
+                if source == "outer" then
+                    headers.Expect = "100-continue"
+                elseif source == "batch" then
+                    batch.headers = {Expect = "100-continue"}
+                else
+                    item.headers = {eXpEcT = "100-continue"}
+                end
+
+                local code, message, response = t("/apisix/batch-requests",
+                    ngx.HTTP_POST, batch, nil, headers)
+                if code ~= 200 then
+                    ngx.say(source, ": ", code, " ", message)
+                else
+                    local result = json.decode(response)[1]
+                    ngx.say(source, ": ", result.status, " ", result.body)
+                end
+            end
+        }
+    }
+    location = /echo-body {
+        content_by_lua_block {
+            ngx.req.read_body()
+            ngx.print(ngx.var.http_expect or "no expectation", ": ",
+                      ngx.req.get_body_data())
+        }
+    }
+--- request
+GET /t
+--- response_body
+outer: 200 no expectation: hello
+batch: 200 no expectation: hello
+item: 200 no expectation: hello

@@ -43,14 +43,14 @@ dependencies = {
     "lua-resty-ngxvar = 0.5.2-0",
     "lua-resty-jit-uuid = 0.0.7-2",
     "lua-resty-ksuid = 1.0.1-0",
-    "lua-resty-healthcheck-api7 = 3.2.3-0",
+    "lua-resty-healthcheck-api7 = 3.3.0-0",
     "api7-lua-resty-jwt = 0.2.6-0",
     "lua-resty-hmac-ffi = 0.06-1",
     "lua-resty-cookie = 0.4.1-1",
     "lua-resty-session = 4.2.0-1",
     "lua-resty-openapi-validator = 1.0.6-1",
     "opentracing-openresty = 0.1-0",
-    "lua-resty-radixtree = 2.9.2-0",
+    "lua-resty-radixtree = 2.9.3-0",
     "lua-protobuf = 0.5.3-1",
     "lua-resty-openidc = 1.9.3-1",
     "lua-resty-saml = 0.2.7",
@@ -64,7 +64,7 @@ dependencies = {
     "base64 = 1.5-3",
     "binaryheap = 0.4-1",
     "api7-dkjson = 0.1.1-0",
-    "lua-resty-redis-cluster = 1.3.4-0",
+    "lua-resty-redis-cluster = 1.3.5-0",
     "lua-resty-expr = 1.3.2",
     "graphql = 0.0.2-1",
     "argparse = 0.7.1-1",
@@ -82,13 +82,21 @@ dependencies = {
     "lua-resty-mediador = 0.1.2-1",
     "lua-resty-ldap = 0.3.1-0",
     "lua-resty-t1k = 1.2.1-0",
-    "brotli-ffi = 0.3-1",
+    "lua-resty-brotli = 0.1.0-1",
     "lua-ffi-zlib = 0.6-0",
     "jsonpath = 1.0-1",
     "api7-lua-resty-aws == 2.0.2-1",
     "multipart = 0.5.11-1",
     "luautf8 = 0.2.0-1",
     "api7-lua-rapidjson = 0.7.2-0",
+}
+
+-- lua-resty-coraza-waf ships Linux builds only. luarocks merges a platform
+-- table into the list by index, so the entry goes past the end of it.
+dependencies.platforms = {
+    linux = {
+        [#dependencies + 1] = "lua-resty-coraza-waf = 0.1.0-1",
+    },
 }
 
 build = {

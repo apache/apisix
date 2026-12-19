@@ -44,6 +44,8 @@ The Plugin checks Chat Completions, Responses API, Embeddings, Anthropic Message
 
 See [request protocol detection](./ai-proxy.md#request-protocol-detection) for the detection order and URI requirements. Other non-empty JSON bodies use passthrough and are handled according to `fail_mode` rather than inspected as a supported AI request.
 
+For conversations, the Plugin selects the last original message before filtering by role, unless full history is enabled. For Anthropic Messages, inline document and search result text belongs to the containing message. Tool results have the `tool` role, even when included alongside user text. System prompts can be strings or arrays of text blocks.
+
 For Embeddings requests, the Plugin checks a string `input` or all strings in an `input` array. Batch items are joined with spaces and checked together, regardless of `match_all_conversation_history`. Allow patterns apply to this combined text; a denied pattern anywhere in the batch rejects the request.
 
 When no content is selected for inspection, the request continues upstream. This includes messages excluded by role filtering and Embeddings inputs containing only token IDs, which the Plugin does not decode into text. `fail_mode: "error"` applies to unrecognized protocols; it does not reject recognized requests solely because no text was selected.

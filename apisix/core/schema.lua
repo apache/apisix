@@ -23,6 +23,7 @@ local jsonschema = require('jsonschema')
 local lrucache = require("apisix.core.lrucache")
 local schema_def = require("apisix.schema_def")
 local cached_validator = lrucache.new({count = 1000, ttl = 0})
+local cached_data_validator = lrucache.new({count = 1000, ttl = 0})
 local pcall = pcall
 local require = require
 local error = error
@@ -51,6 +52,16 @@ local function create_validator(schema)
     return nil, res -- error message
 end
 
+
+local function create_data_validator(schema)
+    local ok, res = pcall(jsonschema.generate_validator, schema)
+    if ok then
+        return res
+    end
+
+    return nil, res -- error message
+end
+
 local function get_validator(schema)
     local validator, err = cached_validator(schema, nil,
                                 create_validator, schema)
@@ -71,6 +82,26 @@ function _M.check(schema, json)
     end
 
     return validator(json)
+end
+
+
+---
+-- Validate runtime data such as a request body, headers or token claims.
+-- Values that look like secret references get no special treatment.
+--
+-- @function core.schema.check_data
+-- @tparam table schema The JSON schema.
+-- @param data The data to validate.
+-- @treturn boolean true if valid.
+-- @treturn string|nil The error message if invalid.
+function _M.check_data(schema, data)
+    local validator, err = cached_data_validator(schema, nil,
+                                create_data_validator, schema)
+    if not validator then
+        return false, err
+    end
+
+    return validator(data)
 end
 
 _M.valid = get_validator
