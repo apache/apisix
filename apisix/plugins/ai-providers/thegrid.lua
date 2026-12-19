@@ -39,12 +39,6 @@ return require("apisix.plugins.ai-providers.base").new(
     {
         host = "api.thegrid.ai",
         port = 443,
-        -- The Consumption API validates the request and then answers with a
-        -- documented 307 to its routing layer on the same host, which is where
-        -- inference is actually fulfilled. The transport follows that hop so
-        -- the Plugin observes the real response, and token usage stays visible
-        -- to ai-rate-limiting and to ai-proxy-multi's fallback.
-        follow_redirects = true,
         capabilities = {
             ["openai-chat"]      = {
                 path = "/v1/chat/completions",
