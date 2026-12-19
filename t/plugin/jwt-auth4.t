@@ -593,3 +593,95 @@ routes:
  "hello world\n", "hello world\n", "{\"message\":\"failed to verify jwt\"}\n"]
 --- no_error_log
 lua entry thread aborted
+
+
+
+=== TEST 13: jwt-auth parser.new with non-string input
+--- config
+    location /t {
+        content_by_lua_block {
+            local parser = require("apisix.plugins.jwt-auth.parser")
+            local jwt, err = parser.new(true)
+            ngx.say("bool: ", jwt == nil, ", err: ", err)
+
+            jwt, err = parser.new({ "token" })
+            ngx.say("table: ", jwt == nil, ", err: ", err)
+
+            jwt, err = parser.new(nil)
+            ngx.say("nil: ", jwt == nil, ", err: ", err)
+        }
+    }
+--- response_body
+bool: true, err: token must be a string
+table: true, err: token must be a string
+nil: true, err: token must be a string
+--- no_error_log
+[error]
+
+
+
+=== TEST 14: jwt-auth query with valueless boolean query param or duplicated query param
+--- apisix_yaml
+consumers:
+  - username: jack
+    plugins:
+      jwt-auth:
+        key: user-key
+        secret: my-secret-key
+routes:
+  - id: 1
+    uri: /hello
+    plugins:
+      jwt-auth:
+        query: jwt
+    upstream:
+      type: roundrobin
+      nodes:
+        "127.0.0.1:1980": 1
+#END
+--- config
+    location /t {
+        content_by_lua_block {
+            local parser = require("apisix.plugins.jwt-auth.parser")
+            local valid_token = assert(parser.encode("HS256", "my-secret-key", nil, {key = "user-key"}))
+            local http = require("resty.http")
+            local httpc = http.new()
+            local base_uri = "http://127.0.0.1:" .. ngx.var.server_port .. "/hello"
+
+            -- 1. valueless boolean query parameter (?jwt)
+            local res, err = httpc:request_uri(base_uri .. "?jwt")
+            ngx.say("valueless status: ", res.status)
+            ngx.say("valueless body: ", res.body)
+
+            -- 2. duplicated query parameter (?jwt=valid&jwt=invalid)
+            local res2, err2 = httpc:request_uri(base_uri .. "?jwt=" .. valid_token .. "&jwt=invalid")
+            ngx.say("duplicated status: ", res2.status)
+            ngx.say("duplicated body: ", res2.body)
+
+            -- 3. duplicated query parameter with invalid first (?jwt=invalid&jwt=valid)
+            local res3, err3 = httpc:request_uri(base_uri .. "?jwt=invalid&jwt=" .. valid_token)
+            ngx.say("invalid first status: ", res3.status)
+            ngx.say("invalid first body: ", res3.body)
+
+            -- 4. duplicated query parameter with empty first value and a valid cookie
+            local res4, err4 = httpc:request_uri(base_uri .. "?jwt=&jwt=" .. valid_token, {
+                headers = {
+                    Cookie = "jwt=" .. valid_token,
+                },
+            })
+            ngx.say("empty first status: ", res4.status)
+            ngx.say("empty first body: ", res4.body)
+        }
+    }
+--- response_body
+valueless status: 401
+valueless body: {"message":"Missing JWT token in request"}
+duplicated status: 200
+duplicated body: hello world
+invalid first status: 401
+invalid first body: {"message":"JWT token invalid"}
+empty first status: 401
+empty first body: {"message":"JWT token invalid"}
+--- no_error_log
+[error]
+lua entry thread aborted
