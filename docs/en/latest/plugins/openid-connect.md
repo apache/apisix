@@ -392,7 +392,7 @@ Cookie sessions are stored by the client and cannot normally be invalidated indi
 }
 ```
 
-`revocation_fail_mode` defaults to `open`: a session that cannot be checked is accepted. `closed` rejects it, and the refresh of a session. A login and a logout need the store to be writable in either mode (`503`); a failed logout clears the cookie. In `closed` mode so does the refresh of a session; in `open` mode a refresh that cannot write is skipped and the old cookie is kept. See [Choosing a session mode](#choosing-a-session-mode) for what each mode does. Each worker caches lookups for `revocation_cache_ttl` seconds and store errors for `revocation_error_cache_ttl` seconds; set both to `0` to check Redis on every request. Omit `revocation` to disable revocation.
+`revocation_fail_mode` defaults to `open`, which accepts a session that cannot be checked. `closed` rejects it. Login and logout need a writable store in both modes and return `503` when it is not; a failed logout still clears the cookie. A refresh that cannot write is rejected with `503` in `closed` mode and skipped in `open` mode, which keeps the old cookie. See [Choosing a session mode](#choosing-a-session-mode) for what each mode does. Each worker caches lookups for `revocation_cache_ttl` seconds and store errors for `revocation_error_cache_ttl` seconds; set both to `0` to check Redis on every request. Omit `revocation` to disable revocation.
 
 Each refresh saves the session under a new ID and sends a new cookie. With revocation, a session can be saved only once: the old cookie is readable for `session.stale_ttl` seconds, so concurrent requests keep working, and rejected afterwards. Logout revokes the presented cookie and every cookie saved from it.
 
@@ -412,7 +412,7 @@ By default a cookie session lives in the cookie and needs no Redis. To revoke se
 | Login, Redis unwritable | `503` | `503` | Fails |
 | Session refresh, Redis unwritable | Skipped, old cookie kept | `503` | Goes through |
 | Logout, Redis unwritable | `503`, cookie cleared | `503`, cookie cleared | Deleted; with Redis down, kept |
-| Cookie copy after a logout | Rejected within `revocation_cache_ttl` | Rejected within `revocation_cache_ttl` | Rejected |
+| Cookie copy after a logout | Rejected, on other workers after up to `revocation_cache_ttl` | Rejected, on other workers after up to `revocation_cache_ttl` | Rejected |
 | Cookie copy while active | Valid; `session.revoke_reuse` detects reuse | Valid; `session.revoke_reuse` detects reuse | Valid; no reuse detection |
 | Redis loses its data | Revoked cookies are valid again | Revoked cookies are valid again | Everyone is logged out |
 | Reading Redis gives | Revocation records, no tokens | Revocation records, no tokens | Encrypted session data |
@@ -427,7 +427,7 @@ A copy of a cookie stays valid until it times out whenever a logout cannot revok
 
 Requests with the same session can refresh an expired access token at once. With refresh token rotation and reuse detection, the identity provider rejects the second use of the refresh token, or revokes the whole token family. The `refresh` shared dictionary makes these requests wait for the first refresh and go on with its tokens. A logout with `revoke_tokens_on_logout` also revokes the tokens that other requests have refreshed from the cookie it presents.
 
-A request that cannot wait for the first refresh, or that finds that it failed, did not finish or has an unknown outcome, fails with `503` instead of using a refresh token that may be spent, and is not sent to the identity provider, so that the first request can save the new session cookie. The same applies to a request with an old cookie when no cached successor can be used; it works again with the latest cookie. A request of a session that is logged out fails with `401`.
+A request fails with `503` when it cannot wait for the first refresh, or when that refresh failed, did not finish or has an unknown outcome. It does not use a refresh token that may already be spent, and the Plugin does not call the identity provider for it, so the first request can still save the new session cookie. The same applies to a request with an old cookie when no cached successor can be used; it works again with the latest cookie. A request of a session that is logged out fails with `401`.
 
 The dictionary holds the refreshed tokens for `session.stale_ttl` seconds after the session is saved. Its size is `nginx_config.http.lua_shared_dict.refresh` in `config.yaml`, `1m` by default.
 

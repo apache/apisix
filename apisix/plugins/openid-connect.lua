@@ -81,9 +81,9 @@ local function build_session_opts(session_conf)
 end
 
 
--- errors of lua-resty-session for an unusable revocation store: in `closed` fail
--- mode on open and refresh, and in either mode on logout and when a login saves
--- the session
+-- Errors that lua-resty-session returns when the revocation store is unusable: in
+-- `closed` fail mode when a session is opened or refreshed, and in either mode on
+-- logout and when a login saves the session.
 local revocation_store_errors = {
     "unable to check session revocation",
     "unable to mark session revoked",
@@ -93,9 +93,10 @@ local revocation_store_errors = {
     "unable to destroy exchanged session",
 }
 
--- the status for a refresh of the tokens that cannot go on without sending the request to the
--- identity provider, so that the refresh of another request can save the session cookie: a
--- request that can be retried, or one of a session that is logged out
+-- Returns the status for a request whose token refresh cannot go on, or nil for any other error.
+-- Such a request is not sent to the identity provider, so that the request that is refreshing can
+-- still save the new session cookie: 503 when the request can be retried, 401 when the session
+-- is logged out.
 local function refresh_failure_status(err)
     if err == "the session is logged out" then
         return 401
@@ -1113,7 +1114,7 @@ function _M.check_schema(conf)
     end
 
     if conf.session and conf.session.revocation then
-        -- so that the cookies of a refresh are revoked too
+        -- so that logout also revokes the cookies saved by a refresh
         conf.session.exchange_once = true
         -- hash the session IDs in the revocation store unless chosen otherwise
         if conf.session.hash_storage_key == nil then
@@ -1638,7 +1639,7 @@ local function authenticate(plugin_conf, ctx)
                 return 401
             end
 
-            -- an unusable revocation store: reject the request
+            -- the revocation store is unusable: reject the request
             if is_revocation_store_error(err) then
                 if session then
                     session:close()

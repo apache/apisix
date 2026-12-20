@@ -380,15 +380,15 @@ done
                 return oidc.fail("authenticated request failed")
             end
 
-            -- past 75% of rolling_timeout, where opening the session with start() would
-            -- save it under a new session id: this request refreshes the session
+            -- past 75% of rolling_timeout, a request that opens the session saves it under
+            -- a new session id: this request refreshes the session
             local refreshed_cookie, refresh_err = oidc.refresh(httpc, cookie, 16)
             if refresh_err then
                 return oidc.fail(refresh_err)
             end
 
-            -- logout opens the session without refreshing it, so it revokes the cookie that
-            -- was presented, and the cookie that this was exchanged for
+            -- logout opens the session without refreshing it: it revokes the cookie that was
+            -- presented, and the cookie that was saved from it
             local logout = oidc.status(httpc, "/logout", cookie)
             local replayed = oidc.status(httpc, "/uri", cookie)
             local refreshed = oidc.status(httpc, "/uri", refreshed_cookie)
@@ -512,10 +512,10 @@ OIDC session revocation store unavailable
                 local cookie_cleared = res.headers["Set-Cookie"] ~= nil
                 local marks_after_failure = oidc.marks(red, prefix)
 
-                -- the failed logout cleared the cookie, but this browser still has a copy
+                -- the failed logout cleared the cookie, but the browser can still send its copy
                 local retry_status = oidc.status(httpc, "/logout", cookie)
 
-                -- both cookies would still be valid if the retry had not revoked them
+                -- both cookies would still be valid if the retry did not revoke them
                 ngx.say(fail_mode, ": first=", first_status, " cleared=", tostring(cookie_cleared),
                         " marks_after_failure=", marks_after_failure,
                         " retry=", retry_status,
@@ -546,7 +546,7 @@ failed to destroy session
                 return assert(red:acl(...))
             end
 
-            -- keys are "<prefix>:<cookie name>:<session id key>"
+            -- keys are "<prefix>:<cookie name>:<session id key>", and the cookie name is "session"
             local prefix = "oidc:revocation:partial:"
             local key_prefix = prefix .. ":session:"
             oidc.clear(red, key_prefix)
@@ -611,9 +611,9 @@ failed to destroy session
                 local first_key, second_key, leaf_key = chain[2], chain[3], chain[4]
                 local first_record = records[first_key]
 
-                -- from now on the user reads everything, but may only write the keys of
-                -- the first two sessions: the logout revokes the second one, and is
-                -- refused the end of the chain
+                -- from now on the user can read every key, but write only those of the first
+                -- two sessions: the logout revokes the second one, and cannot write the key
+                -- at the end of the chain
                 assert(acl("SETUSER", "partial", "resetkeys", "%R~*",
                            "%W~" .. first_key, "%W~" .. second_key) == "OK")
 
@@ -631,7 +631,8 @@ failed to destroy session
                 assert(acl("SETUSER", "partial", "%W~*") == "OK")
                 local retry_status = oidc.status(httpc, "/logout", cookies[1])
 
-                -- every cookie would still be valid if the retry had not revoked the chain
+                -- every cookie would still be valid if the retry did not revoke the rest of
+                -- the chain
                 ngx.say("first=", first_status, " cleared=", tostring(cookie_cleared),
                         " second_revoked=", tostring(second_revoked),
                         " first_still_points_on=", tostring(first_still_points_on),
@@ -680,11 +681,11 @@ failed to destroy session
                 return oidc.fail(refresh_err)
             end
 
-            -- within stale_ttl the cookie of the user can still be read, and nothing is revoked
+            -- within stale_ttl the cookie of the user can still be read and nothing is revoked
             local user_within = oidc.status(httpc, "/uri", cookie)
             local thief_within = oidc.status(httpc, "/uri", thief_cookie)
 
-            -- after stale_ttl the cookie of the user is a copy, and revokes the thief's
+            -- after stale_ttl the cookie of the user counts as a copy, and revokes the thief's
             ngx.sleep(3)
             local user_after = oidc.status(httpc, "/uri", cookie)
             local thief_after = oidc.status(httpc, "/uri", thief_cookie)
@@ -778,7 +779,7 @@ refreshed=200 logout=302 replayed=302 plain=0 hashed=1
                 local failed = res.status
                 local cookie_replaced = res.headers["Set-Cookie"] ~= nil
 
-                -- the browser kept its cookie, and the store works again
+                -- the browser keeps its cookie, and the store works again
                 ngx.say(fail_mode, ": status=", failed, " cookie_replaced=", tostring(cookie_replaced),
                         " retried=", oidc.status(httpc, "/uri", cookie))
             end

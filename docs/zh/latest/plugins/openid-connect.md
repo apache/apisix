@@ -391,7 +391,7 @@ Cookie 会话存储在客户端，APISIX 通常无法单独将其失效。要启
 }
 ```
 
-`revocation_fail_mode` 默认为 `open`：接受无法检查的会话。`closed` 则拒绝这些会话，并拒绝会话的刷新。无论哪种模式，登录和登出都需要存储可写（否则返回 `503`），失败的登出会清除 Cookie。在 `closed` 模式下，会话刷新也是如此；在 `open` 模式下，无法写入的刷新会被跳过并保留旧 Cookie。各模式的行为请参见[选择会话模式](#选择会话模式)。每个 worker 将查询结果缓存 `revocation_cache_ttl` 秒、存储错误缓存 `revocation_error_cache_ttl` 秒；将两者设为 `0` 即可让每个请求都查询 Redis。省略 `revocation` 即不启用吊销。
+`revocation_fail_mode` 默认为 `open`，即接受无法检查的会话；`closed` 则拒绝这些会话。无论哪种模式，登录和登出都需要存储可写，否则返回 `503`；失败的登出仍会清除 Cookie。无法写入的刷新在 `closed` 模式下返回 `503`，在 `open` 模式下被跳过并保留旧 Cookie。各模式的行为请参见[选择会话模式](#选择会话模式)。每个 worker 将查询结果缓存 `revocation_cache_ttl` 秒、存储错误缓存 `revocation_error_cache_ttl` 秒；将两者设为 `0` 即可让每个请求都查询 Redis。省略 `revocation` 即不启用吊销。
 
 每次刷新都会以新的会话 ID 保存会话，并发送新的 Cookie。启用吊销后，会话只能被保存一次：旧的 Cookie 在 `session.stale_ttl` 秒内仍可读取，因此并发请求可以继续工作，之后将被拒绝。登出会吊销当前提交的 Cookie，以及由它保存出的所有 Cookie。
 
@@ -411,7 +411,7 @@ Cookie 会话存储在客户端，APISIX 通常无法单独将其失效。要启
 | 登录，Redis 无法写入 | `503` | `503` | 失败 |
 | 会话刷新，Redis 无法写入 | 跳过，保留旧 Cookie | `503` | 通过 |
 | 登出，Redis 无法写入 | `503`，Cookie 被清除 | `503`，Cookie 被清除 | 会话被删除；Redis 不可用时保留 |
-| 登出后的 Cookie 副本 | 在 `revocation_cache_ttl` 内被拒绝 | 在 `revocation_cache_ttl` 内被拒绝 | 被拒绝 |
+| 登出后的 Cookie 副本 | 被拒绝，其他 worker 最多在 `revocation_cache_ttl` 之后 | 被拒绝，其他 worker 最多在 `revocation_cache_ttl` 之后 | 被拒绝 |
 | 会话有效期间的 Cookie 副本 | 有效；`session.revoke_reuse` 可检测重用 | 有效；`session.revoke_reuse` 可检测重用 | 有效；没有重用检测 |
 | Redis 丢失数据 | 已吊销的 Cookie 再次有效 | 已吊销的 Cookie 再次有效 | 所有用户被登出 |
 | 读取 Redis 得到 | 吊销记录，没有令牌 | 吊销记录，没有令牌 | 加密的会话数据 |
@@ -426,7 +426,7 @@ Cookie 会话存储在客户端，APISIX 通常无法单独将其失效。要启
 
 同一会话的多个请求可能同时刷新已过期的访问令牌。启用刷新令牌轮换和重用检测时，身份提供商会拒绝刷新令牌的第二次使用，或吊销整个令牌族。`refresh` 共享字典会让这些请求等待第一次刷新完成，并使用其得到的令牌。启用 `revoke_tokens_on_logout` 的登出，还会吊销其他请求从所提交 Cookie 刷新出的令牌。
 
-如果请求无法等待第一次刷新完成，或发现该刷新失败、未完成或结果未知，则会返回 `503`，而不会使用可能已被消耗的刷新令牌，也不会被发送到身份提供商，以便第一个请求保存新的会话 Cookie。当没有可用的缓存后继令牌时，带旧 Cookie 的请求也是如此；改用最新的 Cookie 即可恢复。已登出会话的请求返回 `401`。
+当请求无法等待第一次刷新完成，或该刷新失败、未完成或结果未知时，请求返回 `503`。它不会使用可能已被消耗的刷新令牌，插件也不会为它调用身份提供商，这样第一个请求仍可保存新的会话 Cookie。当没有可用的缓存后继令牌时，带旧 Cookie 的请求也是如此；改用最新的 Cookie 即可恢复。已登出会话的请求返回 `401`。
 
 该字典会在会话保存之后将刷新得到的令牌保存 `session.stale_ttl` 秒。其大小由 `config.yaml` 中的 `nginx_config.http.lua_shared_dict.refresh` 设置，默认为 `1m`。
 
