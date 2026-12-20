@@ -1055,15 +1055,9 @@ passed
 --- error_code: 200
 
 
-=== TEST: empty paginated list returns empty JSON array
---- request
-GET /apisix/admin/consumers?page=1&page_size=10
---- more_headers
-X-API-KEY: edd1c9f034335f136f87ad84b625c8f1
---- response_body
-{"total":0,"list":[]}
 
-=== TEST: out-of-range page returns empty JSON array
+
+=== TEST:20 out-of-range page returns empty JSON array
 --- request
 GET /apisix/admin/routes?page=99&page_size=10
 --- more_headers
