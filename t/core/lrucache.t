@@ -566,9 +566,9 @@ GET /t
 stale item served: true
 retried: true
 --- grep_error_log eval
-qr/failed to refresh \d+ stale obj\(s\) in the last 60s, keep serving them, e.g. key \w+: upstream unavailable/
+qr/failed to refresh stale objs \d+ time\(s\) since the last report, keep serving them, e.g. key \w+: upstream unavailable/
 --- grep_error_log_out eval
-qr/^failed to refresh 1 stale obj\(s\) in the last 60s, keep serving them, e.g. key (key|other): upstream unavailable\n$/
+qr/^failed to refresh stale objs 1 time\(s\) since the last report, keep serving them, e.g. key (key|other): upstream unavailable\n$/
 --- no_error_log
 [error]
 --- timeout: 12
@@ -778,7 +778,7 @@ GET /t
 other item refreshed: true
 stale item served: true
 --- error_log
-failed to refresh 1 stale obj(s) in the last 60s, keep serving them, e.g. key broken:
+failed to refresh stale objs 1 time(s) since the last report, keep serving them, e.g. key broken:
 bad object
 --- timeout: 10
 

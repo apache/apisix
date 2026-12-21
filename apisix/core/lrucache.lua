@@ -323,8 +323,8 @@ local function log_refresh_failure(lru_obj, key, err, now)
         return
     end
 
-    log.warn("failed to refresh ", failures.count, " stale obj(s) in the last ",
-             REFRESH_FAILURE_LOG_INTERVAL, "s, keep serving them, e.g. key ",
+    log.warn("failed to refresh stale objs ", failures.count,
+             " time(s) since the last report, keep serving them, e.g. key ",
              tostring(failures.key), ": ", failures.err)
     failures.logged_at = now
     failures.count = 0
