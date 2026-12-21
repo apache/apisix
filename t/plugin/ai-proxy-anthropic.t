@@ -2791,3 +2791,101 @@ qr/127\.0\.0\.1:1980 200 [\d.]+ \"\S+\" \S+ \S+ [\d.]+ 30 15 45 true false 0 \S*
 OK
 --- no_error_log
 [error]
+
+
+
+=== TEST 76: streaming - interleaved tool_call argument deltas close each block after all fragments
+An OpenAI-compatible upstream may interleave argument fragments for multiple
+tool call indices (0, 1, 0, 1). Each Anthropic tool_use block must only be
+stopped after all of its fragments have been sent, and no delta may reference
+an already closed block.
+--- config
+    location /t {
+        content_by_lua_block {
+            local core = require("apisix.core")
+            local converter = require("apisix.plugins.ai-protocols.converters.anthropic-messages-to-openai-chat")
+
+            local state = { is_first = true }
+            local open, closed, partial, stopped_args = {}, {}, {}, {}
+
+            local function consume(events)
+                for _, ev in ipairs(events or {}) do
+                    local d = core.json.decode(ev.data)
+                    if d.type == "content_block_start" then
+                        assert(not open[d.index],
+                               "block started twice: " .. tostring(d.index))
+                        assert(not closed[d.index],
+                               "block restarted after stop: " .. tostring(d.index))
+                        open[d.index] = true
+                        partial[d.index] = ""
+                    elseif d.type == "content_block_delta" then
+                        assert(not closed[d.index],
+                               "delta for closed block: " .. tostring(d.index))
+                        assert(open[d.index],
+                               "delta for unopened block: " .. tostring(d.index))
+                        if d.delta.type == "input_json_delta" then
+                            partial[d.index] = partial[d.index] .. d.delta.partial_json
+                        end
+                    elseif d.type == "content_block_stop" then
+                        assert(open[d.index],
+                               "stop for unopened block: " .. tostring(d.index))
+                        assert(not closed[d.index],
+                               "block stopped twice: " .. tostring(d.index))
+                        open[d.index] = false
+                        closed[d.index] = true
+                        stopped_args[d.index] = partial[d.index]
+                    end
+                end
+            end
+
+            local function chunk(delta, finish_reason)
+                local events = converter.convert_sse_events({
+                    type = "data",
+                    data = {
+                        id = "chatcmpl-test",
+                        model = "weather",
+                        choices = {{
+                            index = 0,
+                            delta = delta,
+                            finish_reason = finish_reason,
+                        }},
+                    },
+                }, {}, state)
+                consume(events)
+            end
+
+            local function tool_part(i, args, first)
+                local fn = { arguments = args }
+                local call = { index = i, ["function"] = fn }
+                if first then
+                    call.id = "call_" .. i
+                    call.type = "function"
+                    fn.name = "get_weather"
+                end
+                chunk({ tool_calls = { call } })
+            end
+
+            chunk({ role = "assistant", content = "" })
+            tool_part(0, '{"city":"', true)
+            tool_part(1, '{"city":"', true)
+            tool_part(0, 'Paris"}')
+            tool_part(1, 'Rome"}')
+            chunk({}, "tool_calls")
+
+            assert(closed[0] and closed[1], "both tool blocks should be stopped")
+            assert(stopped_args[0] == '{"city":"Paris"}',
+                   "block 0 args at stop: " .. tostring(stopped_args[0]))
+            assert(stopped_args[1] == '{"city":"Rome"}',
+                   "block 1 args at stop: " .. tostring(stopped_args[1]))
+            assert(core.json.decode(stopped_args[0]).city == "Paris",
+                   "block 0 input complete")
+            assert(core.json.decode(stopped_args[1]).city == "Rome",
+                   "block 1 input complete")
+
+            ngx.say("OK")
+        }
+    }
+--- response_body
+OK
+--- no_error_log
+[error]
