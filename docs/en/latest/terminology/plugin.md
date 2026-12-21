@@ -207,7 +207,7 @@ The above configuration means setting the priority of the serverless-pre-functio
 :::note
 
 - Custom plugin priority only affects the current object(route, service ...) of the plugin instance binding, not all instances of that plugin. For example, if the above plugin configuration belongs to Route A, the order of execution of the plugins serverless-post-function and serverless-post-function on Route B will not be affected and the default priority will be used.
-- Custom plugin priority does not apply to the rewrite phase of some plugins configured on the consumer. The rewrite phase of plugins configured on the route will be executed first, and then the rewrite phase of plugins (exclude auth plugins) from the consumer will be executed.
+- Route plugins run their `rewrite` handlers first. After APISIX identifies the Consumer, it runs `rewrite` for non-authentication plugins added by the Consumer or its Consumer Group. If both configure the same plugin, APISIX uses the Consumer configuration. Plugins already configured on the effective route skip this second pass, regardless of custom priority.
 
 :::
 
@@ -313,7 +313,7 @@ curl -v /dev/null http://127.0.0.1:9080/get?version=v2 -H"host:httpbin.org"
 
 ## Hot reload
 
-APISIX Plugins are hot-loaded. This means that there is no need to restart the service if you add, delete, modify plugins, or even if you update the plugin code. To hot-reload, you can send an HTTP request through the [Admin API](../admin-api.md):
+To reload the main Lua file of an enabled plugin while APISIX is running, send a request through the [Admin API](../admin-api.md):
 
 :::note
 You can fetch the `admin_key` from `config.yaml` and save to an environment variable with the following command:
@@ -327,6 +327,12 @@ admin_key=$(yq '.deployment.admin.admin_key[0].key' conf/config.yaml | sed 's/"/
 ```shell
 curl http://127.0.0.1:9180/apisix/admin/plugins/reload -H "X-API-KEY: $admin_key" -X PUT
 ```
+
+The endpoint reloads Plugins on the APISIX node that receives the request. In a multi-node deployment, install the same Plugin artifact on every node and call each node's Admin API explicitly. A load-balanced Admin API request does not prove that every node was updated.
+
+An HTTP `200` response with `done` means the node accepted the reload notification. Workers apply the notification asynchronously. Check the error log and send a request through the changed Plugin before considering the reload successful.
+
+For other types of changes and for rollout and rollback guidance, see [Apply plugin changes](../plugin-develop.md#apply-plugin-changes).
 
 :::note
 

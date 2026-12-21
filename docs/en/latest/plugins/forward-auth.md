@@ -45,6 +45,8 @@ The `forward-auth` Plugin supports the integration with an external authorizatio
 - `X-Forwarded-Uri`: normalized URI, including the query string
 - `X-Forwarded-For`: source IP
 
+Header names are matched case-insensitively. For requests to the authorization service, `extra_headers` can override headers that APISIX sets. APISIX copies a header from `request_headers` only if that field is still missing.
+
 :::note
 
 These headers describe the request as the client sent it. If the Route also rewrites the request with [proxy-rewrite](./proxy-rewrite.md), the Upstream service receives the rewritten scheme, method, host, and URI, while the headers above keep carrying the client values.
@@ -79,7 +81,7 @@ If your authorization service decides based on the URI that the Upstream service
 | keepalive         | boolean       | False    | true    |                           | If true, keep the connections open for multiple requests.                                                                                                                                                                                                                                   |
 | keepalive_timeout | integer       | False    | 60000   | >= 1000                   | Idle time in milliseconds after which the established HTTP connections will be closed.                                                                                                                                                                                                      |
 | keepalive_pool    | integer       | False    | 5       | >= 1                      | Maximum number of connections in the connection pool.                                                                                                                                                                                                                                       |
-| allow_degradation | boolean       | False    | false   |                           | If true, allow APISIX to continue handling requests without the Plugin when the Plugin or its dependencies become unavailable.                                                                                                                                                               |
+| allow_degradation | boolean       | False    | false   |                           | If true, allow APISIX to continue handling requests without the Plugin when the Plugin or its dependencies become unavailable. A request that would send control characters (other than tab) in a header to the authorization service is rejected with `status_on_error` and is never degraded.                                                                                                                                                               |
 | status_on_error   | integer       | False    | 403     | between 200 and 599 inclusive | HTTP status code to return to the client when there is a network error with the external authorization service.                                                                                                                                                                         |
 
 ## Authorization Service HTTP Client

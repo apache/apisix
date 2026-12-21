@@ -72,6 +72,23 @@ Once the plugins configuration is defined in `conf/config.yaml`, the new plugins
 
 :::
 
+## Apply plugin changes
+
+Choose how to apply your changes based on what you modified.
+
+| Change | Operation |
+| --- | --- |
+| Main Lua file of an enabled plugin | Call `PUT /apisix/admin/plugins/reload` on each node. |
+| `config.yaml`, including the plugin list or `extra_lua_path` | Run `apisix test`, then `apisix reload` on each node. |
+| A helper Lua module required by the plugin | Use `apisix reload`. Helper modules can remain cached after an Admin API reload. |
+| OpenResty modules, native libraries, environment variables, or initialization that cannot safely run again | Use the deployment's rolling-restart procedure. |
+
+When APISIX loads a plugin, it can call the old module's `destroy` function and the new module's `init` function. Make both functions safe to run again.
+
+Apply the change to one node first. Check the error log and verify that the plugin accepts and rejects requests as expected before updating the other nodes. To roll back, restore the previous plugin and dependency files, apply the operation for those files, and verify that the previous behavior has returned.
+
+For the Admin API request and how to verify that workers applied it, see [Hot reload](./terminology/plugin.md#hot-reload).
+
 ## Writing plugins
 
 The [`example-plugin`](https://github.com/apache/apisix/blob/master/apisix/plugins/example-plugin.lua) plugin in this repo provides an example.
@@ -270,6 +287,21 @@ conf:
   "key": "remote_addr"
 }
 ```
+
+Treat `conf` as read-only once `check_schema` has returned: `check_schema` may fill in defaults or normalise fields, but the same table is then shared by every route, service, plugin config and consumer that it is merged into, and `plugin.conf_version(conf)` hashes its fields. Facts about the current request belong in `ctx`. To cache state derived from the conf at request time, such as a resolved address or a compiled expression, use `plugin.set_runtime_state(conf, key, value)` instead of assigning `conf[key]`. The value can still be read as `conf[key]`, but `pairs()`, JSON encoding and `conf_version` do not see it, so the version of the conf does not depend on which request wrote the state first:
+
+```lua
+local plugin = require("apisix.plugin")
+
+function _M.access(conf, ctx)
+    if not conf._resolved_host then
+        plugin.set_runtime_state(conf, "_resolved_host", resolve(conf.host))
+    end
+    ......
+end
+```
+
+Runtime fields are set only through `plugin.set_runtime_state`, and their keys always start with `_`; the helper raises an error for any other key. The parent resource of a plugin conf (the route, service, consumer and so on that it belongs to) is one of them: read it from `conf._meta._parent`, which carries `resource_key` and `resource_version`.
 
 #### ctx parameter
 

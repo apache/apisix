@@ -345,6 +345,156 @@ function _M.get_messages(body)
 end
 
 
+-- Join the non-empty strings, so empty fields never leave a bare separator.
+local function join_texts(texts, sep)
+    local non_empty = {}
+    for _, text in ipairs(texts) do
+        if text ~= "" then
+            core.table.insert(non_empty, text)
+        end
+    end
+    if #non_empty > 0 then
+        return table.concat(non_empty, sep)
+    end
+end
+
+
+-- Return the text of a document or search result block with its fields
+-- separated by spaces. Encoded and remote document sources carry no inline text.
+local function reference_text(block)
+    if block.type ~= "document" and block.type ~= "search_result" then
+        return nil
+    end
+    local parts = {}
+    if type(block.title) == "string" then
+        core.table.insert(parts, block.title)
+    end
+    if type(block.context) == "string" then
+        core.table.insert(parts, block.context)
+    end
+    if block.type == "search_result" then
+        append_message_text(parts, block)
+    elseif type(block.source) == "table" then
+        local source = block.source
+        if source.type == "text" and type(source.data) == "string" then
+            core.table.insert(parts, source.data)
+        elseif source.type == "content" then
+            append_message_text(parts, source)
+        end
+    end
+    return join_texts(parts, " ")
+end
+
+
+-- Whether the OpenAI Chat converter turns the block into a media part, as
+-- convert_media_block in converters/anthropic-messages-to-openai-chat.lua does.
+local function is_converted_media(block)
+    local source = block.source
+    if type(source) ~= "table" then
+        return false
+    end
+    if block.type ~= "image" and block.type ~= "document" then
+        return false
+    end
+    if source.type == "base64" then
+        return source.data and source.data ~= ""
+    end
+    return block.type == "image" and source.type == "url"
+        and type(source.url) == "string" and source.url ~= ""
+end
+
+
+-- Adjacent text blocks are joined as the OpenAI Chat converter carries them:
+-- directly for a text-only result, with spaces when the result also holds media.
+-- Document and search result text, which the converter drops, stays in place as
+-- separate words.
+local function tool_result_text(block)
+    if type(block.content) == "string" then
+        return block.content
+    end
+    if type(block.content) ~= "table" then
+        return nil
+    end
+    local sep = ""
+    for _, item in ipairs(block.content) do
+        if type(item) == "table" and is_converted_media(item) then
+            sep = " "
+            break
+        end
+    end
+    local fragments = {}
+    local run = {}
+    for _, item in ipairs(block.content) do
+        if type(item) == "table" then
+            if item.type == "text" then
+                if type(item.text) == "string" then
+                    core.table.insert(run, item.text)
+                end
+            else
+                local text = reference_text(item)
+                if text then
+                    core.table.insert(fragments, join_texts(run, sep) or "")
+                    run = {}
+                    core.table.insert(fragments, text)
+                end
+            end
+        end
+    end
+    core.table.insert(fragments, join_texts(run, sep) or "")
+    return join_texts(fragments, " ")
+end
+
+
+--- Get messages for prompt inspection, including tool results, document and
+-- search result text, and array-form system prompts.
+-- Each tool result becomes a "tool" message placed before the rest of its turn,
+-- matching the OpenAI Chat form produced by the Anthropic converter.
+function _M.get_guard_messages(body)
+    local messages = {}
+    local system = _M.extract_system_content(body)
+    if #system > 0 then
+        core.table.insert(messages, {role = "system", content = table.concat(system, " ")})
+    end
+    if type(body.messages) ~= "table" then
+        return messages
+    end
+
+    for _, message in ipairs(body.messages) do
+        local texts = {}
+        if type(message) == "table" and type(message.content) == "table" then
+            for _, block in ipairs(message.content) do
+                if type(block) ~= "table" then
+                    goto CONTINUE
+                end
+                if block.type == "tool_result" then
+                    local text = tool_result_text(block)
+                    if text and text ~= "" then
+                        core.table.insert(messages, {role = "tool", content = text})
+                    end
+                elseif block.type == "text" and type(block.text) == "string" then
+                    core.table.insert(texts, block.text)
+                else
+                    local text = reference_text(block)
+                    if text then
+                        core.table.insert(texts, text)
+                    end
+                end
+                ::CONTINUE::
+            end
+        else
+            append_message_text(texts, message)
+        end
+        if #texts > 0 then
+            core.table.insert(messages, {
+                role = message.role,
+                content = table.concat(texts, " "),
+            })
+        end
+    end
+    return messages
+end
+
+
 --- Prepend messages to the request body.
 function _M.prepend_messages(body, msgs)
     if not msgs or #msgs == 0 then return end

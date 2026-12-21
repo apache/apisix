@@ -64,6 +64,7 @@ proxy-buffering
 proxy-control
 request-id
 zipkin
+coraza-waf
 ext-plugin-pre-req
 fault-injection
 mocking
@@ -100,6 +101,7 @@ forward-auth
 opa
 authz-keycloak
 data-mask
+ssl-session-ticket
 proxy-cache
 body-transformer
 ai-request-rewrite

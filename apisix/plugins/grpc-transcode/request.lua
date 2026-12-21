@@ -24,7 +24,6 @@ local string = string
 local table  = table
 local pcall = pcall
 local tonumber = tonumber
-local req_read_body = ngx.req.read_body
 
 
 local function map_request(proto, m, pb_option, default_values, request_table,
@@ -46,35 +45,34 @@ local function map_request(proto, m, pb_option, default_values, request_table,
 end
 
 
-return function (proto, service, method, pb_option, deadline, default_values,
-                 max_req_body_size, ctx, canonical_protojson)
+return function (proto, conf, max_req_body_size, default_values, ctx)
+    local service, method = conf.service, conf.method
+    core.log.info("proto: ", core.json.delay_encode(proto, true))
     local m = util.find_method(proto, service, method)
     if not m then
         return false, "Undefined service method: " .. service .. "/" .. method
                       .. " end", 503
     end
 
-    req_read_body()
-
     -- Read the input before switching pb.state: body IO does not need the
     -- shared protobuf state.
-    local request_table, request_err, string_scalars
-    if canonical_protojson then
-        request_table, request_err, string_scalars =
+    local request_table, request_err, string_scalars, status
+    if conf.protojson then
+        request_table, request_err, string_scalars, status =
             util.get_protojson_request_table(max_req_body_size, ctx)
     else
-        request_table, request_err = util.get_request_table(max_req_body_size, ctx)
+        request_table, request_err, status = util.get_request_table(max_req_body_size, ctx)
     end
     if not request_table then
         core.log.warn("grpc-transcode invalid request: ", request_err)
-        local too_large = request_err and request_err:find("too large", 1, true)
-        return false, "invalid request body", too_large and 413 or 400
+        return false, request_err or "invalid request body", status or 400
     end
 
     local pb_old_state = pb.state(proto.pb_state)
-    -- pb.state is restored even when mapping or encoding raises an error.
-    local ok, encoded, map_err = pcall(map_request, proto, m, pb_option, default_values,
-                                       request_table, canonical_protojson, string_scalars)
+    -- Restore pb.state even when mapping or encoding raises an error.
+    local ok, encoded, map_err = pcall(map_request, proto, m, conf.pb_option,
+                                       default_values, request_table,
+                                       conf.protojson, string_scalars)
     pb.state(pb_old_state)
 
     if not ok then
@@ -102,7 +100,7 @@ return function (proto, service, method, pb_option, deadline, default_values,
     ngx.req.set_uri_args({})
     ngx.req.set_body_data(message)
 
-    local dl = tonumber(deadline)
+    local dl = tonumber(conf.deadline)
     if dl~= nil and dl > 0 then
         ngx.req.set_header("grpc-timeout",  dl .. "m")
     end

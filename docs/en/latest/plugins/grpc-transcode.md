@@ -54,7 +54,7 @@ By default, the Plugin keeps its original JSON mapping: field names as written i
 | protojson | boolean | False | false | If `true`, map requests and responses with the ProtoJSON rules. See [ProtoJSON mapping](#protojson-mapping). |
 | any_empty_format | string | False | `spec` | Output for a `google.protobuf.Any` that holds `google.protobuf.Empty` when `protojson` is `true`: `spec` omits `value`, `go` writes `"value": {}` as Go `protojson` does. Requests accept both forms. |
 | error_response_format | string | False | `legacy` | Shape of the error body when `show_status_in_body` is `true`: `legacy` is `{"error": {"code": ..., "message": ...}}`, `flat` is `{"code": ..., "message": ...}`. |
-| max_req_body_size | integer | False | | Maximum request body size in bytes read for transcoding. Larger bodies are rejected with `413`. Unlimited if not set. |
+| max_req_body_size | integer | False | 67108864 | Maximum request body size in bytes read for transcoding (including JSON and POST form bodies). Larger bodies are rejected with `413`; the default is 64 MiB. |
 | max_resp_body_size | integer | False | 67108864 | Maximum response body size in bytes buffered into memory for transcoding. Larger responses are rejected with `502` when the upstream sends `Content-Length`, otherwise the response is aborted. |
 
 ### Options for pb_option

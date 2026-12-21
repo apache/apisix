@@ -167,12 +167,14 @@ end
 
 
 -- ngx.req.get_post_args() parses the body without a size check of its own.
-local function form_body_too_large(max_req_body_size, ctx)
+local function form_body_error(max_req_body_size, ctx)
     if not max_req_body_size then
-        return false
+        return nil
     end
     local _, err = core.request.get_body(max_req_body_size, ctx)
-    return err and is_too_large(err)
+    if err then
+        return err, is_too_large(err) and 413 or 500
+    end
 end
 
 
@@ -191,8 +193,8 @@ local function get_request_table(max_req_body_size, ctx)
         (method == "POST" or method == "PUT" or method == "PATCH")
     then
         local req_body, err = core.request.get_body(max_req_body_size, ctx)
-        if not req_body and err and max_req_body_size and is_too_large(err) then
-            return nil, "request body too large"
+        if err then
+            return nil, err, is_too_large(err) and 413 or 500
         end
 
         if req_body then
@@ -201,13 +203,17 @@ local function get_request_table(max_req_body_size, ctx)
                 return data
             end
         end
+    else
+        ngx.req.read_body()
     end
 
     if method == "POST" then
-        if form_body_too_large(max_req_body_size, ctx) then
-            return nil, "request body too large"
+        local err, status = form_body_error(max_req_body_size, ctx)
+        if err then
+            return nil, err, status
         end
-        return ngx.req.get_post_args()
+        -- get_post_args cannot read a body buffered in a temporary file.
+        return ngx.req.get_post_args() or {}
     end
 
     return ngx.req.get_uri_args()
@@ -229,9 +235,9 @@ function _M.get_protojson_request_table(max_req_body_size, ctx)
         if err then
             -- Never parse an unread body as {}.
             if is_too_large(err) then
-                return nil, "request body too large"
+                return nil, "request body too large", nil, 413
             end
-            return nil, "unable to read JSON request body"
+            return nil, "unable to read JSON request body", nil, 500
         end
 
         if not body or body == "" then
@@ -249,8 +255,10 @@ function _M.get_protojson_request_table(max_req_body_size, ctx)
     end
 
     if method == "POST" and mime == "application/x-www-form-urlencoded" then
-        if form_body_too_large(max_req_body_size, ctx) then
-            return nil, "request body too large"
+        local body_err, status = form_body_error(max_req_body_size, ctx)
+        if body_err then
+            return nil, "unable to read form request body: " .. tostring(body_err),
+                   nil, status
         end
         local data, err = ngx.req.get_post_args()
         if err then
@@ -296,9 +304,6 @@ function _M.map_message(field, default_values, request_table, real_key)
 
     local request = {}
     local sub, err
-    if not request_table then
-        request_table = get_request_table()
-    end
 
     for name, _, field_type in pb.fields(field) do
         local _, _, ty = pb.type(field_type)

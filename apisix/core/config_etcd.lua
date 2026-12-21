@@ -733,8 +733,15 @@ local function sync_data(self)
         end
 
         local dir_res, headers = res.body.list or res.body.node or {}, res.headers
-        log.debug("readdir key: ", self.key, " res: ",
-                  json.delay_encode(dir_res))
+        if sub_str(self.key, -#"/plugin_metadata") == "/plugin_metadata" then
+            -- plugin metadata may hold key material, such as the keys of
+            -- ssl-session-ticket stored in clear text
+            log.debug("readdir key: ", self.key, " items: ",
+                      #(dir_res.nodes or dir_res))
+        else
+            log.debug("readdir key: ", self.key, " res: ",
+                      json.delay_encode(dir_res))
+        end
 
         -- hand the previous values over to load_full_data so that an item whose
         -- new data fails the validation can keep serving with its old value,
@@ -1266,6 +1273,18 @@ function _M.init_worker()
     -- we consider it to have restarted, and at this point,
     -- it is necessary to reload the full configuration from etcd.
     if configuration_loaded_time and ngx_time() - configuration_loaded_time > threshold then
+        if not is_http then
+            -- reading etcd here needs coroutine.create (in resty.http), which
+            -- the stream subsystem disables in init_worker. Drop the stale
+            -- snapshot instead, so every resource type reads for itself at
+            -- first sync.
+            log.warn("master process has been running for a long time, ",
+                     "discarding the stale configuration for this new worker")
+            loaded_configuration = {}
+            loaded_configuration_rev = nil
+            return true
+        end
+
         log.warn("master process has been running for a long time, ",
                      "reloading the full configuration from etcd for this new worker")
         local err = init_loaded_configuration()

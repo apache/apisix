@@ -132,19 +132,6 @@ end
 
 
 
-local function get_consumer(key_id)
-    if not key_id then
-        return nil, "missing key_id"
-    end
-
-    local cur_consumer, _, err = consumer.find_consumer(plugin_name, "key_id", key_id)
-    if not cur_consumer then
-        return nil, err or "Invalid key_id"
-    end
-    return cur_consumer
-end
-
-
 local function generate_signature(ctx, secret_key, params)
     local uri = ctx.var.request_uri
     local request_method = core.request.get_method()
@@ -198,19 +185,21 @@ local function validate(ctx, conf, params)
         return nil, "algorithm missing"
     end
 
-    local consumer, err = get_consumer(params.keyId)
-    if err then
-        return nil, err
+    local cur_consumer, consumers_conf, err = consumer.find_consumer(plugin_name, "key_id",
+                                                                    params.keyId)
+    if not cur_consumer then
+        return nil, err or "Invalid key_id"
     end
 
-    local consumer_conf = consumer.auth_conf
+    local consumer_conf = cur_consumer.auth_conf
+    -- a secret ref can resolve to "" after schema validation, never sign with it
+    if consumer_conf.secret_key == "" then
+        return nil, "empty secret_key configured for consumer: " .. cur_consumer.consumer_name
+    end
+
     local found_algorithm = false
     -- check supported algorithm used
-    if not conf.allowed_algorithms then
-        conf.allowed_algorithms = ALLOWED_ALGORITHMS
-    end
-
-    for _, algo in ipairs(conf.allowed_algorithms) do
+    for _, algo in ipairs(conf.allowed_algorithms or ALLOWED_ALGORITHMS) do
       if algo == params.algorithm then
         found_algorithm = true
         break
@@ -279,7 +268,7 @@ local function validate(ctx, conf, params)
         end
     end
 
-    return consumer
+    return cur_consumer, nil, nil, consumers_conf
 end
 
 
@@ -329,7 +318,7 @@ local function find_consumer(conf, ctx)
         return nil, nil, "client request can't be validated: " .. err
     end
 
-    local validated_consumer, err, status = validate(ctx, conf, params)
+    local validated_consumer, err, status, consumers_conf = validate(ctx, conf, params)
     if not validated_consumer then
         if status then
             -- a definite status code (e.g. 413 for an oversized request body)
@@ -344,7 +333,6 @@ local function find_consumer(conf, ctx)
         return nil, nil, "client request can't be validated"
     end
 
-    local consumers_conf = consumer.consumers_conf(plugin_name)
     return validated_consumer, consumers_conf, err
 end
 
