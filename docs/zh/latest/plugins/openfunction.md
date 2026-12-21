@@ -117,7 +117,7 @@ hello, test!
 
 ### 配置路径转发
 
-`OpenFunction` 插件还支持 URL 路径转发，同时将请求代理到上游的 OpenFunction API 端点。基本请求路径的扩展（如路由 `/hello/*` 中 `*` 的部分）会被添加到插件配置中指定的 `function_uri`。
+`OpenFunction` 插件还支持 URL 路径转发，同时将请求代理到上游的 OpenFunction API 端点。基本请求路径的扩展（如路由 `/hello/*` 中 `*` 的部分）会被添加到插件配置中指定的 `function_uri`。扩展部分在添加前会重新进行百分号编码，因此客户端编码发送的字符在转发给函数时仍保持编码。编码的斜杠（`%2F`）会以 `/` 发送，除非启用了 `match_uri_encoded_slash`。
 
 :::info 重要
 
