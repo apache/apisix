@@ -616,7 +616,7 @@ before the secret manager fails: true
 on the stale entry: true
 after a failed refresh: true
 --- error_log
-failed to refresh stale obj for key
+time(s) since the last report, keep serving them, e.g. key
 
 
 
