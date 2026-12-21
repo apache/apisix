@@ -9794,6 +9794,14 @@
                 },
                 "minItems": 1,
                 "type": "array"
+              },
+              "metadata": {
+                "description": "only use the discovered nodes whose metadata contains all of these key/value pairs",
+                "minProperties": 1,
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
               }
             },
             "type": "object"
@@ -10364,6 +10372,14 @@
                 },
                 "minItems": 1,
                 "type": "array"
+              },
+              "metadata": {
+                "description": "only use the discovered nodes whose metadata contains all of these key/value pairs",
+                "minProperties": 1,
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
               }
             },
             "type": "object"
@@ -11282,6 +11298,14 @@
                     },
                     "minItems": 1,
                     "type": "array"
+                  },
+                  "metadata": {
+                    "description": "only use the discovered nodes whose metadata contains all of these key/value pairs",
+                    "minProperties": 1,
+                    "additionalProperties": {
+                      "type": "string"
+                    },
+                    "type": "object"
                   }
                 },
                 "type": "object"
@@ -12508,6 +12532,14 @@
                     },
                     "minItems": 1,
                     "type": "array"
+                  },
+                  "metadata": {
+                    "description": "only use the discovered nodes whose metadata contains all of these key/value pairs",
+                    "minProperties": 1,
+                    "additionalProperties": {
+                      "type": "string"
+                    },
+                    "type": "object"
                   }
                 },
                 "type": "object"
@@ -13895,6 +13927,14 @@
                     },
                     "minItems": 1,
                     "type": "array"
+                  },
+                  "metadata": {
+                    "description": "only use the discovered nodes whose metadata contains all of these key/value pairs",
+                    "minProperties": 1,
+                    "additionalProperties": {
+                      "type": "string"
+                    },
+                    "type": "object"
                   }
                 },
                 "type": "object"
@@ -15692,6 +15732,14 @@
                                 "type": "null"
                               }
                             ]
+                          },
+                          "metadata": {
+                            "description": "only use the discovered nodes whose metadata contains all of these key/value pairs",
+                            "minProperties": 1,
+                            "additionalProperties": {
+                              "type": "string"
+                            },
+                            "type": "object"
                           }
                         }
                       },
@@ -17088,6 +17136,14 @@
                                 "type": "null"
                               }
                             ]
+                          },
+                          "metadata": {
+                            "description": "only use the discovered nodes whose metadata contains all of these key/value pairs",
+                            "minProperties": 1,
+                            "additionalProperties": {
+                              "type": "string"
+                            },
+                            "type": "object"
                           }
                         }
                       },
@@ -18094,6 +18150,14 @@
                         "type": "null"
                       }
                     ]
+                  },
+                  "metadata": {
+                    "description": "only use the discovered nodes whose metadata contains all of these key/value pairs",
+                    "minProperties": 1,
+                    "additionalProperties": {
+                      "type": "string"
+                    },
+                    "type": "object"
                   }
                 }
               },
@@ -19590,6 +19654,14 @@
                 },
                 "minItems": 1,
                 "type": "array"
+              },
+              "metadata": {
+                "description": "only use the discovered nodes whose metadata contains all of these key/value pairs",
+                "minProperties": 1,
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
               }
             },
             "type": "object"

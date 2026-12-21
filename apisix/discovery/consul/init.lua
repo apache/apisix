@@ -491,6 +491,9 @@ local function match_metadata(node_metadata, upstream_metadata)
 end
 
 
+local service_not_found = "consul service not found: "
+
+
 local function fetch_nodes_from_shdict(key)
     local dict = get_dict()
     if not dict then
@@ -499,7 +502,7 @@ local function fetch_nodes_from_shdict(key)
 
     local value = dict:get(key)
     if not value then
-        return nil, "consul service not found: " .. key
+        return nil, service_not_found .. key
     end
 
     local nodes, err = core.json.decode(value)
@@ -589,12 +592,21 @@ function _M.nodes(service_name, discovery_args)
     local nodes, err = nodes_cache("default/" .. service_name, nil,
                                    fetch_nodes_from_shdict,
                                    "default/" .. service_name)
+    local preserve_metadata = default_reg and default_reg.preserve_metadata
     if not nodes then
         log.error("fetch nodes failed by ", service_name, ", error: ", err)
+        -- default_service has no metadata to filter on, so with a filter only
+        -- fall back to it when consul confirmed the service doesn't exist.
+        -- On a lookup error the service may exist, and its nodes may not
+        -- match the filter.
+        if metadata and preserve_metadata
+            and not core.string.has_prefix(err or "", service_not_found)
+        then
+            return nil
+        end
         return default_svc and {default_svc}
     end
 
-    local preserve_metadata = default_reg and default_reg.preserve_metadata
     if metadata and not preserve_metadata then
         if not ignored_metadata[metadata] then
             ignored_metadata[metadata] = true

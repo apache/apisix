@@ -374,3 +374,54 @@ routes:
 --- error_code: 503
 --- error_log
 no valid upstream node
+
+
+
+=== TEST 11: a lookup error returns 503 with a metadata filter, default_service without one
+--- yaml_config eval: $::yaml_config_default_service
+--- apisix_yaml
+routes:
+  -
+    uri: /hello
+    hosts:
+      - filtered.test
+    upstream:
+      service_name: service_broken
+      discovery_type: consul
+      type: roundrobin
+      discovery_args:
+        metadata:
+          lane: a
+  -
+    uri: /hello
+    hosts:
+      - unfiltered.test
+    upstream:
+      service_name: service_broken
+      discovery_type: consul
+      type: roundrobin
+#END
+--- config
+    location /t {
+        content_by_lua_block {
+            -- a value that can't be decoded, as if the shared dict entry was
+            -- corrupted, so the lookup fails without the service being missing
+            ngx.shared.consul:set("default/service_broken", "{not json")
+
+            local http = require("resty.http")
+            local uri = "http://127.0.0.1:" .. ngx.var.server_port .. "/hello"
+            for _, host in ipairs({"filtered.test", "unfiltered.test"}) do
+                local httpc = http.new()
+                local res, err = httpc:request_uri(uri, {headers = {Host = host}})
+                assert(res, "request failed: " .. (err or ""))
+                ngx.say(host, ": ", res.status, " ", res.body)
+            end
+        }
+    }
+--- request
+GET /t
+--- response_body_like
+filtered.test: 503 .*
+unfiltered.test: 200 server 1
+--- error_log
+failed to decode nodes for key: default/service_broken
