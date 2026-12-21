@@ -529,7 +529,7 @@ removed stale obj for key key: object deleted
 
 
 
-=== TEST 15: refresh_stale: a failed refresh keeps the stale item, retries, and logs once
+=== TEST 15: refresh_stale: failed refreshes keep the stale items, retry, and log once per lrucache
 --- config
     location /t {
         content_by_lua_block {
@@ -548,14 +548,16 @@ removed stale obj for key key: object deleted
             end
 
             local obj = lru_get("key", "ver", create_obj)
+            lru_get("other", "ver", create_obj)
             ngx.sleep(0.3)
             lru_get("key", "ver", create_obj)
+            lru_get("other", "ver", create_obj)
             local deadline = ngx.now() + 8
             repeat
                 ngx.sleep(0.1)
-            until created >= 4 or ngx.now() > deadline
+            until created >= 8 or ngx.now() > deadline
             ngx.say("stale item served: ", lru_get("key", "ver", create_obj) == obj)
-            ngx.say("retried: ", created >= 4)
+            ngx.say("retried: ", created >= 8)
         }
     }
 --- request
@@ -564,9 +566,9 @@ GET /t
 stale item served: true
 retried: true
 --- grep_error_log eval
-qr/failed to refresh stale obj for key key, keep serving it: upstream unavailable/
---- grep_error_log_out
-failed to refresh stale obj for key key, keep serving it: upstream unavailable
+qr/failed to refresh \d+ stale obj\(s\) in the last 60s, keep serving them, e.g. key \w+: upstream unavailable/
+--- grep_error_log_out eval
+qr/^failed to refresh 1 stale obj\(s\) in the last 60s, keep serving them, e.g. key (key|other): upstream unavailable\n$/
 --- no_error_log
 [error]
 --- timeout: 12
@@ -776,7 +778,7 @@ GET /t
 other item refreshed: true
 stale item served: true
 --- error_log
-failed to refresh stale obj for key broken, keep serving it:
+failed to refresh 1 stale obj(s) in the last 60s, keep serving them, e.g. key broken:
 bad object
 --- timeout: 10
 
@@ -940,4 +942,151 @@ GET /t
 v1 refresh failed: 1
 v2 refreshed at once: true
 v1 not retried: 1
+--- timeout: 10
+
+
+
+=== TEST 23: refresh_gone_hook: called before the removal, and only by a refresh that still owns the item
+--- config
+    location /t {
+        content_by_lua_block {
+            local core = require("apisix.core")
+
+            local hooked = {}
+            local started = {}
+            local lru_get, create_obj
+            lru_get = core.lrucache.new({
+                ttl = 0.2, count = 8, invalid_stale = true, refresh_stale = true,
+                refresh_gone_hook = function (key, err)
+                    -- the item is still cached when the hook runs
+                    local cached = lru_get(key, "v1", create_obj, key, "v1") ~= nil
+                    hooked[#hooked + 1] = key .. " (" .. err .. ", cached: "
+                                          .. tostring(cached) .. ")"
+                end,
+            })
+            create_obj = function (key, ver)
+                if ngx.get_phase() == "timer" then
+                    started[key] = true
+                    if key == "replaced" then
+                        ngx.sleep(0.5)
+                    end
+                    return nil, "deleted", true
+                end
+                return {ver = ver}
+            end
+
+            lru_get("gone", "v1", create_obj, "gone", "v1")
+            lru_get("replaced", "v1", create_obj, "replaced", "v1")
+            ngx.sleep(0.3)
+            lru_get("gone", "v1", create_obj, "gone", "v1")
+            lru_get("replaced", "v1", create_obj, "replaced", "v1")
+
+            -- created again synchronously while its refresh waits
+            local deadline = ngx.now() + 3
+            repeat
+                ngx.sleep(0.05)
+            until started["replaced"] or ngx.now() > deadline
+            local replacement = lru_get("replaced", "v2", create_obj, "replaced", "v2")
+            ngx.sleep(1)
+
+            ngx.say("hooked: ", table.concat(hooked, ", "))
+            ngx.say("replacement kept: ",
+                    lru_get("replaced", "v2", create_obj, "replaced", "v2") == replacement)
+        }
+    }
+--- request
+GET /t
+--- response_body
+hooked: gone (deleted, cached: true)
+replacement kept: true
+--- timeout: 10
+
+
+
+=== TEST 24: refresh_stale: an lrucache keeps refreshing after its refresh timer was dropped
+--- extra_init_by_lua_start
+    -- drop the first refresh timer of an lrucache uncalled, as nginx does
+    -- when running timers or connections are exhausted when it fires
+    local timer_at = ngx.timer.at
+    ngx.timer.at = function (delay, handler, ...)
+        local caller = debug.getinfo(2, "S").source
+        if not _G.lrucache_timer_dropped and caller:find("core/lrucache.lua", 1, true) then
+            _G.lrucache_timer_dropped = true
+            return true
+        end
+        return timer_at(delay, handler, ...)
+    end
+--- config
+    location /t {
+        content_by_lua_block {
+            local core = require("apisix.core")
+
+            local lru_get = core.lrucache.new({
+                ttl = 0.2, count = 8, invalid_stale = true, refresh_stale = true,
+            })
+            local refreshed = false
+            local function create_obj()
+                if ngx.get_phase() == "timer" then
+                    refreshed = true
+                end
+                return {}
+            end
+
+            lru_get("key", "ver", create_obj)
+            ngx.sleep(0.3)
+            local deadline = ngx.now() + 4
+            repeat
+                lru_get("key", "ver", create_obj)
+                ngx.sleep(0.1)
+            until refreshed or ngx.now() > deadline
+            ngx.say("timer dropped: ", _G.lrucache_timer_dropped)
+            ngx.say("refreshed: ", refreshed)
+        }
+    }
+--- request
+GET /t
+--- response_body
+timer dropped: true
+refreshed: true
+--- timeout: 10
+
+
+
+=== TEST 25: refresh_stale: the refresh runs of an lrucache never overlap
+--- config
+    location /t {
+        content_by_lua_block {
+            local core = require("apisix.core")
+
+            local lru_get = core.lrucache.new({
+                ttl = 0.2, count = 8, invalid_stale = true, refresh_stale = true,
+            })
+            local running, most_running, runs = 0, 0, 0
+            local function create_obj()
+                if ngx.get_phase() == "timer" then
+                    running = running + 1
+                    most_running = math.max(most_running, running)
+                    ngx.sleep(1.5)
+                    running = running - 1
+                    runs = runs + 1
+                end
+                return {}
+            end
+
+            lru_get("key", "ver", create_obj)
+            ngx.sleep(0.3)
+            local deadline = ngx.now() + 5
+            while ngx.now() < deadline do
+                lru_get("key", "ver", create_obj)
+                ngx.sleep(0.1)
+            end
+            ngx.say("refreshed more than once: ", runs >= 2)
+            ngx.say("most refreshes at once: ", most_running)
+        }
+    }
+--- request
+GET /t
+--- response_body
+refreshed more than once: true
+most refreshes at once: 1
 --- timeout: 10

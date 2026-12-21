@@ -62,6 +62,13 @@ local refreshing_pool = setmetatable({}, {__mode = "k"})
 -- lru_obj -> `refresh_retry_interval`; weak keys for the same reason
 local refresh_retry_pool = setmetatable({}, {__mode = "k"})
 
+-- lru_obj -> `refresh_gone_hook`; weak keys for the same reason
+local refresh_gone_hook_pool = setmetatable({}, {__mode = "k"})
+
+-- lru_obj -> {logged_at, count, key, err}: the refresh failures of an lrucache
+-- not logged yet; weak keys for the same reason
+local refresh_failure_pool = setmetatable({}, {__mode = "k"})
+
 -- lru_obj -> {inactive = seconds, access_times = {key -> last access time}}
 -- for the lrucaches created with `inactive`; weak keys for the same reason
 local inactive_lru_pool = setmetatable({}, {__mode = "k"})
@@ -124,6 +131,9 @@ end
 -- `refresh_retry_interval`: after a failed refresh, the item is not refreshed
 -- again for this many seconds instead of on the next run; the wait belongs to
 -- the pending refresh, so it ends with the item.
+-- `refresh_gone_hook(key, err)`: called when a refresh removes an item, right
+-- before the removal and only while the refresh still owns the item; it must
+-- not yield, so that nothing can change the item in between.
 local function new_lru_fun(opts)
     local item_count, item_ttl
     if opts and opts.type == 'plugin' then
@@ -147,6 +157,7 @@ local function new_lru_fun(opts)
     local pending_refreshes = {}
     stale_obj_pool[lru_obj] = pending_refreshes
     refresh_retry_pool[lru_obj] = opts and opts.refresh_retry_interval
+    refresh_gone_hook_pool[lru_obj] = opts and opts.refresh_gone_hook
 
     -- `inactive`: drop an item not accessed for this many seconds, so an
     -- expired item nobody asks for anymore is not kept until count eviction
@@ -297,6 +308,29 @@ local function is_resident(lru_obj, key, item)
 end
 
 
+-- one line per lrucache and interval, however many of its items fail: a
+-- backing service that is down fails the refresh of every stale item
+local function log_refresh_failure(lru_obj, key, err, now)
+    local failures = refresh_failure_pool[lru_obj]
+    if not failures then
+        failures = {count = 0}
+        refresh_failure_pool[lru_obj] = failures
+    end
+
+    failures.count = failures.count + 1
+    failures.key, failures.err = key, err
+    if failures.logged_at and now - failures.logged_at < REFRESH_FAILURE_LOG_INTERVAL then
+        return
+    end
+
+    log.warn("failed to refresh ", failures.count, " stale obj(s) in the last ",
+             REFRESH_FAILURE_LOG_INTERVAL, "s, keep serving them, e.g. key ",
+             tostring(failures.key), ": ", failures.err)
+    failures.logged_at = now
+    failures.count = 0
+end
+
+
 local function refresh_lru_stale_objs(lru_obj, keys)
     local retry_interval = refresh_retry_pool[lru_obj]
     -- snapshot first: creating an object may yield, and the pending refreshes
@@ -346,6 +380,14 @@ local function refresh_lru_stale_objs(lru_obj, keys)
             log.info("successfully refresh stale obj for key ",
                         tostring(key), " to ver ", ver)
         elseif gone then
+            local gone_hook = refresh_gone_hook_pool[lru_obj]
+            if gone_hook then
+                local hook_ok, hook_err = pcall(gone_hook, key, err)
+                if not hook_ok then
+                    log.error("failed to run refresh_gone_hook for key ",
+                              tostring(key), ": ", hook_err)
+                end
+            end
             lru_obj:delete(key)
             keys[key] = nil
             local inactive_lru = inactive_lru_pool[lru_obj]
@@ -354,19 +396,12 @@ local function refresh_lru_stale_objs(lru_obj, keys)
             end
             log.info("removed stale obj for key ", tostring(key), ": ", err)
         else
-            -- the stale object keeps being served and the refresh is retried:
-            -- log the failure once per interval, not per retry
+            -- the stale object keeps being served and the refresh is retried
             local now = ngx_now()
             if retry_interval then
                 new_obj.retry_at = now + retry_interval
             end
-            if not new_obj.failure_logged_at
-               or now - new_obj.failure_logged_at >= REFRESH_FAILURE_LOG_INTERVAL
-            then
-                new_obj.failure_logged_at = now
-                log.warn("failed to refresh stale obj for key ", tostring(key),
-                         ", keep serving it: ", err)
-            end
+            log_refresh_failure(lru_obj, key, err, now)
         end
 
         ::continue::
@@ -375,13 +410,18 @@ end
 
 
 local function run_lru_refresh(premature, lru_obj, keys)
-    if not premature then
-        local ok, err = pcall(refresh_lru_stale_objs, lru_obj, keys)
-        if not ok then
-            log.error("failed to refresh stale objs: ", err)
-        end
+    if premature or refreshing_pool[lru_obj] then
+        return
     end
+
+    -- mark the run here, not when its timer is created: a timer that fires
+    -- while running timers or connections are exhausted is dropped uncalled
+    refreshing_pool[lru_obj] = true
+    local ok, err = pcall(refresh_lru_stale_objs, lru_obj, keys)
     refreshing_pool[lru_obj] = nil
+    if not ok then
+        log.error("failed to refresh stale objs: ", err)
+    end
 end
 
 
@@ -391,9 +431,7 @@ local function refresh_stale_objs()
     for lru_obj, keys in pairs(stale_obj_pool) do
         if next(keys) and not refreshing_pool[lru_obj] then
             local ok, err = timer_at(0, run_lru_refresh, lru_obj, keys)
-            if ok then
-                refreshing_pool[lru_obj] = true
-            else
+            if not ok then
                 log.error("failed to create the timer to refresh stale objs: ", err)
             end
         end
