@@ -598,6 +598,8 @@ Introduced in [v3.9.0](https://github.com/apache/apisix/releases/tag/3.9.0)
 
 Triggers a hot reload of the plugins.
 
+A node that serves the Admin API reloads the plugin list from `conf/config.yaml`. A node that does not, such as a `data_plane` node, runs the plugin list stored in `/plugins` (in etcd, or the `plugins` section of `apisix.yaml` in standalone mode), and the reload keeps that list. It uses the list in `conf/config.yaml` only while `/plugins` holds no list.
+
 ```shell
 curl "http://127.0.0.1:9090/v1/plugins/reload" -X PUT
 ```
