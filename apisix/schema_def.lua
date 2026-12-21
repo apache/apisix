@@ -1226,9 +1226,9 @@ _M.plugin_injected_schema = {
                 type = "string",
             },
             run_policy = {
-                description = "when set to prefer_route, the global rule's instance " ..
-                              "of the plugin is skipped if the matched route also " ..
-                              "configures the plugin",
+                description = "only in a global rule: when set to prefer_route, the " ..
+                              "global rule's instance of the plugin is skipped for " ..
+                              "requests where the matched route's own instance runs",
                 type = "string",
                 enum = {"prefer_route"},
             },

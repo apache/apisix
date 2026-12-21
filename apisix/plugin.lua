@@ -582,24 +582,6 @@ local function meta_filter(ctx, plugin_name, plugin_conf)
 end
 
 
--- `_meta.run_policy` on the route's or the global rule's configuration of the
--- plugin takes effect as well as the `run_policy` defined by the plugin itself.
--- The route's configuration comes first.
-local function get_run_policy(plugin_obj, plugin_conf, plugin_conf_in_route)
-    local meta = type(plugin_conf_in_route) == "table" and plugin_conf_in_route._meta
-    if meta and meta.run_policy then
-        return meta.run_policy
-    end
-
-    meta = plugin_conf._meta
-    if meta and meta.run_policy then
-        return meta.run_policy
-    end
-
-    return plugin_obj.run_policy
-end
-
-
 function _M.filter(ctx, conf, plugins, route_conf)
     local user_plugin_conf = conf.value.plugins
     if user_plugin_conf == nil or
@@ -626,11 +608,23 @@ function _M.filter(ctx, conf, plugins, route_conf)
 
         if route_plugin_conf ~= nil then
             local plugin_conf_in_route = route_plugin_conf[name]
-            if plugin_conf_in_route and not check_disable(plugin_conf_in_route)
-               and get_run_policy(plugin_obj, plugin_conf, plugin_conf_in_route)
-                   == "prefer_route"
-            then
-                goto continue
+            local disable_in_route = check_disable(plugin_conf_in_route)
+            if plugin_conf_in_route and not disable_in_route then
+                if plugin_obj.run_policy == "prefer_route" then
+                    goto continue
+                end
+
+                -- A global rule that opts in through `_meta.run_policy` gives way
+                -- only when the route's instance runs for this request. ctx.conf_*
+                -- still describe the route here (see run_global_rules), so the
+                -- route's filter result is cached under the route, as it is when
+                -- the route's instance runs, and never under the global rule.
+                local meta = plugin_conf._meta
+                if meta and meta.run_policy == "prefer_route"
+                   and meta_filter(ctx, name, plugin_conf_in_route)
+                then
+                    goto continue
+                end
             end
         end
 
@@ -1461,13 +1455,32 @@ local function own_empty_yaml_plugin_conf(plugins_conf, name)
 end
 
 
-local function check_schema(plugins_conf, schema_type, skip_disabled_plugin)
+-- `_meta.run_policy` lets a global rule give way to the route, so anywhere else
+-- it is rejected instead of being accepted and doing nothing
+local function check_run_policy_scope(name, plugin_conf)
+    if plugin_conf._meta and plugin_conf._meta.run_policy ~= nil then
+        return false, "failed to check the configuration of plugin " .. name
+                      .. " err: _meta.run_policy is only supported in global rules"
+    end
+
+    return true
+end
+
+
+local function check_schema(plugins_conf, schema_type, skip_disabled_plugin, is_global_rule)
     for name in pairs(plugins_conf) do
         local plugin_conf = own_empty_yaml_plugin_conf(plugins_conf, name)
         local ok, err = check_single_plugin_schema(name, plugin_conf,
             schema_type, skip_disabled_plugin)
         if not ok then
             return false, err
+        end
+
+        if not is_global_rule then
+            ok, err = check_run_policy_scope(name, plugin_conf)
+            if not ok then
+                return false, err
+            end
         end
     end
 
@@ -1483,6 +1496,11 @@ local function stream_check_schema(plugins_conf, schema_type, skip_disabled_plug
         if type(plugin_conf) ~= "table" then
             return false, "invalid plugin conf type " .. type(plugin_conf) ..
                 " for plugin [" .. name .. "]"
+        end
+
+        local ok, err = check_run_policy_scope(name, plugin_conf)
+        if not ok then
+            return false, err
         end
 
         local plugin_obj = stream_local_plugins_hash[name]
@@ -1516,7 +1534,7 @@ end
 _M.stream_check_schema = stream_check_schema
 
 
-function _M.plugin_checker(item, schema_type)
+local function check_item_plugins(item, schema_type, is_global_rule)
     if item.plugins then
         if enable_gde() then
             -- decrypt conf before validation so that content-level checks
@@ -1528,10 +1546,20 @@ function _M.plugin_checker(item, schema_type)
         end
 
         local skip_disabled_plugins = not (core.config.type == "yaml" or core.config.type == "json")
-        return check_schema(item.plugins, schema_type, skip_disabled_plugins)
+        return check_schema(item.plugins, schema_type, skip_disabled_plugins, is_global_rule)
     end
 
     return true
+end
+
+
+function _M.plugin_checker(item, schema_type)
+    return check_item_plugins(item, schema_type, false)
+end
+
+
+function _M.global_rule_plugin_checker(item)
+    return check_item_plugins(item, nil, true)
 end
 
 
@@ -1775,9 +1803,6 @@ function _M.run_global_rules(api_ctx, global_rules, conf_version, phase_name)
                                                              conf_version)
 
         local route = api_ctx.matched_route
-        api_ctx.conf_type = "global_rule"
-        api_ctx.conf_version = dummy_global_rule.modifiedIndex
-        api_ctx.conf_id = dummy_global_rule.value.id
 
         -- The filtered set depends only on the merged global rule (itself cached
         -- per conf_version) and on the matched route, so it does not need
@@ -1789,6 +1814,9 @@ function _M.run_global_rules(api_ctx, global_rules, conf_version, phase_name)
         -- same plugin, and api_ctx.matched_route is replaced when a consumer's
         -- configuration is merged in -- which happens after the rewrite phase
         -- has run but before access.
+        -- It is filtered before ctx.conf_* are switched to the global rule below:
+        -- a global rule's `_meta.run_policy` evaluates the route's `_meta.filter`,
+        -- whose per-request result is cached under ctx.conf_*.
         -- The table is returned to the pool in http_log_phase.
         local plugins = api_ctx.global_plugins
         if not (plugins
@@ -1803,6 +1831,10 @@ function _M.run_global_rules(api_ctx, global_rules, conf_version, phase_name)
             api_ctx.global_plugins_route = route
             api_ctx.global_plugins_version = dummy_global_rule.modifiedIndex
         end
+
+        api_ctx.conf_type = "global_rule"
+        api_ctx.conf_version = dummy_global_rule.modifiedIndex
+        api_ctx.conf_id = dummy_global_rule.value.id
 
         _M.run_plugin(phase_name, plugins, api_ctx)
 
