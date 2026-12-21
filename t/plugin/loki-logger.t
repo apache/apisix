@@ -1074,3 +1074,101 @@ qr/loki value 1: elements=2 line=\{.*"route_id":"1"/
 --- no_error_log
 elements=3
 [error]
+
+
+
+=== TEST 33: a log field named loki_structured_metadata stays in the line, also on retry
+--- http_config
+    server {
+        listen 12011;
+
+        location /loki/api/v1/push {
+            content_by_lua_block {
+                local cjson = require("cjson.safe")
+                ngx.req.read_body()
+                local body = cjson.decode(ngx.req.get_body_data())
+
+                local state = package.loaded.loki_retry_test
+                if not state then
+                    state = {pushes = 0}
+                    package.loaded.loki_retry_test = state
+                end
+                state.pushes = state.pushes + 1
+
+                for _, stream in ipairs(body.streams) do
+                    for i, value in ipairs(stream.values) do
+                        ngx.log(ngx.WARN, "loki push ", state.pushes, " value ", i,
+                                ": elements=", #value, " line=", value[2])
+                    end
+                end
+
+                -- fail the first push so the batch processor retries it
+                ngx.status = state.pushes == 1 and 500 or 204
+            }
+        }
+    }
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+            local code, body = t('/apisix/admin/plugin_metadata/loki-logger',
+                ngx.HTTP_PUT,
+                [[{
+                    "log_format": {
+                        "route_id": "$route_id",
+                        "loki_structured_metadata": "custom"
+                    }
+                }]]
+            )
+            if code >= 300 then
+                ngx.status = code
+                ngx.say(body)
+                return
+            end
+
+            code, body = t('/apisix/admin/routes/1',
+                ngx.HTTP_PUT,
+                [[{
+                    "plugins": {
+                        "loki-logger": {
+                            "endpoint_addrs": ["http://127.0.0.1:12011"],
+                            "batch_max_size": 1,
+                            "max_retry_count": 1,
+                            "retry_delay": 0
+                        }
+                    },
+                    "upstream": {
+                        "nodes": {
+                            "127.0.0.1:1980": 1
+                        },
+                        "type": "roundrobin"
+                    },
+                    "uri": "/hello"
+                }]]
+            )
+            if code >= 300 then
+                ngx.status = code
+                ngx.say(body)
+                return
+            end
+
+            local http = require("resty.http")
+            local httpc = http.new()
+            local res, err = httpc:request_uri(
+                "http://127.0.0.1:" .. ngx.var.server_port .. "/hello")
+            assert(res, "request failed: " .. (err or ""))
+
+            ngx.sleep(2)
+
+            t('/apisix/admin/plugin_metadata/loki-logger', ngx.HTTP_DELETE)
+            ngx.say("passed")
+        }
+    }
+--- response_body
+passed
+--- error_log eval
+[qr/loki push 1 value 1: elements=2 line=\{.*"loki_structured_metadata":"custom"/,
+ qr/loki push 2 value 1: elements=2 line=\{.*"loki_structured_metadata":"custom"/]
+--- no_error_log
+elements=3
+--- timeout: 10

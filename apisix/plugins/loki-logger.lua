@@ -21,6 +21,7 @@ local http            = require("resty.http")
 local new_tab         = require("table.new")
 
 local pairs        = pairs
+local setmetatable = setmetatable
 local ipairs       = ipairs
 local tostring     = tostring
 local math_random  = math.random
@@ -31,6 +32,11 @@ local ngx          = ngx
 local str_format   = core.string.format
 
 local plugin_name = "loki-logger"
+
+-- structured metadata of each pending entry, kept out of the entry itself so
+-- it can't clash with a user-defined log field of the same name. Weak keys
+-- let it go once the batch processor drops the entry.
+local metadata_by_entry = setmetatable({}, {__mode = "k"})
 local batch_processor_manager = bp_manager_mod.new("loki logger", plugin_name)
 
 local schema = {
@@ -276,7 +282,7 @@ function _M.log(conf, ctx)
         end
 
         if has_metadata then
-            entry.loki_structured_metadata = metadata
+            metadata_by_entry[entry] = metadata
         end
     end
 
@@ -294,17 +300,15 @@ function _M.log(conf, ctx)
         for _, entry in ipairs(entries) do
             local entry_labels = entry.loki_labels
             local log_time = entry.loki_log_time
-            local metadata = entry.loki_structured_metadata
+            local metadata = metadata_by_entry[entry]
             -- remove logger internal fields so they don't leak into the encoded
             -- log line, then restore them: the batch processor reuses the same
             -- entry tables on retry, so they must survive a failed flush
             entry.loki_log_time = nil
             entry.loki_labels = nil
-            entry.loki_structured_metadata = nil
             local line = core.json.encode(entry)
             entry.loki_log_time = log_time
             entry.loki_labels = entry_labels
-            entry.loki_structured_metadata = metadata
 
             local key = gen_label_key(entry_labels)
             local stream = stream_by_key[key]
