@@ -146,20 +146,25 @@ deployment:
 --- extra_init_by_lua_start
     local real_rand = require("resty.openssl.rand")
     local resty_str = require("resty.string")
-    local recorded = { calls = 0 }
+    local recorded = { calls = 0, orig = real_rand }
     package.loaded["test_csprng_spy"] = recorded
     package.loaded["resty.openssl.rand"] = {
-        bytes = function(len, private)
+        bytes = function(len, private, ...)
+            if ngx.get_phase() ~= "init" then
+                return real_rand.bytes(len, private, ...)
+            end
             recorded.calls = recorded.calls + 1
             recorded.len = len
             recorded.private = private
-            local out, err = real_rand.bytes(len, private)
+            local out, err = real_rand.bytes(len, private, ...)
             if out then
                 recorded.expected_hex = resty_str.to_hex(out)
             end
             return out, err
         end
     }
+--- extra_init_by_lua
+    package.loaded["resty.openssl.rand"] = package.loaded["test_csprng_spy"].orig
 --- config
     location /t {
         content_by_lua_block {
@@ -203,14 +208,20 @@ deployment:
 routes: []
 #END
 --- extra_init_by_lua_start
-    local spy = { calls = 0 }
+    local real_rand = require("resty.openssl.rand")
+    local spy = { calls = 0, orig = real_rand }
     package.loaded["test_dp_spy"] = spy
     package.loaded["resty.openssl.rand"] = {
-        bytes = function()
+        bytes = function(len, private, ...)
+            if ngx.get_phase() ~= "init" then
+                return real_rand.bytes(len, private, ...)
+            end
             spy.calls = spy.calls + 1
             return nil, "should not be called on data_plane"
         end
     }
+--- extra_init_by_lua
+    package.loaded["resty.openssl.rand"] = package.loaded["test_dp_spy"].orig
 --- config
     location /t {
         content_by_lua_block {
