@@ -140,7 +140,7 @@ import TabItem from '@theme/TabItem';
 | introspection_expiry_claim | string | 否 | exp | | 过期 claim 的名称，用于控制缓存和内省的访问令牌的 TTL。 |
 | introspection_addon_headers | array[string] | 否 | | | 用于向内省 HTTP 请求追加额外头值。如果指定的头在原始请求中不存在，则不会追加该值。 |
 | claim_validator | object | 否 | | | JWT claim 验证配置。 |
-| claim_validator.issuer.valid_issuers | array[string] | 否 | | | 受信任的 JWT 颁发者数组。如果未配置，将使用发现端点返回的颁发者；在发现文档无法获取期间令牌会被拒绝，因为此时没有已知的受信任颁发者。 |
+| claim_validator.issuer.valid_issuers | array[string] | 否 | | | 受信任的令牌颁发者数组。使用 `public_key` 或 `use_jwks` 在本地验证令牌时，如果未配置，将使用发现端点返回的颁发者；在发现文档无法获取期间令牌会被拒绝，因为此时没有已知的受信任颁发者。使用内省验证令牌时，仅在配置了该项后才会检查内省响应中的 `iss`，`iss` 缺失或不在数组中的响应会被拒绝。如果内省端点会将多个颁发者的令牌报告为有效，请配置该项。 |
 | claim_validator.audience | object | 否 | | | [受众 claim](https://openid.net/specs/openid-connect-core-1_0.html) 验证配置。 |
 | claim_validator.audience.claim | string | 否 | aud | | 包含受众的 claim 名称。 |
 | claim_validator.audience.required | boolean | 否 | false | | 如果为 true，则受众 claim 为必填项，claim 名称为 `claim` 中定义的名称。 |
