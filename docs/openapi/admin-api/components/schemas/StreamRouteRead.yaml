@@ -155,7 +155,9 @@ properties:
     type: boolean
     description: forward the TLS stream to the upstream untouched instead of terminating it here; only consulted on a mixed listen, one with both tls and tls_passthrough set
   upstream:
-    $ref: ./UpstreamRead.yaml
+    allOf:
+      - $ref: ./UpstreamReadCommon.yaml
+    unevaluatedProperties: false
   update_time:
     type: integer
     readOnly: true
