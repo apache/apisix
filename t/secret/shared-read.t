@@ -57,6 +57,8 @@ _EOC_
                     k1 = "v1", k2 = "v2", k3 = "v3", k4 = "v4", k5 = "v5",
                     k6 = ngx.shared.mock_secrets:get("k6"),
                 }
+                -- "name" is the last segment of the path
+                data.name = string.gsub(ngx.var.uri, ".*/", "")
                 -- under the prefixes old and new, k2 names its prefix and path
                 local prefix, path = string.match(ngx.var.uri, "^/v1/(%a+)/(%a+)")
                 if prefix == "old" or prefix == "new" then
@@ -1601,3 +1603,187 @@ failed to resolve secret reference in consumer auth credential
 --- response_body
 new: jack, old: -
 new: jack, old: -
+
+
+
+=== TEST 31: vault: a rebuild timer dropped uncalled is scheduled again
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+            local consumer = require("apisix.consumer")
+            local dict = ngx.shared.mock_secrets
+
+            local function put(uri, conf)
+                local code, body = t(uri, ngx.HTTP_PUT, conf)
+                if code >= 300 then
+                    ngx.say(uri, ": ", body)
+                end
+            end
+            local function find(key)
+                local c = consumer.find_consumer("key-auth", "key", key)
+                return c and c.username or "-"
+            end
+            put("/apisix/admin/secrets/vault/mock", [[{
+                "uri": "http://127.0.0.1:18300",
+                "prefix": "kv/apisix",
+                "token": "root"
+            }]])
+            put("/apisix/admin/consumers", [[{
+                "username": "dropped",
+                "plugins": {"key-auth": {"key": "$secret://vault/mock/droph/name"}}
+            }]])
+            ngx.sleep(0.5)
+            dict:set("status:/v1/kv/apisix/droph", 500)
+            ngx.say("outage: ", find("droph"))
+
+            -- the running timers are exhausted when the retry deadline expires,
+            -- so the rebuild timer is dropped without being called
+            ngx.sleep(1.1)
+            for _ = 1, 300 do
+                ngx.timer.at(0, function() ngx.sleep(1) end)
+            end
+            find("droph")
+            dict:delete("status:/v1/kv/apisix/droph")
+
+            local found = find("droph")
+            local start = ngx.now()
+            while found ~= "dropped" and ngx.now() < start + 4 do
+                ngx.sleep(0.1)
+                found = find("droph")
+            end
+            ngx.say("recovered: ", found)
+        }
+    }
+--- response_body
+outage: -
+recovered: dropped
+--- error_log
+lua failed to run timer
+--- timeout: 10
+
+
+
+=== TEST 32: vault: a background rebuild of a replaced version does not publish
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+            local consumer = require("apisix.consumer")
+            local dict = ngx.shared.mock_secrets
+
+            local function put(uri, conf)
+                local code, body = t(uri, ngx.HTTP_PUT, conf)
+                if code >= 300 then
+                    ngx.say(uri, ": ", body)
+                end
+            end
+            local function find(key)
+                local c = consumer.find_consumer("key-auth", "key", key)
+                return c and c.username or "-"
+            end
+            put("/apisix/admin/secrets/vault/mock", [[{
+                "uri": "http://127.0.0.1:18300",
+                "prefix": "kv/apisix",
+                "token": "root"
+            }]])
+            local secret = require("apisix.secret")
+            for _, c in ipairs({{"failing2", "slowi/k1"}, {"slowpoke", "slowj/k2"}}) do
+                put("/apisix/admin/consumers", [[{
+                    "username": "]] .. c[1] .. [[",
+                    "plugins": {"key-auth": {"key": "$secret://vault/mock/]] .. c[2] .. [["}}
+                }]])
+            end
+            ngx.sleep(0.5)
+            dict:set("status:/v1/kv/apisix/slowi", 500)
+            local v1 = consumer.plugin("key-auth")
+            find("any")
+            ngx.sleep(1.1)
+
+            -- the configuration changes, without slowpoke, whose path is slow
+            t("/apisix/admin/consumers/slowpoke", ngx.HTTP_DELETE)
+            ngx.sleep(0.5)
+            dict:set("delay:/v1/kv/apisix/slowi", 0.2)
+            dict:set("delay:/v1/kv/apisix/slowj", 0.6)
+
+            -- the first build of the new version starts, then the expired
+            -- previous version schedules its background rebuild
+            local first = ngx.thread.spawn(find, "any")
+            ngx.sleep(0.05)
+            consumer.consumers_kv("key-auth", v1, "key")
+            ngx.thread.wait(first)
+            ngx.sleep(1)
+
+            local new_read_context = secret.new_read_context
+            local builds = 0
+            secret.new_read_context = function()
+                builds = builds + 1
+                return new_read_context()
+            end
+            for _ = 1, 5 do
+                find("any")
+            end
+            secret.new_read_context = new_read_context
+            ngx.say("builds of the new version: ", builds)
+        }
+    }
+--- response_body
+builds of the new version: 0
+--- error_log
+failed to resolve secret reference in consumer auth credential
+--- timeout: 10
+
+
+
+=== TEST 33: vault: a failure to create the rebuild timer is logged once a minute
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+            local consumer = require("apisix.consumer")
+            local dict = ngx.shared.mock_secrets
+
+            local function put(uri, conf)
+                local code, body = t(uri, ngx.HTTP_PUT, conf)
+                if code >= 300 then
+                    ngx.say(uri, ": ", body)
+                end
+            end
+            local function find(key)
+                local c = consumer.find_consumer("key-auth", "key", key)
+                return c and c.username or "-"
+            end
+            put("/apisix/admin/secrets/vault/mock", [[{
+                "uri": "http://127.0.0.1:18300",
+                "prefix": "kv/apisix",
+                "token": "root"
+            }]])
+            put("/apisix/admin/consumers", [[{
+                "username": "notimer",
+                "plugins": {"key-auth": {"key": "$secret://vault/mock/notimer/name"}}
+            }]])
+            ngx.sleep(0.5)
+            dict:set("status:/v1/kv/apisix/notimer", 500)
+            find("notimer")
+            ngx.sleep(1.1)
+
+            -- the pending timers are exhausted
+            local function noop() end
+            for _ = 1, 1100 do
+                ngx.timer.at(10, noop)
+            end
+            local deadline = ngx.now() + 2.5
+            while ngx.now() < deadline do
+                find("notimer")
+                ngx.sleep(0.1)
+            end
+            ngx.say("done")
+        }
+    }
+--- response_body
+done
+--- grep_error_log eval
+qr/failed to create the timer to rebuild the consumer lookup map[^:]*/
+--- grep_error_log_out
+failed to create the timer to rebuild the consumer lookup map 1 time(s) since the last report
+--- timeout: 10

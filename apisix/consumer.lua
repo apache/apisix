@@ -222,6 +222,9 @@ end
 -- build that finishes late with older secret values never replaces a newer
 -- map.
 local MAX_RETRY_INTERVAL = 60
+-- a timer can be dropped uncalled, so a rebuild is scheduled again after this
+local RESCHEDULE_INTERVAL = 1
+local TIMER_FAILURE_LOG_INTERVAL = 60
 
 
 local function map_state(plugin_name)
@@ -330,7 +333,8 @@ local function build_map(state, version, consumers_conf, key_attr, background)
     local attempt = state.attempt
 
     local map, complete = create_consume_cache(consumers_conf, key_attr, state, attempt)
-    if attempt > state.published then
+    -- a background rebuild of a version that a newer one has replaced retires
+    if attempt > state.published and not (background and state.version ~= version) then
         state.published = attempt
         state.map = map
         state.version = version
@@ -343,17 +347,35 @@ end
 
 
 local function rebuild_in_background(premature, state, version, consumers_conf, key_attr)
-    -- a build of a newer version has replaced the map meanwhile
-    if not premature and state.version == version then
-        local ok, err = pcall(build_map, state, version, consumers_conf, key_attr, true)
-        if not ok then
-            core.log.error("failed to rebuild the consumer lookup map: ", err)
-            if state.version == version then
-                set_retry(state, false, true)
-            end
+    if premature or state.rebuilding or state.version ~= version then
+        return
+    end
+
+    -- mark the run here, not when its timer is created: a timer that fires
+    -- while running timers or connections are exhausted is dropped uncalled
+    state.rebuilding = true
+    local ok, err = pcall(build_map, state, version, consumers_conf, key_attr, true)
+    state.rebuilding = nil
+    if not ok then
+        core.log.error("failed to rebuild the consumer lookup map: ", err)
+        if state.version == version then
+            set_retry(state, false, true)
         end
     end
-    state.rebuilding = nil
+end
+
+
+local function log_timer_failure(state, err, now)
+    state.timer_failures = (state.timer_failures or 0) + 1
+    if state.timer_failure_logged_at
+       and now - state.timer_failure_logged_at < TIMER_FAILURE_LOG_INTERVAL then
+        return
+    end
+
+    core.log.warn("failed to create the timer to rebuild the consumer lookup map ",
+                  state.timer_failures, " time(s) since the last report: ", err)
+    state.timer_failure_logged_at = now
+    state.timer_failures = 0
 end
 
 
@@ -366,14 +388,14 @@ local function lookup_map(plugin_name, version, consumers_conf, key_attr)
         return build_map(state, version, consumers_conf, key_attr)
     end
 
-    if state.deadline and state.deadline <= ngx_now() and not state.rebuilding then
+    local now = ngx_now()
+    if state.deadline and state.deadline <= now and not state.rebuilding
+       and not (state.scheduled_at and now - state.scheduled_at < RESCHEDULE_INTERVAL) then
+        state.scheduled_at = now
         local ok, err = timer_at(0, rebuild_in_background, state, version,
                                  consumers_conf, key_attr)
-        if ok then
-            state.rebuilding = true
-        else
-            core.log.error("failed to create the timer to rebuild the consumer lookup map: ",
-                           err)
+        if not ok then
+            log_timer_failure(state, err, now)
         end
     end
     return state.map
