@@ -141,9 +141,9 @@ local function parse_secret_uri(secret_uri)
 end
 
 
--- `reads`, when given, lives for one resolution: each secret manager config is
--- looked up once in it, and is passed to the provider, which may read each of
--- its containers once in it with read_container.
+-- `reads`, when given, lives for one resolution, see new_read_context. It is
+-- passed to the provider, which may read each of its containers once in it
+-- with read_container.
 local function fetch_by_uri_secret(secret_uri, reads)
     core.log.info("fetching data from secret uri: ", secret_uri)
     local opts, err = parse_secret_uri(secret_uri)
@@ -152,7 +152,7 @@ local function fetch_by_uri_secret(secret_uri, reads)
     end
 
     local conf
-    if reads then
+    if reads and reads.confs then
         local conf_id = opts.manager .. "/" .. opts.confid
         conf = reads.confs[conf_id]
         if not conf then
@@ -207,8 +207,9 @@ function _M.read_container(reads, conf, key, read, ...)
         reads.containers[conf] = containers
     end
 
+    -- a secret that does not exist (an AWS probe) stays so in the context
     local res = containers[key]
-    if not res or (res[1] == nil and not res.retried) then
+    if not res or (res[1] == nil and not res[3] and not res.retried) then
         local retried = res ~= nil
         res = {read(...)}
         res.retried = retried
@@ -256,9 +257,11 @@ local secrets_cache = new_lrucache()
 local ssl_material_cache = new_lrucache()
 
 
--- Returns a context for one resolution, see read_container.
-function _M.new_read_context()
-    return {confs = {}, containers = {}}
+-- Returns a context for one resolution, see read_container. With `pin_confs`,
+-- each secret manager config is looked up once in it, so a resolution that is
+-- versioned as a whole is resolved with one version of each config.
+function _M.new_read_context(pin_confs)
+    return {confs = pin_confs and {} or nil, containers = {}}
 end
 
 
@@ -345,7 +348,7 @@ local function fetch_all(uris)
     local vals = {}
     -- the certificates and keys share their container reads, so a pair is read
     -- from one version of its secret whatever happens between the two fields
-    local reads = _M.new_read_context()
+    local reads = _M.new_read_context(true)
     for _, uri in ipairs(uris) do
         local val, err
         if string.has_prefix(uri, PREFIX) then

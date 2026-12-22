@@ -112,7 +112,7 @@ local function make_request_to_aws(conf, key)
         return nil, "invalid status code " .. res.status, not_found
     end
 
-    if not res.body.SecretString then
+    if type(res.body) ~= "table" or type(res.body.SecretString) ~= "string" then
         return nil, "no SecretString in secret: " .. key
     end
 
@@ -127,8 +127,8 @@ local function read_secret(conf, reads, secret_id)
 end
 
 
-local function get_field(res, secret_id, field)
-    local data, err = core.json.decode(res)
+local function get_field(reads, res, secret_id, field)
+    local data, err = shared_read.decode_json(reads, res)
     if type(data) ~= "table" then
         return nil, "failed to decode result, secret: " .. secret_id
                     .. ", field: " .. field .. ", err: " .. (err or "not a JSON object")
@@ -194,7 +194,7 @@ function _M.get(conf, key, reads)
         if not res then
             return nil, "failed to retrieve data from aws secret manager: " .. err
         end
-        return get_field(res, secret_id, json_key)
+        return get_field(reads, res, secret_id, json_key)
     end
 
     local main_key = key
@@ -209,7 +209,7 @@ function _M.get(conf, key, reads)
                 return res
             end
 
-            return get_field(res, main_key, sub_key)
+            return get_field(reads, res, main_key, sub_key)
         end
 
         last_err = err

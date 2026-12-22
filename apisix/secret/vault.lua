@@ -26,6 +26,7 @@ local norm_path = require("pl.path").normpath
 
 local sub        = core.string.sub
 local rfind_char = core.string.rfind_char
+local type       = type
 local env        = core.env
 
 local schema = {
@@ -100,7 +101,7 @@ local function read_data(conf, main_key)
     end
 
     local ret = core.json.decode(res)
-    if not ret or not ret.data then
+    if type(ret) ~= "table" or type(ret.data) ~= "table" then
         return nil, "failed to decode result, path: " .. main_key
     end
 

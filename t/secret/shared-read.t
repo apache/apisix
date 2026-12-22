@@ -320,13 +320,29 @@ reads: 2
         log_by_lua_block {
             ngx.log(ngx.WARN, "owner got ", ngx.ctx.owner_value,
                     ", reads: ", reads("/v1/kv/apisix/pair"))
+
+            -- no read is in flight now: this one fails at once, and the next
+            -- read in a phase that can yield does not wait for it
+            local vault = require("apisix.secret.vault")
+            local conf = ngx.ctx.conf
+            ngx.shared.mock_secrets:delete("delay:/v1/kv/apisix/pair")
+            local ok = pcall(vault.get, conf, "pair/k3")
+            ngx.timer.at(0, function()
+                local start = ngx.now()
+                local val = vault.get(conf, "pair/k4")
+                ngx.update_time()
+                ngx.log(ngx.WARN, "log phase read ok: ", ok, ", timer got ", val,
+                        " after ", ngx.now() - start < 0.5)
+            end)
         }
     }
 --- response_body
 done
+--- wait: 1
 --- error_log
 header filter read returned after true, ok: false, err:
 owner got v1, reads: 1
+log phase read ok: false, timer got v4 after true
 
 
 
@@ -349,8 +365,9 @@ owner got v1, reads: 1
             end, {"k1", "k2"})
             ngx.update_time()
             local elapsed = ngx.now() - start
-            ngx.say(table.concat(res, " "), ", waited for the timeout: ", elapsed > 0.5 and elapsed < 1.5)
+            ngx.say(table.concat(res, " "), ", waited for the timeout: ", elapsed > 1 and elapsed < 2)
 
+            -- the waiters share one more read
             ngx.say(vault.get(conf, "pair/k3"))
             ngx.say("reads: ", reads(path))
         }
@@ -358,7 +375,7 @@ owner got v1, reads: 1
 --- response_body
 v1 v2, waited for the timeout: true
 v3
-reads: 4
+reads: 3
 
 
 
@@ -755,10 +772,10 @@ tom: 200, jack: 200, reads: 5
                 "prefix": "kv/apisix",
                 "token": "root"
             }]])
-            for name, field in pairs({jack = "k1", rose = "k2", tom = "k3"}) do
+            for _, consumer in ipairs({{"jack", "k1"}, {"rose", "k2"}, {"tom", "k3"}}) do
                 put("/apisix/admin/consumers", [[{
-                    "username": "]] .. name .. [[",
-                    "plugins": {"key-auth": {"key": "$secret://vault/mock/pair/]] .. field .. [["}}
+                    "username": "]] .. consumer[1] .. [[",
+                    "plugins": {"key-auth": {"key": "$secret://vault/mock/pair/]] .. consumer[2] .. [["}}
                 }]])
             end
             put("/apisix/admin/routes/1", [[{
@@ -809,10 +826,10 @@ failed to resolve secret reference: $secret://vault/mock/pair/k1
                 "prefix": "kv/apisix",
                 "token": "root"
             }]])
-            for name, field in pairs({jack = "k1", rose = "k2", tom = "k3"}) do
+            for _, consumer in ipairs({{"jack", "k1"}, {"rose", "k2"}, {"tom", "k3"}}) do
                 put("/apisix/admin/consumers", [[{
-                    "username": "]] .. name .. [[",
-                    "plugins": {"key-auth": {"key": "$secret://vault/mock/pair/]] .. field .. [["}}
+                    "username": "]] .. consumer[1] .. [[",
+                    "plugins": {"key-auth": {"key": "$secret://vault/mock/pair/]] .. consumer[2] .. [["}}
                 }]])
             end
             put("/apisix/admin/routes/1", [[{
@@ -884,10 +901,10 @@ failed to resolve secret reference in consumer auth credential
                 "prefix": "kv/apisix",
                 "token": "root"
             }]])
-            for name, field in pairs({jack = "k1", rose = "k2", tom = "k3"}) do
+            for _, consumer in ipairs({{"jack", "k1"}, {"rose", "k2"}, {"tom", "k3"}}) do
                 put("/apisix/admin/consumers", [[{
-                    "username": "]] .. name .. [[",
-                    "plugins": {"key-auth": {"key": "$secret://vault/mock/pair/]] .. field .. [["}}
+                    "username": "]] .. consumer[1] .. [[",
+                    "plugins": {"key-auth": {"key": "$secret://vault/mock/pair/]] .. consumer[2] .. [["}}
                 }]])
             end
             put("/apisix/admin/routes/1", [[{
@@ -934,5 +951,156 @@ failed to resolve secret reference in consumer auth credential
 outage: 401
 fixed: 200
 after the deadline: 200, rebuilds: 0
+--- error_log
+failed to resolve secret reference in consumer auth credential
+
+
+
+=== TEST 19: aws: a secret that does not exist is probed once in a read context
+--- config
+    location /t {
+        content_by_lua_block {
+            local aws = require("apisix.secret.aws")
+            local conf = aws_conf()
+            local reads_ctx = require("apisix.secret").new_read_context()
+            ngx.say(aws.get(conf, "creds/user1", reads_ctx), " ",
+                    aws.get(conf, "creds/user2", reads_ctx), " ",
+                    aws.get(conf, "creds/user1", reads_ctx))
+            ngx.say("creds/user1: ", reads("creds/user1"), ", creds: ", reads("creds"))
+        }
+    }
+--- response_body
+key1 key2 key1
+creds/user1: 1, creds: 1
+
+
+
+=== TEST 20: vault: waiters of a read that times out get its error, without a read of their own
+--- config
+    location /t {
+        content_by_lua_block {
+            local vault = require("apisix.secret.vault")
+            local conf = vault_conf(0.25)
+            local path = "/v1/kv/apisix/pair"
+            ngx.shared.mock_secrets:set("delay:" .. path, 0.4)
+
+            local start = ngx.now()
+            local res = concurrently(function(field)
+                local val, err = vault.get(conf, "pair/" .. field)
+                return val, err and "timeout"
+            end, {"k1", "k2", "k3", "k4", "k5"})
+            ngx.update_time()
+            ngx.say(table.concat(res, " "))
+            ngx.say("within the request timeout: ", ngx.now() - start < 0.4,
+                    ", reads: ", reads(path))
+        }
+    }
+--- response_body
+nil, err: timeout nil, err: timeout nil, err: timeout nil, err: timeout nil, err: timeout
+within the request timeout: true, reads: 1
+--- error_log
+timeout
+
+
+
+=== TEST 21: a read that raises an error does not make its waiters or the next reader wait
+--- config
+    location /t {
+        content_by_lua_block {
+            local shared_read = require("apisix.utils.secret-shared-read")
+            local conf = {}
+            local calls = 0
+            local function read()
+                calls = calls + 1
+                if calls == 1 then
+                    ngx.sleep(0.1)
+                    error("broken response")
+                end
+                return "value"
+            end
+
+            local owner = ngx.thread.spawn(shared_read.read, nil, conf, "c", 1, read)
+            ngx.sleep(0.05)
+            local start = ngx.now()
+            local waiter = ngx.thread.spawn(shared_read.read, nil, conf, "c", 1, read)
+            ngx.say("owner: ", ngx.thread.wait(owner))
+            local _, val, err = ngx.thread.wait(waiter)
+            ngx.say("waiter: ", val, ", ", err)
+
+            val = shared_read.read(nil, conf, "c", 1, read)
+            ngx.update_time()
+            ngx.say("next: ", val, ", without waiting: ", ngx.now() - start < 0.5,
+                    ", calls: ", calls)
+        }
+    }
+--- response_body_like
+owner: false.*broken response
+waiter: nil, failed to read: .*broken response
+next: value, without waiting: true, calls: 2
+--- error_log
+broken response
+
+
+
+=== TEST 22: vault: while a failed consumer is retried, the other consumers are served at once
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+            local dict = ngx.shared.mock_secrets
+
+            local function put(uri, conf)
+                local code, body = t(uri, ngx.HTTP_PUT, conf)
+                if code >= 300 then
+                    ngx.say(uri, ": ", body)
+                end
+            end
+            put("/apisix/admin/secrets/vault/mock", [[{
+                "uri": "http://127.0.0.1:18300",
+                "prefix": "kv/apisix",
+                "token": "root"
+            }]])
+            for _, consumer in ipairs({{"jack", "pair/k1"}, {"rose", "bad/k1"},
+                                       {"tom", "pair/k3"}}) do
+                put("/apisix/admin/consumers", [[{
+                    "username": "]] .. consumer[1] .. [[",
+                    "plugins": {"key-auth": {"key": "$secret://vault/mock/]] .. consumer[2] .. [["}}
+                }]])
+            end
+            put("/apisix/admin/routes/1", [[{
+                "uri": "/hello",
+                "plugins": {"key-auth": {}},
+                "upstream": {"type": "roundrobin", "nodes": {"127.0.0.1:1980": 1}}
+            }]])
+            ngx.sleep(0.5)
+
+            local bad = "/v1/kv/apisix/bad"
+            dict:set("status:" .. bad, 500)
+            dict:set("delay:" .. bad, 0.3)
+            local http = require("resty.http")
+            local function request(key)
+                local res = http.new():request_uri("http://127.0.0.1:" .. ngx.var.server_port
+                                                   .. "/hello", {headers = {apikey = key}})
+                return res.status
+            end
+            ngx.say("jack: ", request("v1"), ", bad reads: ", reads(bad))
+
+            -- past the retry deadline, one request rebuilds the lookup table
+            ngx.sleep(1.1)
+            local res = concurrently(function(key)
+                local start = ngx.now()
+                local status = request(key)
+                ngx.update_time()
+                return status .. (ngx.now() - start < 0.3 and " at once" or " waited")
+            end, {"v1", "v1", "v3", "v3", "v1"})
+            table.sort(res)
+            ngx.say(table.concat(res, ", "))
+            ngx.say("bad reads: ", reads(bad))
+        }
+    }
+--- response_body
+jack: 200, bad reads: 2
+200 at once, 200 at once, 200 at once, 200 at once, 200 waited
+bad reads: 4
 --- error_log
 failed to resolve secret reference in consumer auth credential

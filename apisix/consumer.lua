@@ -208,50 +208,34 @@ end
 
 
 -- A lookup map built while the secrets of a consumer failed to resolve is
--- rebuilt by the first lookup after its retry deadline. The deadline backs off
--- from 1 to 60 seconds while the rebuilds keep failing.
+-- rebuilt, for the same consumer configuration, by the first lookup after its
+-- retry deadline. The deadline backs off from 1 to 60 seconds while the
+-- rebuilds keep failing.
 local MAX_RETRY_INTERVAL = 60
 local map_retries = {}
 
-local function map_generation(map_key)
+
+local function map_rebuilt(map_key, version, complete, retrying)
     local retry = map_retries[map_key]
-    if not retry then
-        return 0
-    end
-
-    if retry.deadline and retry.deadline <= ngx_now() then
-        retry.generation = retry.generation + 1
-        retry.deadline = nil
-    end
-    return retry.generation
-end
-
-
-local function map_rebuilt(map_key, generation, complete)
-    local retry = map_retries[map_key]
-    if not retry then
-        if complete then
-            return
+    if complete then
+        if retry then
+            retry.interval = nil
+            retry.deadline = nil
         end
+        return
+    end
+
+    if not retry then
         retry = {generation = 0}
         map_retries[map_key] = retry
     end
 
-    -- a rebuild of an earlier generation
-    if retry.generation ~= generation then
+    -- a concurrent rebuild of this version has already set the deadline
+    if not retrying and retry.deadline and retry.version == version then
         return
     end
 
-    if complete then
-        retry.interval = nil
-        retry.deadline = nil
-        return
-    end
-
-    -- another rebuild of this generation has already set the deadline
-    if retry.deadline then
-        return
-    end
+    retry.version = version
     retry.interval = retry.interval and min(retry.interval * 2, MAX_RETRY_INTERVAL) or 1
     retry.deadline = ngx_now() + retry.interval
 end
@@ -282,7 +266,7 @@ local function resolve_consumer(consumer, reads)
 end
 
 
-function create_consume_cache(consumers_conf, key_attr, map_key, generation)
+function create_consume_cache(consumers_conf, key_attr, map_key, version, retrying)
     local consumer_names = {}
     -- the consumers of one rebuild share the reads of their secrets
     local reads = secret.new_read_context()
@@ -320,20 +304,39 @@ function create_consume_cache(consumers_conf, key_attr, map_key, generation)
         end
     end
 
-    map_rebuilt(map_key, generation, complete)
+    map_rebuilt(map_key, version, complete, retrying)
     return consumer_names
 end
 
 end
 
 
-function _M.consumers_kv(plugin_name, consumer_conf, key_attr)
-    local map_key = "consumers_key#" .. plugin_name
-    local generation = map_generation(map_key)
-    local consumers = lrucache(map_key, consumer_conf.conf_version .. "#" .. generation,
-        create_consume_cache, consumer_conf, key_attr, map_key, generation)
+local function as_is(obj)
+    return obj
+end
 
-    return consumers
+
+local function lookup_map(map_key, version, consumers_conf, key_attr)
+    local retry = map_retries[map_key]
+    if retry and retry.deadline and retry.deadline <= ngx_now()
+       and retry.version == version then
+        -- one lookup rebuilds the map, the others keep the previous one until
+        -- it is done, or until this deadline if the lookup is aborted
+        retry.deadline = ngx_now() + MAX_RETRY_INTERVAL
+        local map = create_consume_cache(consumers_conf, key_attr, map_key, version, true)
+        retry.generation = retry.generation + 1
+        return lrucache(map_key, version .. "#" .. retry.generation, as_is, map)
+    end
+
+    local generation = retry and retry.generation or 0
+    return lrucache(map_key, version .. "#" .. generation,
+                    create_consume_cache, consumers_conf, key_attr, map_key, version)
+end
+
+
+function _M.consumers_kv(plugin_name, consumer_conf, key_attr)
+    return lookup_map("consumers_key#" .. plugin_name, consumer_conf.conf_version,
+                      consumer_conf, key_attr)
 end
 
 
