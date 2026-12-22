@@ -1481,3 +1481,66 @@ passed
 --- timeout: 30
 --- response_body
 passed
+
+
+
+=== TEST 21: request bodies are decoded in linear time
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+            local code = t('/apisix/admin/routes/1',
+                ngx.HTTP_PUT,
+                [[{
+                    "uri": "/echo",
+                    "plugins": {
+                        "body-transformer": {
+                            "request": {"template": "ok"}
+                        }
+                    },
+                    "upstream": {
+                        "type": "roundrobin",
+                        "nodes": {
+                            "127.0.0.1:1980": 1
+                        }
+                    }
+                }]]
+            )
+            assert(code < 300, code)
+            ngx.sleep(0.5)
+
+            local http = require("resty.http")
+            local uri = "http://127.0.0.1:" .. ngx.var.server_port .. "/echo"
+            local rep = string.rep
+            local name = rep("a", 64 * 1024)
+            local spaces = rep(" ", 128 * 1024)
+            local multipart = "--x\r\nContent-Disposition: form-data; name=\"%s\"\r\n\r\nv\r\n--x--\r\n"
+            local cases = {
+                {"text/xml", "<" .. name .. ">x</" .. name .. ">", 200},
+                {"text/xml", "<a>x" .. spaces .. "y</a>", 200},
+                {"text/xml", "<!DOCTYPE" .. spaces .. "><a>1</a>", 200},
+                {"multipart/form-data; boundary=x", multipart:format("a b"), 200},
+                {"multipart/form-data; boundary=x", multipart:format("a" .. spaces .. "b"), 400},
+            }
+            for i, case in ipairs(cases) do
+                local start = os.clock()
+                local httpc = http.new()
+                httpc:set_timeout(50000)
+                local res, err = httpc:request_uri(uri, {
+                    method = "POST",
+                    headers = {["Content-Type"] = case[1]},
+                    body = case[2],
+                })
+                assert(res, err)
+                assert(res.status == case[3], "case " .. i .. " got " .. res.status)
+                local elapsed = os.clock() - start
+                assert(elapsed < 2, "case " .. i .. " took " .. elapsed .. "s")
+            end
+            ngx.say("passed")
+        }
+    }
+--- timeout: 60
+--- response_body
+passed
+--- error_log
+invalid Content-Disposition header

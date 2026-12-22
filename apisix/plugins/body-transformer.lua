@@ -15,8 +15,7 @@
 -- limitations under the License.
 --
 local core              = require("apisix.core")
-local xml2lua           = require("xml2lua")
-local xmlhandler        = require("xmlhandler.tree")
+local xml               = require("apisix.utils.xml")
 local template          = require("resty.template")
 local ngx               = ngx
 local decode_base64     = ngx.decode_base64
@@ -109,7 +108,7 @@ local function remove_namespace(tbl)
         -- strip the namespace prefix from string keys, e.g. "ns:key" -> "key";
         -- numeric keys (array part, i.e. repeated XML elements) are kept as is
         if type(k) == "string" then
-            local newk = k:match(".*:(.*)")
+            local newk = k:match("^.*:(.*)")
             if newk then
                 k = newk
             end
@@ -120,15 +119,27 @@ local function remove_namespace(tbl)
 end
 
 
+-- the multipart module trims a part name with a backtracking pattern, so keep
+-- long runs of spaces away from it
+local SPACE_RUN = ("%s"):rep(64)
+
+local function has_padded_part_name(data)
+    for line in data:gmatch("[^\r\n]+") do
+        if line:sub(1, 19):lower() == "content-disposition" and line:find(SPACE_RUN) then
+            return true
+        end
+    end
+    return false
+end
+
+
 local decoders = {
     xml = function(data)
-        local handler = xmlhandler:new()
-        local parser = xml2lua.parser(handler)
-        local ok, err = pcall(parser.parse, parser, data)
+        local ok, res = pcall(xml.parse, data)
         if ok then
-            return remove_namespace(handler.root)
+            return remove_namespace(res)
         else
-            return nil, err
+            return nil, res
         end
     end,
     json = function(data)
@@ -141,6 +152,9 @@ local decoders = {
         return req_get_uri_args()
     end,
     multipart = function (data, content_type_header)
+        if data and has_padded_part_name(data) then
+            return nil, "invalid Content-Disposition header"
+        end
         local ok, res = pcall(multipart, data, content_type_header)
         if not ok then
             return nil, res

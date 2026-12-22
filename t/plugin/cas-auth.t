@@ -949,3 +949,64 @@ passed
     }
 --- response_body
 passed
+
+
+
+=== TEST 23: SLO POST with many unclosed SessionIndex tags is rejected quickly
+--- config
+    location /t {
+        content_by_lua_block {
+            local http = require "resty.http"
+            local httpc = http.new()
+            local base = "http://127.0.0.1:" .. ngx.var.server_port
+
+            local start = os.clock()
+            local res, err = httpc:request_uri(base .. "/cas_callback", {
+                method = "POST",
+                headers = { ["Host"] = "127.0.0.21" },
+                body = string.rep("<samlp:SessionIndex>", 20000),
+            })
+            assert(res, "request failed: " .. tostring(err))
+            assert(res.status == 400, "expected 400, got " .. res.status)
+
+            local elapsed = os.clock() - start
+            assert(elapsed < 2, "took " .. elapsed .. "s")
+            ngx.say("passed")
+        }
+    }
+--- response_body
+passed
+--- timeout: 60
+
+
+
+=== TEST 24: SLO POST deletes the session named by the first SessionIndex
+--- config
+    location /t {
+        content_by_lua_block {
+            local http = require "resty.http"
+            local resty_sha256 = require("resty.sha256")
+            local str = require("resty.string")
+
+            local sha256 = resty_sha256:new()
+            sha256:update("http://127.0.0.1:8080/realms/test/protocol/cas|/cas_callback")
+            local fp = str.to_hex(sha256:final())
+            local key = fp .. ":ST-slo-test"
+            assert(ngx.shared.cas_sessions:set(key, fp .. "|alice", 60))
+
+            local httpc = http.new()
+            local base = "http://127.0.0.1:" .. ngx.var.server_port
+            local res, err = httpc:request_uri(base .. "/cas_callback", {
+                method = "POST",
+                headers = { ["Host"] = "127.0.0.21" },
+                body = "<samlp:LogoutRequest><samlp:SessionIndex>ST-slo-test</samlp:SessionIndex>"
+                    .. "<samlp:SessionIndex>ST-other</samlp:SessionIndex></samlp:LogoutRequest>",
+            })
+            assert(res, "request failed: " .. tostring(err))
+            assert(res.status == 200, "expected 200, got " .. res.status)
+            assert(ngx.shared.cas_sessions:get(key) == nil, "session still present")
+            ngx.say("passed")
+        }
+    }
+--- response_body
+passed
