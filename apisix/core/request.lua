@@ -40,6 +40,8 @@ local tonumber  = tonumber
 local error     = error
 local type      = type
 local pairs     = pairs
+local ipairs    = ipairs
+local str_find  = string.find
 local str_gsub  = string.gsub
 local str_fmt   = string.format
 local str_lower = string.lower
@@ -179,6 +181,10 @@ local function modify_header(ctx, header_name, header_value, override)
         ctx.var["http_" .. str_lower(header_name)] = nil
     end
 
+    if ctx and header_value and str_find(header_name, "_", 1, true) then
+        ctx.underscore_headers = nil
+    end
+
     if is_apisix_or and not changed then
         -- if the headers are not changed before,
         -- we can only update part of the cache instead of invalidating the whole
@@ -210,6 +216,23 @@ function _M.add_header(ctx, header_name, header_value)
     modify_header(ctx, header_name, header_value, false)
 end
 
+-- names of the request headers that contain "_", scanned once per request
+local function get_underscore_headers(ctx)
+    local names = ctx.underscore_headers
+    if not names then
+        names = {}
+        -- read every header, the readable limit must not hide a spelling
+        for name in pairs(get_headers(0)) do
+            if str_find(name, "_", 1, true) then
+                table_insert(names, name)
+            end
+        end
+        ctx.underscore_headers = names
+    end
+
+    return names
+end
+
 ---
 -- Removes the header in every spelling that differs only in letter case
 -- or in "-" versus "_", as many upstream servers read those as one header.
@@ -221,8 +244,8 @@ end
 -- core.request.clear_header(ctx, "X-User-ID") -- also removes "x_user_id"
 function _M.clear_header(ctx, header_name)
     local target = str_gsub(str_lower(header_name), "_", "-")
-    -- read every header, the readable limit must not hide a spelling
-    for name in pairs(get_headers(0)) do
+    modify_header(ctx, target, nil, true)
+    for _, name in ipairs(get_underscore_headers(ctx)) do
         if str_gsub(name, "_", "-") == target then
             modify_header(ctx, name, nil, true)
         end

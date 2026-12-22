@@ -88,6 +88,11 @@ X-Userinfo: client-supplied-userinfo
 X-ID-Token: client-supplied-id-token
 X-Refresh-Token: client-supplied-refresh-token
 X-Access-Token: client-supplied-access-token
+X_Userinfo: client-supplied-userinfo
+X_ID_Token: client-supplied-id-token
+X_Refresh_Token: client-supplied-refresh-token
+X_Access_Token: client-supplied-access-token
+X_Raw_ID_Token: client-supplied-raw-id-token
 --- response_body
 uri: /uri
 host: localhost

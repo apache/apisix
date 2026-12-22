@@ -55,7 +55,7 @@ import TabItem from '@theme/TabItem';
 | with_route | boolean | 否 | | | 若为 true，发送当前路由的信息。 |
 | with_service | boolean | 否 | | | 若为 true，发送当前 Service 的信息。 |
 | with_consumer | boolean | 否 | | | 若为 true，发送当前消费者的信息。注意，Consumer 信息可能包含 API key 等敏感信息，仅在确认安全的情况下将此选项设为 `true`。 |
-| send_headers_upstream | array[string] | 否 | | >= 1 | 请求被允许时，需要从 OPA 响应转发到上游服务的请求头名称列表。 |
+| send_headers_upstream | array[string] | 否 | | >= 1 | 请求被允许时，需要从 OPA 响应转发到上游服务的请求头名称列表。客户端提供的同名请求头始终会被移除，包括仅在大小写或 `-` 与 `_` 上不同的写法。 |
 
 ## 数据定义
 

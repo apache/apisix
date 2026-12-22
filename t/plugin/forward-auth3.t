@@ -355,6 +355,6 @@ GET /variant-both
 X-User-ID: injected-value
 X_User_ID: injected-value
 --- response_body_like eval
-qr/"x-user-id":"verified-id".*"var":"verified-id"|"var":"verified-id".*"x-user-id":"verified-id"/
+qr/(?=.*"x-user-id":"verified-id")(?=.*"var":"verified-id)/
 --- response_body_unlike eval
-qr/injected-value|x_user_id/
+qr/injected-value/

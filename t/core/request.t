@@ -734,8 +734,41 @@ rewrite: rewritten rewritten rewritten rewritten rewritten
         }
     }
 --- more_headers
-X-User-ID: injected
 x_user_id: injected
 --- response_body
 before: injected injected
 after: nil nil
+
+
+
+=== TEST 25: clear_header removes a spelling added after an earlier call
+--- config
+    location /t {
+        content_by_lua_block {
+            local core = require("apisix.core")
+            ngx.ctx.api_ctx = {}
+            local ctx = ngx.ctx.api_ctx
+            core.ctx.set_vars_meta(ctx)
+
+            core.request.clear_header(ctx, "X-User-ID")
+            local headers = ngx.req.get_headers()
+            ngx.say("client: ", headers["x-user-id"], " ", headers["x_user_id"],
+                    " ", headers["x-user_id"])
+
+            core.request.set_header(ctx, "X_User_ID", "added")
+            ngx.say("added: ", ngx.req.get_headers()["x_user_id"])
+            core.request.clear_header(ctx, "X-User-ID")
+            ngx.say("cleared: ", ngx.req.get_headers()["x_user_id"])
+            ngx.say("other: ", ngx.req.get_headers()["x_user"])
+        }
+    }
+--- more_headers
+X-User-ID: injected
+X_User_ID: injected
+X-User_ID: injected
+X_User: kept
+--- response_body
+client: nil nil nil
+added: added
+cleared: nil
+other: kept
