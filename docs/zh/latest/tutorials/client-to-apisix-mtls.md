@@ -103,6 +103,8 @@ curl -X PUT 'http://127.0.0.1:9180/apisix/admin/ssls/1' \
 - `key`：服务器证书的私钥。
 - `client.ca`：用来验证客户端证书的 CA 文件。为了演示方便，这里使用了同一个 `CA`。
 
+TLS 会话只会在与创建时相同的 `client.ca` 和 `client.depth` 下恢复。修改其中任意一项后，客户端需要重新进行完整的握手。已经建立的连接会保留。
+
 ### 配置测试路由
 
 使用 `curl` 命令请求 APISIX Admin API 创建一个路由。

@@ -266,6 +266,15 @@ function _M.ssl_client_hello_phase()
         ngx_exit(-1)
     end
 
+    ok, err = apisix_ssl.set_session_context(ngx_ctx.matched_ssl.value)
+    if not ok then
+        core.log.error("failed to set ssl session context: ", err)
+        span:set_status(tracer.status.ERROR, "failed set session context")
+        span:finish(ngx_ctx)
+        tracer.release(ngx_ctx)
+        ngx_exit(-1)
+    end
+
     -- in stream subsystem, ngx.ssl.server_name() return hostname of ssl session in preread phase,
     -- so that we can't get real SNI without recording it in ngx.ctx during client_hello phase
     ngx.ctx.client_hello_sni = sni
