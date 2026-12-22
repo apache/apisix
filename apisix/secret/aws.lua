@@ -31,6 +31,9 @@ local has_prefix = core.string.has_prefix
 local env = core.env
 local type = type
 local unpack = unpack
+local char = string.char
+local gsub = string.gsub
+local tonumber = tonumber
 
 -- the default timeout of lua-resty-aws
 local REQUEST_TIMEOUT = 60
@@ -138,6 +141,11 @@ local function get_field(reads, res, secret_id, field)
 end
 
 
+local function hex_char(hex)
+    return char(tonumber(hex, 16))
+end
+
+
 -- splits "<secret-id>:<json-key>", where an ARN secret id keeps its own
 -- colons, "arn:partition:service:region:account:secret:name"
 local function split_json_key(key)
@@ -163,6 +171,8 @@ local function split_json_key(key)
     if secret_id == "" or json_key == "" or find(json_key, ":") then
         return nil, nil, "invalid key, expected: <secret-id>:<json-key>, key: " .. key
     end
+    -- a json key holding ":" or "%" escapes it as %3A or %25
+    json_key = gsub(json_key, "%%(%x%x)", hex_char)
     return secret_id, json_key
 end
 

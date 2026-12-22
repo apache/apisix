@@ -104,6 +104,8 @@ _EOC_
                     plain = "plain text",
                     falsy = "false",
                     nullable = '{"user":null}',
+                    escaped = json.encode({["user:alice"] = "colon", ["50%"] = "percent",
+                                           ["a+b"] = "plus", user = "plain"}),
                     arn = json.encode({user = "field user of arn"}),
                 }
                 local value = secrets[id]
@@ -1051,7 +1053,7 @@ broken response
 
 
 
-=== TEST 22: vault: while a failed consumer is retried, the other consumers are served at once
+=== TEST 22: vault: a failed consumer is retried in the background, and every lookup is served at once
 --- config
     location /t {
         content_by_lua_block {
@@ -1094,7 +1096,7 @@ broken response
             end
             ngx.say("jack: ", request("v1"), ", bad reads: ", reads(bad))
 
-            -- past the retry deadline, one request rebuilds the lookup table
+            -- past the retry deadline, a timer rebuilds the lookup table
             ngx.sleep(1.1)
             local res = concurrently(function(key)
                 local start = ngx.now()
@@ -1102,14 +1104,14 @@ broken response
                 ngx.update_time()
                 return status .. (ngx.now() - start < 0.3 and " at once" or " waited")
             end, {"v1", "v1", "v3", "v3", "v1"})
-            table.sort(res)
             ngx.say(table.concat(res, ", "))
+            ngx.sleep(1)
             ngx.say("bad reads: ", reads(bad))
         }
     }
 --- response_body
 jack: 200, bad reads: 2
-200 at once, 200 at once, 200 at once, 200 at once, 200 waited
+200 at once, 200 at once, 200 at once, 200 at once, 200 at once
 bad reads: 4
 --- error_log
 failed to resolve secret reference in consumer auth credential
@@ -1218,3 +1220,173 @@ old key: 401, new key: 200
 nil
 nil
 nil
+
+
+
+=== TEST 25: vault: a rebuild that finishes after a newer one does not replace its map
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+            local consumer = require("apisix.consumer")
+            local secret = require("apisix.secret")
+            local dict = ngx.shared.mock_secrets
+
+            local function put(uri, conf)
+                local code, body = t(uri, ngx.HTTP_PUT, conf)
+                if code >= 300 then
+                    ngx.say(uri, ": ", body)
+                end
+            end
+            put("/apisix/admin/secrets/vault/mock", [[{
+                "uri": "http://127.0.0.1:18300",
+                "prefix": "kv/apisix",
+                "token": "root"
+            }]])
+            put("/apisix/admin/consumers", [[{
+                "username": "jack",
+                "plugins": {"key-auth": {"key": "$secret://vault/mock/rotate/k6"}}
+            }]])
+            ngx.sleep(0.5)
+
+            local function find(key)
+                local c = consumer.find_consumer("key-auth", "key", key)
+                return c and c.username or "-"
+            end
+
+            -- the first build reads the old key of jack, then stalls before it
+            -- is done
+            local fetch_secrets = secret.fetch_secrets
+            local stalled
+            secret.fetch_secrets = function(refs, use_cache, reads)
+                local res = fetch_secrets(refs, use_cache, reads)
+                if not use_cache and not stalled
+                   and refs.key == "$secret://vault/mock/rotate/k6" then
+                    stalled = true
+                    ngx.sleep(0.5)
+                end
+                return res
+            end
+
+            dict:set("k6", "old-key")
+            local first = ngx.thread.spawn(find, "any")
+            ngx.sleep(0.1)
+            dict:set("k6", "new-key")
+            local second = ngx.thread.spawn(find, "any")
+            ngx.thread.wait(second)
+            ngx.thread.wait(first)
+            secret.fetch_secrets = fetch_secrets
+            ngx.say("new: ", find("new-key"), ", old: ", find("old-key"))
+
+            -- a rebuild after a consumer is added reuses the resolved copy of jack
+            put("/apisix/admin/consumers", [[{
+                "username": "tom",
+                "plugins": {"key-auth": {"key": "$secret://vault/mock/pair/k3"}}
+            }]])
+            ngx.sleep(0.5)
+            ngx.say("new: ", find("new-key"), ", old: ", find("old-key"), ", tom: ", find("v3"))
+        }
+    }
+--- response_body
+new: jack, old: -
+new: jack, old: -, tom: tom
+
+
+
+=== TEST 26: vault: a background rebuild that raises an error is tried again later
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+            local dict = ngx.shared.mock_secrets
+            local path = "/v1/kv/apisix/pair"
+
+            local function put(uri, conf)
+                local code, body = t(uri, ngx.HTTP_PUT, conf)
+                if code >= 300 then
+                    ngx.say(uri, ": ", body)
+                end
+            end
+            put("/apisix/admin/secrets/vault/mock", [[{
+                "uri": "http://127.0.0.1:18300",
+                "prefix": "kv/apisix",
+                "token": "root"
+            }]])
+            for _, consumer in ipairs({{"jack", "k4"}}) do
+                put("/apisix/admin/consumers", [[{
+                    "username": "]] .. consumer[1] .. [[",
+                    "plugins": {"key-auth": {"key": "$secret://vault/mock/pair/]] .. consumer[2] .. [["}}
+                }]])
+            end
+            put("/apisix/admin/routes/1", [[{
+                "uri": "/hello",
+                "plugins": {"key-auth": {}},
+                "upstream": {"type": "roundrobin", "nodes": {"127.0.0.1:1980": 1}}
+            }]])
+            ngx.sleep(0.5)
+
+            local http = require("resty.http")
+            local function request(key)
+                local res = http.new():request_uri("http://127.0.0.1:" .. ngx.var.server_port
+                                                   .. "/hello", {headers = {apikey = key}})
+                return res.status
+            end
+
+            local secret = require("apisix.secret")
+            dict:set("status:" .. path, 500)
+            ngx.say("outage: ", request("v4"))
+
+            -- the first background rebuild raises an error
+            local new_read_context = secret.new_read_context
+            secret.new_read_context = function()
+                error("broken rebuild")
+            end
+            ngx.sleep(1.1)
+            ngx.say("after the deadline: ", request("v4"))
+            ngx.sleep(0.2)
+            secret.new_read_context = new_read_context
+            dict:delete("status:" .. path)
+
+            -- the next deadline is 2 seconds later
+            local status = request("v4")
+            local start = ngx.now()
+            while status ~= 200 and ngx.now() < start + 4 do
+                ngx.sleep(0.1)
+                status = request("v4")
+            end
+            ngx.say("recovered: ", status)
+        }
+    }
+--- response_body
+outage: 401
+after the deadline: 401
+recovered: 200
+--- error_log
+failed to rebuild the consumer lookup map: 
+--- timeout: 15
+
+
+
+=== TEST 27: aws: a json key escapes ":" and "%" as %3A and %25
+--- config
+    location /t {
+        content_by_lua_block {
+            local aws = require("apisix.secret.aws")
+            local conf = aws_conf()
+            local arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:team/app-AbCdEf"
+            for _, key in ipairs({"escaped:user%3Aalice", "escaped:user%3aalice",
+                                  "escaped:50%25", "escaped:a+b", "escaped:%75ser",
+                                  arn .. ":pass%77ord"}) do
+                ngx.say(key, ": ", aws.get(conf, key))
+            end
+            ngx.say(select(2, aws.get(conf, "escaped:user:alice")))
+        }
+    }
+--- response_body
+escaped:user%3Aalice: colon
+escaped:user%3aalice: colon
+escaped:50%25: percent
+escaped:a+b: plus
+escaped:%75ser: plain
+arn:aws:secretsmanager:us-east-1:123456789012:secret:team/app-AbCdEf:pass%77ord: arn-pass
+invalid key, expected: <secret-id>:<json-key>, key: escaped:user:alice
