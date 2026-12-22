@@ -2793,6 +2793,7 @@ OK
 [error]
 
 
+
 === TEST 76: streaming - tool_calls without "index" are converted
 --- config
     location /t {
@@ -2914,3 +2915,58 @@ f@0,g@1,h@2
 1 | call_3 h {"c":3}
 --- no_error_log
 [error]
+
+
+
+=== TEST 78: streaming - a late fragment of an index-less call cannot reach its closed block
+--- config
+    location /t {
+        content_by_lua_block {
+            local core = require("apisix.core")
+            local converter = require("apisix.plugins.ai-protocols.converters.anthropic-messages-to-openai-chat")
+
+            local state = { is_first = true }
+            local order = {}
+            local function feed(delta, finish_reason)
+                local out = converter.convert_sse_events({
+                    type = "data",
+                    data = { id = "x", model = "m",
+                             choices = {{ delta = delta, finish_reason = finish_reason }} },
+                }, {}, state)
+                for _, e in ipairs(out or {}) do
+                    if e.type:find("content_block", 1, true) then
+                        local data = core.json.decode(e.data)
+                        local line = e.type:sub(#"content_block_" + 1) .. " " .. data.index
+                        if data.delta then
+                            line = line .. " " .. data.delta.partial_json
+                        end
+                        table.insert(order, line)
+                    end
+                end
+            end
+
+            -- A, B, then more arguments for A, with its id and then without
+            feed({ tool_calls = {{ id = "call_a",
+                   ["function"] = { name = "f", arguments = '{"a":1}' } }} })
+            feed({ tool_calls = {{ id = "call_b",
+                   ["function"] = { name = "g", arguments = '{"b":' } }} })
+            feed({ tool_calls = {{ id = "call_a",
+                   ["function"] = { arguments = "late" } }} })
+            feed({ tool_calls = {{ ["function"] = { arguments = "later" } }} })
+            feed({ tool_calls = {{ id = "call_b",
+                   ["function"] = { arguments = "2}" } }} })
+            feed({}, "tool_calls")
+
+            ngx.say(table.concat(order, "\n"))
+        }
+    }
+--- response_body
+start 0
+delta 0 {"a":1}
+stop 0
+start 1
+delta 1 {"b":
+delta 1 2}
+stop 1
+--- error_log
+dropping late tool call arguments for a closed content block: call_a

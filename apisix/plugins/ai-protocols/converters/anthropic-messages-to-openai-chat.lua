@@ -857,8 +857,9 @@ end
 
 -- Some OpenAI-compatible backends (e.g. Gemini) omit "index". Match such a
 -- delta to its call: a known id continues that call, and a new id or a new
--- function name opens another one. Returns the call's key, or nil while the
--- delta is held back because content_block_start needs the id and name.
+-- function name opens another one. Returns the call's key, or nil if there is
+-- nothing to emit: the delta is held back because content_block_start needs the
+-- id and name, or it arrived after the call's block was closed.
 local function resolve_unindexed_tool_call(events, state, tc_delta, tool_name_map)
     local fn = type(tc_delta["function"]) == "table" and tc_delta["function"] or {}
     local id = type(tc_delta.id) == "string" and tc_delta.id ~= "" and tc_delta.id or nil
@@ -883,8 +884,18 @@ local function resolve_unindexed_tool_call(events, state, tc_delta, tool_name_ma
     end
     call.name = call.name or name
 
-    if state.tool_call_indices[call.key] then
-        return call.key
+    local idx = state.tool_call_indices[call.key]
+    if idx then
+        if idx == state.current_open_block then
+            return call.key
+        end
+        -- A block cannot be reopened, so only contiguous fragments of an
+        -- index-less call are supported.
+        if args then
+            core.log.warn("dropping late tool call arguments for a closed ",
+                          "content block: ", call.id or call.name)
+        end
+        return nil
     end
     if args then
         call.args[#call.args + 1] = args
