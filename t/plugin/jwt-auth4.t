@@ -596,7 +596,10 @@ lua entry thread aborted
 
 
 
-=== TEST 13: jwt-auth parser.new with non-string input
+=== TEST 15: jwt-auth parser.new with non-string input
+--- apisix_yaml
+routes: []
+#END
 --- config
     location /t {
         content_by_lua_block {
@@ -620,7 +623,7 @@ nil: true, err: token must be a string
 
 
 
-=== TEST 14: jwt-auth query with valueless boolean query param or duplicated query param
+=== TEST 16: jwt-auth query with valueless boolean query param or duplicated query param
 --- apisix_yaml
 consumers:
   - username: jack
@@ -651,17 +654,17 @@ routes:
             -- 1. valueless boolean query parameter (?jwt)
             local res, err = httpc:request_uri(base_uri .. "?jwt")
             ngx.say("valueless status: ", res.status)
-            ngx.say("valueless body: ", res.body)
+            ngx.print("valueless body: ", res.body)
 
             -- 2. duplicated query parameter (?jwt=valid&jwt=invalid)
             local res2, err2 = httpc:request_uri(base_uri .. "?jwt=" .. valid_token .. "&jwt=invalid")
             ngx.say("duplicated status: ", res2.status)
-            ngx.say("duplicated body: ", res2.body)
+            ngx.print("duplicated body: ", res2.body)
 
             -- 3. duplicated query parameter with invalid first (?jwt=invalid&jwt=valid)
             local res3, err3 = httpc:request_uri(base_uri .. "?jwt=invalid&jwt=" .. valid_token)
             ngx.say("invalid first status: ", res3.status)
-            ngx.say("invalid first body: ", res3.body)
+            ngx.print("invalid first body: ", res3.body)
 
             -- 4. duplicated query parameter with empty first value and a valid cookie
             local res4, err4 = httpc:request_uri(base_uri .. "?jwt=&jwt=" .. valid_token, {
@@ -670,7 +673,7 @@ routes:
                 },
             })
             ngx.say("empty first status: ", res4.status)
-            ngx.say("empty first body: ", res4.body)
+            ngx.print("empty first body: ", res4.body)
         }
     }
 --- response_body
