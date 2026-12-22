@@ -99,6 +99,8 @@ Each of these keys are explained below:
 - `var` contains the basic information about the requested connection (IP, port, request timestamp etc).
 - `route`, `service` and `consumer` contains the same data as stored in APISIX and are only sent if the `opa` Plugin is configured on these objects.
 
+When `match_uri_encoded_slash` is enabled and the request path contains an encoded slash (`%2F`), the Plugin queries OPA twice: once with the decoded URI in `request.path`, and once with the URI with `%2F` kept, which is the form the Route is matched on and the Upstream receives. The request is allowed only when both decisions allow it. Response headers for `send_headers_upstream` are taken from the second decision.
+
 ### OPA Service to APISIX
 
 The JSON below shows the response from the OPA service to APISIX:

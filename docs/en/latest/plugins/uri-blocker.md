@@ -30,6 +30,8 @@ description: This document contains information about the Apache APISIX uri-bloc
 
 The `uri-blocker` Plugin intercepts user requests with a set of `block_rules`.
 
+When `match_uri_encoded_slash` is enabled and the request path contains an encoded slash (`%2F`), the Plugin matches the rules against both the decoded URI and the URI with `%2F` kept, which is the form the Route is matched on and the Upstream receives. The request is blocked when either form hits a rule.
+
 ## Attributes
 
 | Name             | Type          | Required | Default | Valid values | Description                                                                                                                                                                                           |

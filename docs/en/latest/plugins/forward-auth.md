@@ -47,6 +47,8 @@ The `forward-auth` Plugin supports the integration with an external authorizatio
 
 Header names are matched case-insensitively. For requests to the authorization service, `extra_headers` can override headers that APISIX sets. APISIX copies a header from `request_headers` only if that field is still missing.
 
+When `match_uri_encoded_slash` is enabled and the request path contains an encoded slash (`%2F`), the Plugin calls the authorization service twice: once with the decoded URI, and once with the URI with `%2F` kept, which is the form the Route is matched on and the Upstream receives. This applies to `X-Forwarded-Uri` and to `$uri` and `$request_uri` in `extra_headers`. The request is allowed only when both calls succeed, and `upstream_headers` are taken from the second response.
+
 :::note
 
 These headers describe the request as the client sent it. If the Route also rewrites the request with [proxy-rewrite](./proxy-rewrite.md), the Upstream service receives the rewritten scheme, method, host, and URI, while the headers above keep carrying the client values.

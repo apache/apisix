@@ -620,15 +620,31 @@ local function evaluate_permissions(conf, ctx, token)
             return 503, err
         end
 
-        -- Resolve URI to resource(s).
-        permission, err = authz_keycloak_resolve_resource(conf, ctx.var.uri,
-                                                          sa_access_token)
+        -- The route and the upstream see %2F kept, so resolve that form too.
+        permission = {}
+        for _, uri in ipairs({ctx.var.uri, ctx.encoded_slash_uri}) do
+            -- Resolve URI to resource(s).
+            local resources, err = authz_keycloak_resolve_resource(conf, uri,
+                                                                   sa_access_token)
 
-        -- Check result.
-        if permission == nil then
-            -- No result back from resource registration endpoint.
-            log.error(err)
-            return 503, err
+            -- Check result.
+            if resources == nil then
+                -- No result back from resource registration endpoint.
+                log.error(err)
+                return 503, err
+            end
+
+            -- Each form needs a resource of its own in "ENFORCING" mode.
+            if #resources == 0 and conf.policy_enforcement_mode == "ENFORCING" then
+                permission = resources
+                break
+            end
+
+            for _, resource in ipairs(resources) do
+                if not core.table.array_find(permission, resource) then
+                    core.table.insert(permission, resource)
+                end
+            end
         end
     else
         -- Use statically configured permissions.

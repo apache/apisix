@@ -30,6 +30,8 @@ description: 本文介绍了 Apache APISIX uri-blocker 插件的基本信息及�
 
 `uri-blocker` 插件通过指定一系列 `block_rules` 来拦截用户请求。
 
+当启用 `match_uri_encoded_slash` 且请求路径包含编码斜杠（`%2F`）时，插件会同时使用解码后的 URI 和保留 `%2F` 的 URI 匹配规则，后者是匹配 Route 时使用、并由上游收到的形式。任一形式命中规则时，请求都会被拦截。
+
 ## 属性
 
 | 名称          | 类型          | 必选项 | 默认值 | 有效值     | 描述                                                                |

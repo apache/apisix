@@ -321,6 +321,13 @@ function _M.rewrite(conf, ctx)
 
     local res = check_url_permission(server, appid, action, url,
                     client_ip, wolf_token, ssl_verify)
+    -- the route and the upstream see %2F kept, so check that form too
+    if res.status == 200 and ctx.encoded_slash_uri then
+        url = ctx.encoded_slash_uri
+        perm_item.url = url
+        res = check_url_permission(server, appid, action, url,
+                    client_ip, wolf_token, ssl_verify)
+    end
     core.log.info(" check_url_permission(appid: ", appid,
                   ", action: ", action, ", url: ", url,
                   ") res status: ", res.status, ", err: ", res.err)

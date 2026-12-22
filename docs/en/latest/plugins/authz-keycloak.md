@@ -107,6 +107,8 @@ A permission can contain a resource, a resource and scope, or a scope. Supported
 
 If the `lazy_load_paths` attribute is set to `true`, the request URI is resolved to one or more resources configured in Keycloak using the resource registration endpoint. The resolved resources are used as the permissions to check.
 
+When `match_uri_encoded_slash` is enabled and the request path contains an encoded slash (`%2F`), the Plugin resolves both the decoded URI and the URI with `%2F` kept, which is the form the Route is matched on and the Upstream receives. The resources of both forms are checked. In `ENFORCING` mode, the request is rejected if either form resolves to no resource.
+
 Dynamic loading requires the Plugin to obtain a service-account token. Enable service accounts for the Keycloak client and ensure the issued token contains the `uma_protection` role before using the Protection API.
 
 The Plugin forwards a request only when Keycloak grants every permission to check, including every scope listed in each permission. If any permission or scope is not granted, the request is rejected.
