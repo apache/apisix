@@ -1367,7 +1367,7 @@ outage: 401
 after the deadline: 401
 recovered: 200
 --- error_log
-failed to rebuild the consumer lookup map: 
+failed to rebuild the consumer lookup map:
 --- timeout: 15
 
 
