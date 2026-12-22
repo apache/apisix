@@ -1269,13 +1269,15 @@ nil
             end
 
             dict:set("k6", "old-key")
-            local first = ngx.thread.spawn(find, "any")
+            local first = ngx.thread.spawn(find, "old-key")
             ngx.sleep(0.1)
             dict:set("k6", "new-key")
             local second = ngx.thread.spawn(find, "any")
             ngx.thread.wait(second)
-            ngx.thread.wait(first)
+            -- the stalled build answers with the newer map too
+            local _, found = ngx.thread.wait(first)
             secret.fetch_secrets = fetch_secrets
+            ngx.say("stalled lookup of the old key: ", found)
             ngx.say("new: ", find("new-key"), ", old: ", find("old-key"))
 
             -- a rebuild after a consumer is added reuses the resolved copy of jack
@@ -1288,6 +1290,7 @@ nil
         }
     }
 --- response_body
+stalled lookup of the old key: -
 new: jack, old: -
 new: jack, old: -, tom: tom
 
@@ -1390,3 +1393,70 @@ escaped:a+b: plus
 escaped:%75ser: plain
 arn:aws:secretsmanager:us-east-1:123456789012:secret:team/app-AbCdEf:pass%77ord: arn-pass
 invalid key, expected: <secret-id>:<json-key>, key: escaped:user:alice
+
+
+
+=== TEST 28: vault: lookups during a slow first build stop building once a map is published
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+            local consumer = require("apisix.consumer")
+            local dict = ngx.shared.mock_secrets
+
+            local function put(uri, conf)
+                local code, body = t(uri, ngx.HTTP_PUT, conf)
+                if code >= 300 then
+                    ngx.say(uri, ": ", body)
+                end
+            end
+            put("/apisix/admin/secrets/vault/mock", [[{
+                "uri": "http://127.0.0.1:18300",
+                "prefix": "kv/apisix",
+                "token": "root"
+            }]])
+            -- two slow paths, one of them failing
+            for _, c in ipairs({{"slow1", "slowa/k1"}, {"slow2", "slowb/k2"},
+                                {"broken", "slowc/k3"}}) do
+                put("/apisix/admin/consumers", [[{
+                    "username": "]] .. c[1] .. [[",
+                    "plugins": {"key-auth": {"key": "$secret://vault/mock/]] .. c[2] .. [["}}
+                }]])
+            end
+            ngx.sleep(0.5)
+            for _, path in ipairs({"slowa", "slowb", "slowc"}) do
+                dict:set("delay:/v1/kv/apisix/" .. path, 0.2)
+            end
+            dict:set("status:/v1/kv/apisix/slowc", 500)
+
+            -- a lookup every 50 ms, while one build takes longer than that
+            local threads = {}
+            for i = 1, 30 do
+                threads[i] = ngx.thread.spawn(function()
+                    local start = ngx.now()
+                    consumer.find_consumer("key-auth", "key", "any")
+                    ngx.update_time()
+                    return ngx.now() - start < 0.1
+                end)
+                ngx.sleep(0.05)
+            end
+            local fast = 0
+            for i = 21, 30 do
+                local _, ok = ngx.thread.wait(threads[i])
+                if ok then
+                    fast = fast + 1
+                end
+            end
+            for i = 1, 20 do
+                ngx.thread.wait(threads[i])
+            end
+            ngx.say("the last 10 lookups at once: ", fast)
+            ngx.say("slowa reads: ", reads("/v1/kv/apisix/slowa") <= 3,
+                    ", slowc reads: ", reads("/v1/kv/apisix/slowc") <= 6)
+        }
+    }
+--- response_body
+the last 10 lookups at once: 10
+slowa reads: true, slowc reads: true
+--- error_log
+failed to resolve secret reference in consumer auth credential

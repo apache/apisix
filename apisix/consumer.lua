@@ -119,6 +119,10 @@ local function construct_consumer_data(val, name, plugin_config)
 end
 
 
+-- the consumer lookup map of each plugin, see lookup_map
+local maps = {}
+
+
 local function plugin_consumer()
     local plugins = {}
 
@@ -161,6 +165,13 @@ local function plugin_consumer()
         ::CONTINUE::
     end
 
+
+    -- a plugin without consumers drops its map and the secrets resolved in it
+    for name in pairs(maps) do
+        if not plugins[name] then
+            maps[name] = nil
+        end
+    end
     return plugins
 end
 
@@ -206,18 +217,18 @@ end
 
 
 -- The lookup map of each plugin, see lookup_map. Every build of a map takes an
--- attempt number before it can yield, and only the latest attempt publishes
--- its map and its retry state, so a build that finishes late with older
--- secret values never replaces a newer map.
+-- attempt number before it can yield, and a build publishes its map and its
+-- retry state only if no build that started after it has published, so a
+-- build that finishes late with older secret values never replaces a newer
+-- map.
 local MAX_RETRY_INTERVAL = 60
-local maps = {}
 
 
-local function map_state(map_key)
-    local state = maps[map_key]
+local function map_state(plugin_name)
+    local state = maps[plugin_name]
     if not state then
-        state = {attempt = 0}
-        maps[map_key] = state
+        state = {attempt = 0, published = 0}
+        maps[plugin_name] = state
     end
     return state
 end
@@ -230,11 +241,11 @@ do
         })
 
 -- returns the resolved copy, or nil and a copy that is not cached: one that
--- failed to resolve, or one of a build that is no longer the latest
+-- failed to resolve, or one of a build that a newer build has overtaken
 local function fill_consumer_secret(consumer, reads, state, attempt)
     local new_consumer = core.table.clone(consumer)
     new_consumer.auth_conf = secret.fetch_secrets(new_consumer.auth_conf, false, reads)
-    if secret.has_secret_ref(new_consumer.auth_conf) or state.attempt ~= attempt then
+    if secret.has_secret_ref(new_consumer.auth_conf) or attempt <= state.published then
         return nil, new_consumer
     end
     return new_consumer
@@ -313,10 +324,13 @@ local function build_map(state, version, consumers_conf, key_attr)
     local attempt = state.attempt
 
     local map, complete = create_consume_cache(consumers_conf, key_attr, state, attempt)
-    if state.attempt == attempt then
+    if attempt > state.published then
+        state.published = attempt
         state.map = map
         state.version = version
         set_retry(state, complete)
+    elseif state.version == version then
+        return state.map
     end
     return map
 end
@@ -340,8 +354,8 @@ end
 -- Returns the lookup map of `version`, building it on the first lookup. Once
 -- the retry deadline of an incomplete map expires, a timer rebuilds it while
 -- the lookups keep the current map.
-local function lookup_map(map_key, version, consumers_conf, key_attr)
-    local state = map_state(map_key)
+local function lookup_map(plugin_name, version, consumers_conf, key_attr)
+    local state = map_state(plugin_name)
     if state.version ~= version or not state.map then
         return build_map(state, version, consumers_conf, key_attr)
     end
@@ -361,8 +375,7 @@ end
 
 
 function _M.consumers_kv(plugin_name, consumer_conf, key_attr)
-    return lookup_map("consumers_key#" .. plugin_name, consumer_conf.conf_version,
-                      consumer_conf, key_attr)
+    return lookup_map(plugin_name, consumer_conf.conf_version, consumer_conf, key_attr)
 end
 
 
