@@ -103,17 +103,22 @@ local function get_rules(ctx, conf)
 
     local rules = {}
     for _, rule in ipairs(conf.rules) do
-        local conn, err = resolve_var(ctx, rule.conn)
-        if err then
-            goto CONTINUE
-        end
-        local burst, err2 = resolve_var(ctx, rule.burst, true)
-        if err2 then
+        -- a rule keyed on a var absent for this request just doesn't apply
+        local key, _, n_resolved = core.utils.resolve_var(rule.key, ctx.var)
+        if n_resolved == 0 then
             goto CONTINUE
         end
 
-        local key, _, n_resolved = core.utils.resolve_var(rule.key, ctx.var)
-        if n_resolved == 0 then
+        local conn, burst, err
+        conn, err = resolve_var(ctx, rule.conn)
+        if not err then
+            burst, err = resolve_var(ctx, rule.burst, true)
+        end
+        if err then
+            if not conf.allow_degradation then
+                return nil, err
+            end
+            core.log.warn("skip limit conn rule: ", err)
             goto CONTINUE
         end
         core.table.insert(rules, {
