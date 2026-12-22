@@ -135,6 +135,9 @@ __DATA__
 
 === TEST 1: register nodes of service_lane with different metadata
 --- yaml_config eval: $::yaml_config_no_metadata
+--- apisix_yaml
+routes: []
+#END
 --- config
 location /consul1 {
     rewrite  ^/consul1/(.*) /v1/agent/service/$1 break;
@@ -228,6 +231,9 @@ routes:
 
 
 === TEST 5: the nodes given to the upstream do not carry the consul metadata
+--- apisix_yaml
+routes: []
+#END
 --- config
 location /t {
     content_by_lua_block {
@@ -280,6 +286,9 @@ discovery_args.metadata of service service_lane is ignored
 
 === TEST 7: check discovery_args.metadata against the consul configuration
 --- yaml_config eval: $::yaml_config_no_metadata
+--- apisix_yaml
+routes: []
+#END
 --- config
 location /t {
     content_by_lua_block {
@@ -303,6 +312,9 @@ false discovery_args.metadata requires discovery.consul.preserve_metadata to be 
 
 
 === TEST 8: discovery_args.metadata values must be strings
+--- apisix_yaml
+routes: []
+#END
 --- config
 location /t {
     content_by_lua_block {
@@ -425,3 +437,22 @@ filtered.test: 503 .*
 unfiltered.test: 200 server 1
 --- error_log
 failed to decode nodes for key: default/service_broken
+
+
+
+=== TEST 12: deregister the service_lane nodes so later consul tests don't see them
+--- apisix_yaml
+routes: []
+#END
+--- config
+location /consul1 {
+    rewrite  ^/consul1/(.*) /v1/agent/service/$1 break;
+    proxy_pass http://127.0.0.1:8500;
+}
+--- pipelined_requests eval
+[
+    "PUT /consul1/deregister/service_lane_a",
+    "PUT /consul1/deregister/service_lane_b",
+]
+--- error_code eval
+[200, 200]
