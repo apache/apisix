@@ -100,7 +100,7 @@ local function read_data(conf, main_key)
         return nil, "failed to retrtive data from vault kv engine: " .. err
     end
 
-    local ret = core.json.decode(res)
+    local ret = core.json.decode(res, {null_as_nil = true})
     if type(ret) ~= "table" or type(ret.data) ~= "table" then
         return nil, "failed to decode result, path: " .. main_key
     end

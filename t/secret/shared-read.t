@@ -57,10 +57,18 @@ _EOC_
                     k1 = "v1", k2 = "v2", k3 = "v3", k4 = "v4", k5 = "v5",
                     k6 = ngx.shared.mock_secrets:get("k6"),
                 }
+                -- under the prefixes old and new, k2 names its prefix and path
+                local prefix, path = string.match(ngx.var.uri, "^/v1/(%a+)/(%a+)")
+                if prefix == "old" or prefix == "new" then
+                    data.k2 = prefix .. "-" .. path
+                end
                 local status = mock_read(ngx.var.uri)
                 if status then
                     ngx.status = status
                     return ngx.say('{"errors":["mock error"]}')
+                end
+                if ngx.var.uri == "/v1/kv/apisix/nullable" then
+                    return ngx.say('{"data":{"user":null}}')
                 end
                 ngx.say(require("toolkit.json").encode({data = data}))
             }
@@ -95,6 +103,7 @@ _EOC_
                     ["a/b"] = "secret a/b",
                     plain = "plain text",
                     falsy = "false",
+                    nullable = '{"user":null}',
                     arn = json.encode({user = "field user of arn"}),
                 }
                 local value = secrets[id]
@@ -1104,3 +1113,108 @@ jack: 200, bad reads: 2
 bad reads: 4
 --- error_log
 failed to resolve secret reference in consumer auth credential
+
+
+
+=== TEST 23: vault: a /secrets update during a lookup table rebuild applies to the consumers resolved after it
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+            local consumer = require("apisix.consumer")
+
+            local function put(uri, conf)
+                local code, body = t(uri, ngx.HTTP_PUT, conf)
+                if code >= 300 then
+                    ngx.say(uri, ": ", body)
+                end
+            end
+            local function wait_for(ready)
+                for _ = 1, 150 do
+                    if ready() then
+                        return
+                    end
+                    ngx.sleep(0.01)
+                end
+                error("timed out")
+            end
+            local function set_prefix(prefix)
+                put("/apisix/admin/secrets/vault/cut", [[{
+                    "uri": "http://127.0.0.1:18300",
+                    "prefix": "]] .. prefix .. [[",
+                    "token": "root"
+                }]])
+                wait_for(function()
+                    local obj = require("apisix.core").config.fetch_created_obj("/secrets")
+                                                          :get("vault/cut")
+                    return obj and obj.value.prefix == prefix
+                end)
+            end
+
+            set_prefix("old")
+            put("/apisix/admin/routes/1", [[{
+                "uri": "/hello",
+                "plugins": {"key-auth": {}},
+                "upstream": {"type": "roundrobin", "nodes": {"127.0.0.1:1980": 1}}
+            }]])
+            for _, name in ipairs({"alice", "bob"}) do
+                put("/apisix/admin/consumers", [[{
+                    "username": "]] .. name .. [[",
+                    "plugins": {"key-auth": {"key": "$secret://vault/cut/]] .. name .. [[/k2"}}
+                }]])
+            end
+            -- alice and bob, in the order of the rebuild
+            local names
+            wait_for(function()
+                local conf = consumer.plugin("key-auth")
+                names = {}
+                for _, node in ipairs(conf and conf.nodes or {}) do
+                    local name = node.consumer_name
+                    if name == "alice" or name == "bob" then
+                        names[#names + 1] = name
+                    end
+                end
+                return #names == 2
+            end)
+            local first, last = names[1], names[2]
+
+            -- the rebuild is reading the path of the first consumer when the
+            -- secret manager config changes
+            ngx.shared.mock_secrets:set("delay_once:/v1/old/" .. first, 0.5)
+            local rebuild = ngx.thread.spawn(consumer.find_consumer, "key-auth", "key", "any")
+            wait_for(function() return reads("/v1/old/" .. first) == 1 end)
+            set_prefix("new")
+            ngx.thread.wait(rebuild)
+            ngx.say("old reads: ", reads("/v1/old/" .. last),
+                    ", new reads: ", reads("/v1/new/" .. last))
+
+            local http = require("resty.http")
+            local function request(key)
+                local res = http.new():request_uri("http://127.0.0.1:" .. ngx.var.server_port
+                                                   .. "/hello", {headers = {apikey = key}})
+                return res.status
+            end
+            ngx.say("old key: ", request("old-" .. last), ", new key: ", request("new-" .. last))
+        }
+    }
+--- response_body
+old reads: 0, new reads: 1
+old key: 401, new key: 200
+
+
+
+=== TEST 24: a JSON null is a missing field
+--- config
+    location /t {
+        content_by_lua_block {
+            local vault = require("apisix.secret.vault")
+            local aws = require("apisix.secret.aws")
+            ngx.say(vault.get(vault_conf(), "nullable/user"))
+            ngx.say(aws.get(aws_conf(), "nullable:user"))
+            ngx.say(aws.get(aws_conf(), "nullable:user", require("apisix.secret").new_read_context()))
+        }
+    }
+--- response_body
+nil
+nil
+nil

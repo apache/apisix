@@ -122,10 +122,14 @@ function _M.read(reads, conf, key, timeout, read, ...)
 end
 
 
+-- a JSON null is a missing field, so the reference stays unresolved
+local DECODE_OPTS = {null_as_nil = true}
+
+
 -- Decodes the JSON document `str` of a container once in `reads`.
 function _M.decode_json(reads, str)
     if not reads then
-        return core.json.decode(str)
+        return core.json.decode(str, DECODE_OPTS)
     end
 
     local decoded = reads.decoded
@@ -136,7 +140,7 @@ function _M.decode_json(reads, str)
 
     local res = decoded[str]
     if not res then
-        res = {core.json.decode(str)}
+        res = {core.json.decode(str, DECODE_OPTS)}
         decoded[str] = res
     end
     return res[1], res[2]
