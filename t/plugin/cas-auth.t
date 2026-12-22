@@ -320,6 +320,9 @@ passed
                 {"//evil.com/x",         false},
                 {"\\\\evil.com",         false},
                 {"/foo\r\nLocation: x", false},
+                {"/\t/evil.com/x",       false},
+                {"/foo\0bar",            false},
+                {"/foo\127bar",          false},
                 {"",                     false},
                 {nil,                    false},
             }
@@ -480,7 +483,7 @@ passed
     }
 --- response_body_like
 ^302
-.*service=https%3A%2F%2Fapp\.example\.com%2Fcas_callback.*$
+.*service=https%3A%2F%2Fapp\.example\.com%2Fcas_callback%3Fcas_state%3D[0-9a-f]{32}$
 
 
 
@@ -949,3 +952,129 @@ passed
     }
 --- response_body
 passed
+
+
+
+=== TEST 23: add route for the login state tests
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+
+            local code, body = t('/apisix/admin/routes/cas-state',
+                 ngx.HTTP_PUT,
+                 [[{
+                        "methods": ["GET", "POST"],
+                        "host": "127.0.0.30",
+                        "priority": 10,
+                        "plugins": {
+                            "cas-auth": {
+                                "idp_uri": "http://127.0.0.1:1984/mock_cas",
+                                "cas_callback_uri": "/cas_callback",
+                                "logout_uri": "/logout",
+                                "cookie": {
+                                    "secret": "0123456789abcdef0123456789abcdef",
+                                    "secure": false
+                                }
+                            }
+                        },
+                        "upstream": {
+                            "nodes": {
+                                "127.0.0.1:1980": 1
+                            },
+                            "type": "roundrobin"
+                        },
+                        "uri": "/*"
+                }]]
+                )
+
+            if code >= 300 then
+                ngx.status = code
+            end
+            ngx.say(body)
+        }
+    }
+--- response_body
+passed
+
+
+
+=== TEST 24: callback is accepted only with the state of the login in the cookie
+--- config
+    location /mock_cas/serviceValidate {
+        content_by_lua_block {
+            ngx.log(ngx.WARN, "validated service: ", ngx.var.arg_service)
+            ngx.say("<cas:authenticationSuccess><cas:user>alice</cas:user>",
+                    "</cas:authenticationSuccess>")
+        }
+    }
+    location /t {
+        content_by_lua_block {
+            local http = require "resty.http"
+            local base = "http://127.0.0.1:" .. ngx.var.server_port
+
+            local function get(path, cookie)
+                local res, err = http.new():request_uri(base .. path, {
+                    headers = {["Host"] = "127.0.0.30", ["Cookie"] = cookie},
+                })
+                assert(res, err)
+                return res
+            end
+
+            local function start_login(path, cookie)
+                local res = get(path, cookie)
+                assert(res.status == 302, "login not started: " .. res.status)
+                local service = ngx.unescape_uri(res.headers["Location"]:match("service=(.+)$"))
+                return res.headers["Set-Cookie"]:match("^[^;]+"),
+                       service:match("cas_state=(%x+)$")
+            end
+
+            local cookie, state = start_login("/uri?a=1")
+            local _, other_state = start_login("/uri")
+            assert(#state == 32 and state ~= other_state, "state is not random")
+
+            ngx.say("no state: ", get("/cas_callback?ticket=ST-1", cookie).status)
+            ngx.say("other state: ",
+                    get("/cas_callback?ticket=ST-1&cas_state=" .. other_state, cookie).status)
+
+            -- a second tab keeps the state, so both callbacks stay valid
+            local cookie2, state2 = start_login("/hello", cookie)
+            assert(state2 == state, "pending login lost its state")
+
+            local res = get("/cas_callback?cas_state=" .. state .. "&ticket=ST-2", cookie)
+            ngx.say("own state: ", res.status, " ", res.headers["Location"])
+            res = get("/cas_callback?cas_state=" .. state .. "&ticket=ST-3", cookie2)
+            ngx.say("second tab: ", res.status, " ", res.headers["Location"])
+        }
+    }
+--- response_body
+no state: 401
+other state: 401
+own state: 302 /uri?a=1
+second tab: 302 /hello
+--- error_log eval
+qr/validated service: http%3A%2F%2F127\.0\.0\.30%3A1984%2Fcas_callback%3Fcas_state%3D[0-9a-f]{32}/
+
+
+
+=== TEST 25: a request URI with a control character is never used as the redirect target
+--- config
+    location /t {
+        content_by_lua_block {
+            local http = require "resty.http"
+            local base = "http://127.0.0.1:" .. ngx.var.server_port
+            local headers = {["Host"] = "127.0.0.30"}
+
+            local res = assert(http.new():request_uri(base .. "/%09/example.com/", {
+                headers = headers,
+            }))
+            local state = res.headers["Location"]:match("cas_state%%3D(%x+)$")
+            headers["Cookie"] = res.headers["Set-Cookie"]:match("^[^;]+")
+
+            res = assert(http.new():request_uri(
+                base .. "/cas_callback?ticket=ST-4&cas_state=" .. state, {headers = headers}))
+            ngx.say(res.status)
+        }
+    }
+--- response_body
+401

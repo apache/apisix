@@ -94,6 +94,10 @@ If no login session exists, the user would be redirected to the login page of `i
 After successfully logging in from IdP, IdP will redirect this user to the `cas_callback_uri` with
 GET parameters CAS ticket specified. If the ticket gets verified, the login session would be created.
 
+The CAS service URL sent to the IdP is `cas_callback_uri` with a random `cas_state` query argument, for example
+`https://app.example.com/cas_callback?cas_state=5f0c...`. The callback is accepted only if this value matches the login started in the same browser.
+If the IdP restricts service URLs, register a pattern that allows the query argument, for example `^https://app\.example\.com/cas_callback(\?.*)?$`.
+
 This process is only done once and subsequent requests are left uninterrupted.
 Once this is done, the user is redirected to the original URL they wanted to visit.
 
