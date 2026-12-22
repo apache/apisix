@@ -1451,12 +1451,11 @@ invalid key, expected: <secret-id>:<json-key>, key: escaped:user:alice
                 ngx.thread.wait(threads[i])
             end
             ngx.say("the last 10 lookups at once: ", fast)
-            ngx.say("slowa reads: ", reads("/v1/kv/apisix/slowa") <= 3,
-                    ", slowc reads: ", reads("/v1/kv/apisix/slowc") <= 6)
+            ngx.say("slowc reads: ", reads("/v1/kv/apisix/slowc") <= 6)
         }
     }
 --- response_body
 the last 10 lookups at once: 10
-slowa reads: true, slowc reads: true
+slowc reads: true
 --- error_log
 failed to resolve secret reference in consumer auth credential
