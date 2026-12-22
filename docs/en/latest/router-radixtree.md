@@ -50,6 +50,10 @@ It will match the path with the prefix `/blog/bar`. For example, `/blog/bar/a`,
 
 Full match has a higher priority than deep prefix matching.
 
+With the default `radixtree_host_uri` router, this path comparison happens within one router group. APISIX first searches Routes whose `host` or `hosts` match the request, then falls back to Routes without a host only when the host-bound search has no match. A Route with `service_id` and no host of its own inherits the Service's `hosts` value and is included in the host-bound search.
+
+For example, a Route for host `api.example.com` and URI `/anything/*` handles `GET /anything/demo` with that host before a hostless Route for the exact URI `/anything/demo`. With another request host, the host-bound Route does not match, so APISIX falls back to the hostless exact Route. Therefore, path specificity is not compared globally across host-bound and URI-only Routes.
+
 Here are the rules:
 
 ```
@@ -117,8 +121,8 @@ $ curl http://127.0.0.1:9180/apisix/admin/routes/2 -H "X-API-KEY: $admin_key" -X
 Test:
 
 ```shell
-curl http://127.0.0.1:1980/hello
-1980
+curl http://127.0.0.1:9080/hello
+# 1980
 ```
 
 All requests will only hit the route of port `1980` because it has a priority of 3 while the route with the port of `1981` has a priority of 2.
@@ -174,6 +178,8 @@ $ curl http://127.0.0.1:9080/hello
 
 If the `host` rule matches, the request hits the corresponding upstream, and if the `host` does not match, the request returns a 404 message.
 
+For an absolute-form request line such as `GET http://test.com/hello HTTP/1.1`, routes are matched on the host in the request line. If the `Host` header names a different host, APISIX rejects the request with 400. A port or letter case difference is allowed.
+
 #### 5. Parameter match
 
 When `radixtree_uri_with_parameter` is used, we can match routes with parameters.
@@ -195,6 +201,46 @@ route like
 will match both `/blog/dog` and `/blog/cat`.
 
 Named parameters match one path segment. A trailing wildcard parameter matches the remaining path segments.
+
+When two parameterized routes match the same request, use `priority` to
+choose which route handles it. Give `/languages/:tenant/all` a higher priority
+than `/languages/:tenant/:language` to send requests ending in `/all` to the
+route with the literal segment. The routes below use the `mocking` Plugin
+to show which one matched.
+
+```shell
+curl http://127.0.0.1:9180/apisix/admin/routes/languages-one \
+  -H "X-API-KEY: $admin_key" -X PUT -d '
+{
+  "uri": "/languages/:tenant/:language",
+  "methods": ["GET"],
+  "priority": 0,
+  "plugins": {
+    "mocking": {"content_type": "text/plain", "response_example": "one language"}
+  }
+}'
+
+curl http://127.0.0.1:9180/apisix/admin/routes/languages-all \
+  -H "X-API-KEY: $admin_key" -X PUT -d '
+{
+  "uri": "/languages/:tenant/all",
+  "methods": ["GET"],
+  "priority": 10,
+  "plugins": {
+    "mocking": {"content_type": "text/plain", "response_example": "all languages"}
+  }
+}'
+```
+
+Send both requests through APISIX.
+
+```shell
+curl http://127.0.0.1:9080/languages/acme/all
+# all languages
+
+curl http://127.0.0.1:9080/languages/acme/en
+# one language
+```
 
 By default, an URL-encoded slash (`%2F`) inside a parameter is decoded by Nginx
 into a real `/` before route matching, so a request like `/blog/cat%2Fdog` is

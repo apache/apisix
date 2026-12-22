@@ -102,7 +102,8 @@
             "plugins/ext-plugin-post-req",
             "plugins/ext-plugin-post-resp",
             "plugins/inspect",
-            "plugins/ocsp-stapling"
+            "plugins/ocsp-stapling",
+            "plugins/ssl-session-ticket"
           ]
         },
         {
@@ -163,6 +164,7 @@
             "plugins/public-api",
             "plugins/gm",
             "plugins/chaitin-waf",
+            "plugins/coraza-waf",
             "plugins/data-mask"
           ]
         },
@@ -432,6 +434,10 @@
         {
           "type": "doc",
           "id": "ssl-protocol"
+        },
+        {
+          "type": "doc",
+          "id": "post-quantum-cryptography"
         },
         {
           "type": "doc",

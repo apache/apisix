@@ -40,7 +40,7 @@ description: 本文介绍了关于 Apache APISIX `wolf-rbac` 插件的基本信�
 | --- | --- | --- | --- | --- |
 | appid | string | 是 | | 在 `wolf-console` 中已经添加的应用 id。该字段支持使用 [APISIX Secret](../terminology/secret.md) 资源，将值保存在 Secret Manager 中。 |
 | server | string | 否 | "http://127.0.0.1:12180" | `wolf-server` 的服务地址。 |
-| ssl_verify | boolean | 否 | false | 为 true 时，验证 `wolf-server` 的 TLS 证书。 |
+| ssl_verify | boolean | 否 | true | 为 true 时，若 `server` 使用 `https`，验证 `wolf-server` 的 TLS 证书。私有 CA 需添加到配置文件的 `apisix.ssl.ssl_trusted_certificate` 中。 |
 
 ### Route 或 Service
 
@@ -128,6 +128,10 @@ curl http://127.0.0.1:9180/apisix/admin/routes/1  \
 ## 升级
 
 `header_prefix` 需要配置在 Route 或 Service 上，Consumer 不再支持该字段。升级前，请将 Consumer 上自定义的 `header_prefix` 移至每个使用 `wolf-rbac` 的 Route 或 Service（包括 `multi-auth` 中的 `wolf-rbac`），并从 Consumer 中删除。如果 Consumer 仍设置了默认值 `"X-"` 以外的值，校验将失败。`appid`、`server` 和 `ssl_verify` 仍配置在 Consumer 上。
+
+`ssl_verify` 的默认值改为 `true`，`server` 使用 `https` 的 Consumer 会验证 `wolf-server` 的证书。如果 `wolf-server` 使用私有 CA 签发的证书，请将该 CA 添加到 `apisix.ssl.ssl_trusted_certificate`，或在 Consumer 上将 `ssl_verify` 设为 `false` 以保持之前的行为。
+
+权限检查现在要求 `wolf-server` 返回的 `200` 响应中包含 `ok: true`。`ok` 为 `false` 或响应不是合法 JSON 的 `200` 响应会拒绝请求。
 
 <!--
 ![add a consumer](https://raw.githubusercontent.com/apache/apisix/master/docs/assets/images/plugin/wolf-rbac-1.png)

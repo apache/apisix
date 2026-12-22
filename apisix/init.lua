@@ -48,6 +48,8 @@ local debug           = require("apisix.debug")
 local pubsub_kafka    = require("apisix.pubsub.kafka")
 local resource        = require("apisix.resource")
 local trusted_addresses_util = require("apisix.utils.trusted-addresses")
+local session_ticket_state = require("apisix.session_ticket.state")
+local session_ticket_consumer = require("apisix.ssl.session_ticket")
 local tracer          = require("apisix.tracer")
 
 local discovery = require("apisix.discovery.init").discovery
@@ -113,6 +115,9 @@ function _M.http_init(args)
         end
     end
 
+    -- best effort, init_worker retries and reports a failure
+    session_ticket_state.init()
+
     xrpc.init()
 end
 
@@ -148,6 +153,8 @@ function _M.http_init_worker()
 
     require("apisix.debug").init_worker()
 
+    session_ticket_state.init_worker()
+
     if core.config.init_worker then
         local ok, err = core.config.init_worker()
         if not ok then
@@ -157,6 +164,7 @@ function _M.http_init_worker()
     end
 
     plugin.init_worker()
+    session_ticket_consumer.init_worker()
     router.http_init_worker()
     require("apisix.http.service").init_worker()
     plugin_config.init_worker()
@@ -191,6 +199,7 @@ end
 
 
 function _M.http_exit_worker()
+    session_ticket_consumer.exit_worker()
     -- TODO: we can support stream plugin later - currently there is not `destroy` method
     -- in stream plugins
     plugin.exit_worker()
@@ -210,6 +219,9 @@ end
 
 
 function _M.ssl_client_hello_phase()
+    -- the session ticket keys of this connection follow its context
+    session_ticket_consumer.client_hello()
+
     local sni, err = apisix_ssl.server_name(true)
     if not sni or type(sni) ~= "string" then
         local advise = "please check if the client requests via IP or uses an outdated " ..
@@ -562,7 +574,13 @@ local function verify_https_client(ctx)
             return false, 421
         end
 
+        -- a resumed session does not go through the handshake verification
         local verified = apisix_base_flags.client_cert_verified_in_handshake
+                         and ctx.var.ssl_session_reused ~= "r"
+        if not verified and matched_ssl.value.client.skip_mtls_uri_regex then
+            -- exempt URIs need no client certificate
+            verified = skip_mtls(matched_ssl, ctx)
+        end
         if not verified then
             -- vanilla OpenResty requires to check the verification result
             local res = ctx.var.ssl_client_verify
@@ -680,6 +698,13 @@ local function common_phase(phase_name)
 end
 
 
+-- The upstream schemes whose connection presents `api_ctx.upstream_ssl`: in
+-- http, https and grpcs in set_http_upstream_tls (apisix/upstream.lua) and wss
+-- in websocket_content_phase below; in stream, tls in
+-- set_stream_upstream_client_cert (apisix/upstream.lua).
+local CLIENT_CERT_SCHEMES = is_http and {https = true, grpcs = true, wss = true}
+                            or {tls = true}
+
 -- Resolve the upstream client certificate referenced by `tls.client_cert_id`
 -- into `api_ctx.upstream_ssl`. Shared by the http and stream subsystems.
 -- Returns false on error (invalid/missing referenced ssl object).
@@ -703,10 +728,15 @@ local function resolve_upstream_client_cert(api_ctx)
     core.log.info("matched upstream client ssl object, id: ", cert_id,
                   ", type: ", upstream_ssl.type)
 
-    -- avoid the per-request deepcopy done by fetch_secrets when the ssl object
-    -- holds plain cert/key
-    if apisix_secret.has_secret_ref(upstream_ssl) then
-        upstream_ssl = apisix_secret.fetch_secrets(upstream_ssl, true) or upstream_ssl
+    if not CLIENT_CERT_SCHEMES[up_conf.scheme] then
+        return true
+    end
+
+    local err
+    upstream_ssl, err = apisix_secret.fetch_ssl_secrets(upstream_ssl)
+    if not upstream_ssl then
+        core.log.error("failed to get ssl cert: ", err)
+        return false
     end
 
     api_ctx.upstream_ssl = upstream_ssl
@@ -871,6 +901,46 @@ local function restore_if_sent(api_ctx, header_name, var_name, orig)
 end
 
 
+-- Host header reduced to the form nginx gives $host: lower case, no port,
+-- no trailing dot
+local function host_header_name(http_host)
+    local host = str_lower(http_host)
+    local last
+    if str_byte(host, 1) == str_byte("[") then
+        last = str_find(host, "]", 1, true)
+    else
+        last = str_find(host, ":", 1, true)
+        last = last and last - 1
+    end
+    if last then
+        host = str_sub(host, 1, last)
+    end
+    if str_byte(host, -1) == str_byte(".") then
+        host = str_sub(host, 1, -2)
+    end
+    return host
+end
+
+
+-- nginx takes $host from an absolute-form target ("GET http://a/ HTTP/1.1")
+-- and ignores the Host header, which is what the upstream gets
+local function host_header_differs(var)
+    local http_host = var.http_host
+    if not http_host or http_host == var.host then
+        return false
+    end
+
+    local request = var.request
+    local sp = str_find(request, " ", 1, true)
+    local c = sp and str_byte(request, sp + 1)
+    if not c or c == str_byte("/") or c == str_byte("*") then
+        return false
+    end
+
+    return host_header_name(http_host) ~= var.host
+end
+
+
 local function handle_trusted_x_forwarded_headers(api_ctx)
     -- The other four originals are copied by the configuration; this one cannot be,
     -- because naming `$http_x_forwarded_for` there would pin it in `r->variables[]`
@@ -929,6 +999,12 @@ function _M.http_access_phase()
     core.ctx.set_vars_meta(api_ctx)
 
     local span = tracer.start(ngx_ctx, "apisix.phase.access", tracer.kind.server)
+
+    if host_header_differs(api_ctx.var) then
+        core.log.warn("request target host ", api_ctx.var.host,
+                      " does not match Host header ", api_ctx.var.http_host)
+        return core.response.exit(400)
+    end
 
     local verified, status = verify_https_client(api_ctx)
     if not verified then
@@ -992,6 +1068,8 @@ function _M.http_access_phase()
         router.router_http.match(api_ctx)
         -- restore so downstream phases never observe the encoded-slash uri
         api_ctx.var.uri = normalized_uri
+        -- kept for path based authz plugins to check this form too
+        api_ctx.encoded_slash_uri = match_uri
     else
         router.router_http.match(api_ctx)
     end
@@ -1295,7 +1373,9 @@ function _M.websocket_content_phase()
     -- proxy-mirror.lua does.
     local request_uri = api_ctx.var.upstream_uri
     if not request_uri or request_uri == "" then
-        request_uri = api_ctx.var.uri .. (api_ctx.var.is_args or "") .. (api_ctx.var.args or "")
+        -- $uri is decoded, encode it again for the request line
+        request_uri = core.utils.uri_safe_encode(api_ctx.var.uri)
+                      .. (api_ctx.var.is_args or "") .. (api_ctx.var.args or "")
     end
 
     local proxy, ok, connect_err
@@ -1756,6 +1836,9 @@ function _M.stream_init(args)
         end
     end
 
+    -- best effort, init_worker retries and reports a failure
+    session_ticket_state.init()
+
     xrpc.init()
 end
 
@@ -1783,6 +1866,12 @@ function _M.stream_init_worker()
     -- already be initialized here
     require("apisix.events").init_worker()
 
+    -- the background timers of the plugins, e.g. the reconciliation of
+    -- ssl-session-ticket
+    require("apisix.timers").init_worker()
+
+    session_ticket_state.init_worker()
+
     -- must run before core.config.init_worker() and router.stream_init_worker():
     -- it patches the resource schemas (e.g. allowing modifiedIndex) that
     -- those two synchronously validate data against as part of their own
@@ -1798,6 +1887,7 @@ function _M.stream_init_worker()
     end
 
     plugin.init_worker()
+    session_ticket_consumer.init_worker()
     xrpc.init_worker()
     apisix_secret.init_worker()
     router.stream_init_worker()

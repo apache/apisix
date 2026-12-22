@@ -61,11 +61,13 @@ function _M.parse_sse_event(event, ctx, state)
         end
         return { type = "skip" }
 
-    elseif event.type == "response.completed" then
+    elseif event.type == "response.completed"
+            or event.type == "response.incomplete"
+            or event.type == "response.failed" then
         local result = { type = "done" }
         local data, err = core.json.decode(event.data, { null_as_nil = true })
         if not data then
-            core.log.warn("failed to decode response.completed SSE data: ", err)
+            core.log.warn("failed to decode ", event.type, " SSE data: ", err)
             return result
         end
         if type(data.response) == "table" then
@@ -95,9 +97,7 @@ function _M.parse_sse_event(event, ctx, state)
         end
         return result
 
-    elseif event.type == "response.failed"
-            or event.type == "response.incomplete"
-            or event.type == "error" then
+    elseif event.type == "error" then
         return { type = "done" }
     end
 

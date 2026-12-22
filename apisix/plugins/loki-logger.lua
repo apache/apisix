@@ -71,7 +71,7 @@ local schema = {
         },
 
         -- connection layer configurations
-        ssl_verify = {type = "boolean", default = false},
+        ssl_verify = {type = "boolean", default = true},
         timeout = {
             type = "integer",
             minimum = 1,
@@ -181,7 +181,7 @@ local function send_http_data(conf, log)
     local params = {
         headers = headers,
         keepalive = conf.keepalive,
-        ssl_verify = conf.ssl_verify,
+        ssl_verify = conf.ssl_verify ~= false,
         method = "POST",
         body = core.json.encode(log)
     }

@@ -733,8 +733,15 @@ local function sync_data(self)
         end
 
         local dir_res, headers = res.body.list or res.body.node or {}, res.headers
-        log.debug("readdir key: ", self.key, " res: ",
-                  json.delay_encode(dir_res))
+        if sub_str(self.key, -#"/plugin_metadata") == "/plugin_metadata" then
+            -- plugin metadata may hold key material, such as the keys of
+            -- ssl-session-ticket stored in clear text
+            log.debug("readdir key: ", self.key, " items: ",
+                      #(dir_res.nodes or dir_res))
+        else
+            log.debug("readdir key: ", self.key, " res: ",
+                      json.delay_encode(dir_res))
+        end
 
         -- hand the previous values over to load_full_data so that an item whose
         -- new data fails the validation can keep serving with its old value,
