@@ -241,11 +241,11 @@ do
         })
 
 -- returns the resolved copy, or nil and a copy that is not cached: one that
--- failed to resolve, or one of a build that a newer build has overtaken
+-- failed to resolve, or one of a build that is no longer the latest started
 local function fill_consumer_secret(consumer, reads, state, attempt)
     local new_consumer = core.table.clone(consumer)
     new_consumer.auth_conf = secret.fetch_secrets(new_consumer.auth_conf, false, reads)
-    if secret.has_secret_ref(new_consumer.auth_conf) or attempt <= state.published then
+    if secret.has_secret_ref(new_consumer.auth_conf) or attempt ~= state.attempt then
         return nil, new_consumer
     end
     return new_consumer
@@ -305,21 +305,27 @@ end
 
 
 -- A map built while the secrets of a consumer failed to resolve is rebuilt in
--- the background after a retry deadline, which backs off from 1 to 60 seconds
--- while the rebuilds keep failing.
-local function set_retry(state, complete)
+-- the background after a retry deadline, which starts at 1 second and doubles,
+-- up to 60 seconds, on each background rebuild that still fails. The builds on
+-- requests, which run concurrently on the first lookups of a version, start it
+-- afresh.
+local function set_retry(state, complete, background)
     if complete then
         state.interval = nil
         state.deadline = nil
         return
     end
 
-    state.interval = state.interval and min(state.interval * 2, MAX_RETRY_INTERVAL) or 1
+    if background and state.interval then
+        state.interval = min(state.interval * 2, MAX_RETRY_INTERVAL)
+    else
+        state.interval = 1
+    end
     state.deadline = ngx_now() + state.interval
 end
 
 
-local function build_map(state, version, consumers_conf, key_attr)
+local function build_map(state, version, consumers_conf, key_attr, background)
     state.attempt = state.attempt + 1
     local attempt = state.attempt
 
@@ -328,7 +334,7 @@ local function build_map(state, version, consumers_conf, key_attr)
         state.published = attempt
         state.map = map
         state.version = version
-        set_retry(state, complete)
+        set_retry(state, complete, background)
     elseif state.version == version then
         return state.map
     end
@@ -339,11 +345,11 @@ end
 local function rebuild_in_background(premature, state, version, consumers_conf, key_attr)
     -- a build of a newer version has replaced the map meanwhile
     if not premature and state.version == version then
-        local ok, err = pcall(build_map, state, version, consumers_conf, key_attr)
+        local ok, err = pcall(build_map, state, version, consumers_conf, key_attr, true)
         if not ok then
             core.log.error("failed to rebuild the consumer lookup map: ", err)
             if state.version == version then
-                set_retry(state, false)
+                set_retry(state, false, true)
             end
         end
     end

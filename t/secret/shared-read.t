@@ -1459,3 +1459,145 @@ the last 10 lookups at once: 10
 slowc reads: true
 --- error_log
 failed to resolve secret reference in consumer auth credential
+
+
+
+=== TEST 29: vault: concurrent first builds that fail do not back off past the base interval
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+            local consumer = require("apisix.consumer")
+            local dict = ngx.shared.mock_secrets
+
+            local function put(uri, conf)
+                local code, body = t(uri, ngx.HTTP_PUT, conf)
+                if code >= 300 then
+                    ngx.say(uri, ": ", body)
+                end
+            end
+            put("/apisix/admin/secrets/vault/mock", [[{
+                "uri": "http://127.0.0.1:18300",
+                "prefix": "kv/apisix",
+                "token": "root"
+            }]])
+            for _, c in ipairs({{"healthy", "slowg/k2"}, {"failing", "slowf/k5"}}) do
+                put("/apisix/admin/consumers", [[{
+                    "username": "]] .. c[1] .. [[",
+                    "plugins": {"key-auth": {"key": "$secret://vault/mock/]] .. c[2] .. [["}}
+                }]])
+            end
+            ngx.sleep(0.5)
+            dict:set("delay:/v1/kv/apisix/slowg", 0.2)
+            dict:set("delay:/v1/kv/apisix/slowf", 0.2)
+            dict:set("status:/v1/kv/apisix/slowf", 500)
+
+            local function find(key)
+                local c = consumer.find_consumer("key-auth", "key", key)
+                return c and c.username or "-"
+            end
+
+            -- 20 lookups while the first builds fail
+            local threads = {}
+            for i = 1, 20 do
+                threads[i] = ngx.thread.spawn(find, "v5")
+                ngx.sleep(0.05)
+            end
+            for i = 1, 20 do
+                ngx.thread.wait(threads[i])
+            end
+
+            dict:delete("status:/v1/kv/apisix/slowf")
+            local start = ngx.now()
+            local found = find("v5")
+            while found ~= "failing" and ngx.now() < start + 5 do
+                ngx.sleep(0.1)
+                found = find("v5")
+            end
+            ngx.update_time()
+            ngx.say(found, " found within the base interval and one build: ",
+                    ngx.now() - start < 2.5)
+        }
+    }
+--- response_body
+failing found within the base interval and one build: true
+--- error_log
+failed to resolve secret reference in consumer auth credential
+--- timeout: 15
+
+
+
+=== TEST 30: vault: a build that is not the latest does not cache its resolved copies
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+            local consumer = require("apisix.consumer")
+            local secret = require("apisix.secret")
+            local dict = ngx.shared.mock_secrets
+
+            local function put(uri, conf)
+                local code, body = t(uri, ngx.HTTP_PUT, conf)
+                if code >= 300 then
+                    ngx.say(uri, ": ", body)
+                end
+            end
+            put("/apisix/admin/secrets/vault/mock", [[{
+                "uri": "http://127.0.0.1:18300",
+                "prefix": "kv/apisix",
+                "token": "root"
+            }]])
+            -- jack is resolved before tim, whose path is slow
+            put("/apisix/admin/consumers", [[{
+                "username": "jack",
+                "plugins": {"key-auth": {"key": "$secret://vault/mock/rotate/k6"}}
+            }]])
+            put("/apisix/admin/consumers", [[{
+                "username": "tim",
+                "plugins": {"key-auth": {"key": "$secret://vault/mock/slowt/k3"}}
+            }]])
+            ngx.sleep(0.5)
+            dict:set("delay:/v1/kv/apisix/slowt", 0.8)
+
+            local function find(key)
+                local c = consumer.find_consumer("key-auth", "key", key)
+                return c and c.username or "-"
+            end
+
+            -- the first build resolves the old key of jack, then stalls while
+            -- the second one resolves the new key and waits for tim
+            local fetch_secrets = secret.fetch_secrets
+            local stalled
+            secret.fetch_secrets = function(refs, use_cache, reads)
+                local res = fetch_secrets(refs, use_cache, reads)
+                if not use_cache and not stalled
+                   and refs.key == "$secret://vault/mock/rotate/k6" then
+                    stalled = true
+                    ngx.sleep(0.5)
+                end
+                return res
+            end
+
+            dict:set("k6", "old-key")
+            local first = ngx.thread.spawn(find, "any")
+            ngx.sleep(0.1)
+            dict:set("k6", "new-key")
+            local second = ngx.thread.spawn(find, "any")
+            ngx.thread.wait(second)
+            ngx.thread.wait(first)
+            secret.fetch_secrets = fetch_secrets
+            dict:delete("delay:/v1/kv/apisix/slowt")
+            ngx.say("new: ", find("new-key"), ", old: ", find("old-key"))
+
+            -- the next build reuses the resolved copy of jack
+            put("/apisix/admin/consumers", [[{
+                "username": "sam",
+                "plugins": {"key-auth": {"key": "$secret://vault/mock/pair/k2"}}
+            }]])
+            ngx.sleep(0.5)
+            ngx.say("new: ", find("new-key"), ", old: ", find("old-key"))
+        }
+    }
+--- response_body
+new: jack, old: -
+new: jack, old: -
