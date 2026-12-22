@@ -587,9 +587,13 @@ property as a §4.8 line when dashboard re-enters scope. -->
    inherit the APISIX uid. A compromised in-tree plugin is RCE
    in the gateway. *(documented — plugin-develop.md,
    external-plugin.md)*
-5. **RBAC on the Admin API.** The Admin API has a single global
-   admin role; there is no fine-grained read-only vs write
-   distinction, no per-resource ACL. *(documented — admin-api.md)*
+5. **RBAC on the Admin API.** Admin API keys have one of two
+   roles: `admin` (read and write) or `viewer` (read only). The
+   `viewer` role only blocks writes. It reads the same data as
+   `admin`, including consumer credentials and secret manager
+   settings in plaintext, so a `viewer` key holder is a trusted
+   operator. There is no per-resource ACL and no per-role field
+   redaction. *(documented — admin-api.md)*
 6. **Audit log of Admin API changes.** APISIX itself does not
    emit a structured audit log of Admin API mutations; operators
    wire one externally (access-log on the Admin API listener
