@@ -347,7 +347,9 @@ end
 
 
 local function rebuild_in_background(premature, state, version, consumers_conf, key_attr)
-    if premature or state.rebuilding or state.version ~= version then
+    -- another rebuild may have run since this one was scheduled
+    if premature or state.rebuilding or state.version ~= version
+       or not state.deadline or state.deadline > ngx_now() then
         return
     end
 
