@@ -35,13 +35,18 @@ description: The graphql-proxy-cache Plugin caches GraphQL query responses on di
 
 The `graphql-proxy-cache` Plugin provides caching for GraphQL query responses. It supports both disk-based and memory-based caching strategies for `GET` and `POST` requests.
 
-The cache key is derived from the plugin configuration version, route/service/host identifiers, and the GraphQL query body:
+The cache key is derived from the plugin configuration version, route/service/host identifiers, the request method, URI, and body, and, when `consumer_isolation` is `true`, the identity of the user:
 
 ```
-key = md5(conf_version + host + route_id + service_id + identity + body)
+key = md5(conf_version + host + route_id + service_id + method + uri + body + identity)
 ```
 
-Requests containing `mutation` operations are never cached — they always bypass the cache and reach the upstream directly.
+Here, `uri` stands for the path and query string of the request, and for the URI they are rewritten to, if any.
+
+The following requests are never cached — they always bypass the cache and reach the upstream directly:
+
+- Requests containing `mutation` operations.
+- `POST` requests with a `query` argument in the URL and `GET` requests with a body. For these requests, the upstream may use a different GraphQL document or different variables than the Plugin has read.
 
 The Plugin reuses the caching infrastructure of the [`proxy-cache`](./proxy-cache.md) Plugin. Cache zones must be configured in `config.yaml` before enabling this Plugin.
 
@@ -52,8 +57,24 @@ The Plugin reuses the caching infrastructure of the [`proxy-cache`](./proxy-cach
 | cache_strategy     | string  | False    | disk           | ["disk", "memory"]  | Caching strategy. Use `disk` to cache responses on disk (via NGINX's native `proxy_cache`), or `memory` to cache in a shared memory dictionary.                                                                                                                                                              |
 | cache_zone         | string  | False    | disk_cache_one |                     | Cache zone to use. The value must match one of the zones defined in the [static configurations](#static-configurations). Use a disk zone with the `disk` strategy and a memory zone with the `memory` strategy.                                                                                               |
 | cache_ttl          | integer | False    | 300            | >= 1                | Cache time to live (TTL) in seconds for the `memory` strategy. For the `disk` strategy, TTL is controlled by the upstream `Expires` or `Cache-Control` response headers; if neither is present, the `cache_ttl` configured in `config.yaml` is used.                                                        |
-| consumer_isolation | boolean | False    | true           |                     | If `true`, partition the cache by authenticated identity. When the request resolves to an APISIX consumer (`ctx.consumer_name`) or carries a remote user (`ctx.var.remote_user`), the identity is prepended to the effective cache key so each consumer gets its own cache namespace. Set to `false` if you want different consumers to share cached responses. |
+| consumer_isolation | boolean | False    | true           |                     | If `true`, partition the cache by user, so that each user gets their own cache namespace. See [Cache Isolation](#cache-isolation) for how a user is identified. Set to `false` if the responses do not depend on the user and you want all users to share them. |
 | cache_set_cookie   | boolean | False    | false          |                     | If `true`, cache responses that include a `Set-Cookie` header. Only valid for the `memory` strategy — the `disk` strategy never caches responses with `Set-Cookie` (NGINX enforces this). Enable only when the upstream's `Set-Cookie` is not user-specific.                                                  |
+
+## Cache Isolation
+
+When `consumer_isolation` is `true`, each user gets their own cached responses. A user is identified by all of the following together:
+
+- The [Consumer](../terminology/consumer.md) attached by an authentication Plugin. The Plugins that attach a Consumer are `basic-auth`, `hmac-auth`, `jwt-auth`, `key-auth`, `ldap-auth`, `ldap-auth-advanced` (unless `consumer_required` is `false`), and `wolf-rbac`. Other Plugins, such as `openid-connect`, `forward-auth`, `opa`, `cas-auth`, and `saml-auth`, do not attach one.
+- The user authenticated by `dingtalk-auth`, `feishu-auth`, or `saml-auth`.
+- The values of the `Authorization`, `Proxy-Authorization`, `Cookie`, `X-Access-Token`, and `X-Rbac-Token` request headers. For `hmac-auth`, the key ID is used in place of the `Authorization` header, which is different in every request.
+
+Requests without any of these share the same cached responses.
+
+Note the following:
+
+- The headers are compared as a whole. A cookie that is not related to the user, such as one set by an analytics tool, splits the cache as well and lowers the hit ratio. If the responses do not depend on the user, set `consumer_isolation` to `false` to let all users share them.
+- If the responses only depend on the Consumer, set `hide_credentials` to `true` in the authentication Plugin, such as `jwt-auth`. The credential is then removed from the request and no longer splits the cache among the users of the same Consumer.
+- A user identified in any other way, such as by a custom request header or by a header that `forward-auth` sets, is not recognized. In this case, let the upstream list the header in the `Vary` response header, for example `Vary: X-User-ID`, or return `Cache-Control: private` to keep the responses out of the cache.
 
 ## Static Configurations
 
@@ -188,7 +209,7 @@ Where:
 
 - `:strategy` — `disk` or `memory`
 - `:route_id` — the ID of the route
-- `:cache_key` — the value returned in the `APISIX-Cache-Key` response header
+- `:cache_key` — the value returned in the `APISIX-Cache-Key` response header. When `consumer_isolation` is `true`, each user has a different cache key, so a purge request only removes the response cached for one user.
 
 To expose the purge endpoint, create a route using the [`public-api`](./public-api.md) Plugin:
 

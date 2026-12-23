@@ -35,13 +35,18 @@ description: graphql-proxy-cache 插件缓存 GraphQL 查询的响应，支持�
 
 `graphql-proxy-cache` 插件为 GraphQL 查询响应提供缓存能力，支持磁盘和内存两种缓存策略，适用于 `GET` 和 `POST` 请求。
 
-缓存键由插件配置版本、路由/服务/Host 标识符以及 GraphQL 请求体共同生成：
+缓存键由插件配置版本、路由/服务/Host 标识符，以及请求的方法、URI 和请求体共同生成；`consumer_isolation` 为 `true` 时，还包含用户身份：
 
 ```
-key = md5(conf_version + host + route_id + service_id + identity + body)
+key = md5(conf_version + host + route_id + service_id + method + uri + body + identity)
 ```
 
-包含 `mutation` 操作的请求永远不会被缓存，始终直接透传到上游。
+其中 `uri` 指请求的路径和查询字符串；如果请求被改写，还包括改写后的 URI。
+
+以下请求永远不会被缓存，始终直接透传到上游：
+
+- 包含 `mutation` 操作的请求。
+- URL 中带有 `query` 参数的 `POST` 请求，以及带有请求体的 `GET` 请求。对于这类请求，上游使用的 GraphQL 文档或变量可能与插件读取的不同。
 
 本插件复用 [`proxy-cache`](./proxy-cache.md) 插件的缓存基础设施。启用本插件前，需要先在 `config.yaml` 中配置缓存区域。
 
@@ -52,8 +57,24 @@ key = md5(conf_version + host + route_id + service_id + identity + body)
 | cache_strategy     | string  | 否     | disk           | ["disk", "memory"]     | 缓存策略。`disk` 使用 NGINX 原生 `proxy_cache` 将响应缓存到磁盘；`memory` 使用共享内存字典缓存响应。                                                                                                                     |
 | cache_zone         | string  | 否     | disk_cache_one |                        | 使用的缓存区域，值必须与[静态配置](#静态配置)中定义的某个区域名称一致。使用磁盘策略时应指定磁盘缓存区域，使用内存策略时应指定内存缓存区域。                                                                              |
 | cache_ttl          | integer | 否     | 300            | >= 1                   | 内存策略的缓存生存时间（TTL），单位为秒。对于磁盘策略，TTL 由上游响应的 `Expires` 或 `Cache-Control` 头控制；若两者均不存在，则使用 `config.yaml` 中配置的 `cache_ttl`。                                                  |
-| consumer_isolation | boolean | 否     | true           |                        | 为 `true` 时，按已认证身份对缓存进行分区。当请求解析为 APISIX 消费者（`ctx.consumer_name`）或携带 remote user（`ctx.var.remote_user`）时，身份会作为前缀加入有效缓存键，使每个消费者拥有独立的缓存命名空间。若希望不同消费者共享缓存，可设置为 `false`。 |
+| consumer_isolation | boolean | 否     | true           |                        | 为 `true` 时，按用户对缓存进行分区，使每个用户拥有独立的缓存命名空间。用户的识别方式请参阅[缓存隔离](#缓存隔离)。如果响应与用户无关，并希望所有用户共享缓存，可设置为 `false`。 |
 | cache_set_cookie   | boolean | 否     | false          |                        | 为 `true` 时，缓存包含 `Set-Cookie` 响应头的响应。仅对内存策略有效——磁盘策略由 NGINX 原生处理，始终不缓存带 `Set-Cookie` 的响应。仅当上游的 `Set-Cookie` 与具体用户无关时才启用。                                       |
+
+## 缓存隔离
+
+`consumer_isolation` 为 `true` 时，每个用户只使用自己的缓存响应。用户由以下各项共同识别：
+
+- 认证插件关联的[消费者](../terminology/consumer.md)。会关联消费者的插件有 `basic-auth`、`hmac-auth`、`jwt-auth`、`key-auth`、`ldap-auth`、`ldap-auth-advanced`（`consumer_required` 为 `false` 时除外）和 `wolf-rbac`。`openid-connect`、`forward-auth`、`opa`、`cas-auth`、`saml-auth` 等其他插件不会关联消费者。
+- 通过 `dingtalk-auth`、`feishu-auth` 或 `saml-auth` 认证的用户。
+- 请求头 `Authorization`、`Proxy-Authorization`、`Cookie`、`X-Access-Token` 和 `X-Rbac-Token` 的值。对于 `hmac-auth`，每个请求的 `Authorization` 请求头都不同，因此使用 key ID 代替。
+
+不包含以上任何一项的请求共享同一份缓存响应。
+
+请注意以下几点：
+
+- 请求头按完整的值进行比较。与用户无关的 Cookie（例如统计工具设置的 Cookie）同样会使缓存分散，降低命中率。如果响应与用户无关，请将 `consumer_isolation` 设置为 `false`，让所有用户共享缓存响应。
+- 如果响应只与消费者有关，请在认证插件（例如 `jwt-auth`）中将 `hide_credentials` 设置为 `true`。凭证会从请求中移除，不再使同一消费者的缓存按用户分散。
+- 以其他方式标识的用户无法被识别，例如使用自定义请求头，或使用 `forward-auth` 设置的请求头。此时请让上游在 `Vary` 响应头中列出该请求头，例如 `Vary: X-User-ID`，或返回 `Cache-Control: private`，使响应不被缓存。
 
 ## 静态配置
 
@@ -188,7 +209,7 @@ PURGE /apisix/plugin/graphql-proxy-cache/:strategy/:route_id/:cache_key
 
 - `:strategy` — `disk` 或 `memory`
 - `:route_id` — 路由 ID
-- `:cache_key` — 响应头 `APISIX-Cache-Key` 返回的值
+- `:cache_key` — 响应头 `APISIX-Cache-Key` 返回的值。`consumer_isolation` 为 `true` 时，每个用户的缓存键不同，因此一次清除请求只会移除其中一个用户的缓存响应。
 
 首先使用 [`public-api`](./public-api.md) 插件创建一个路由来暴露清除接口：
 
