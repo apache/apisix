@@ -74,6 +74,8 @@ For a named protocol, the Plugin uses it directly when the selected provider sup
 | `messages.role`    | String | True      | Role of the message (`system`, `user`, `assistant`).|
 | `messages.content` | String | True      | Content of the message.                             |
 
+For streaming Chat Completions requests (`"stream": true`), APISIX sets `stream_options.include_usage` to `true` for token accounting and preserves other client options such as `continuous_usage_stats`. Support for these options depends on the upstream provider.
+
 ### Bedrock Converse Request Format
 
 When `provider` is set to `bedrock`, the Plugin expects requests in the [Bedrock Converse API](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_Converse.html) format. The request URI must end with `/converse` and the body must contain a `messages` array.
