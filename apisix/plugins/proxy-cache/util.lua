@@ -36,7 +36,15 @@ function _M.generate_complex_value(data, ctx)
         core.log.info("proxy-cache complex value index-", i, ": ", value)
 
         if string.byte(value, 1, 1) == string.byte('$') then
-            tmp[i] = ctx.var[string.sub(value, 2)] or ""
+            local name = string.sub(value, 2)
+            -- request_uri is replaced with the normalized and decoded URI when
+            -- a request comes in, while the upstream is usually sent the URI as
+            -- the client wrote it. Use the latter, so that URIs the upstream
+            -- can tell apart never produce the same value.
+            if name == "request_uri" then
+                name = "real_request_uri"
+            end
+            tmp[i] = ctx.var[name] or ""
         else
             tmp[i] = value
         end
