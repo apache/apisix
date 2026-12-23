@@ -49,6 +49,9 @@ __DATA__
                 "<?xml version=\"1.0\"?>\n<a x=\"1\" y:z = 'q &gt; r'>t</a>\n",
                 "<a><!-- c > d --><![CDATA[ x < y ]]><?pi v='1'?></a>",
                 [[<!DOCTYPE a SYSTEM "a.dtd"><a>1</a>]],
+                [[<!DOCTYPE a SYSTEM "a[1].dtd"><a>1</a>]],
+                [[<!DOCTYPE a SYSTEM "a>b.dtd"><a>1</a>]],
+                [[<!DOCTYPE a SYSTEM 'a[1].dtd' [ <!ELEMENT a ANY> ]><a>1</a>]],
                 "<!DOCTYPE a [ <!ELEMENT a ANY> ]>\n<a>1</a>",
                 "<s:a\n k=\"v\" ><s:b k='1' /></s:a >",
             }
@@ -73,6 +76,7 @@ passed
             for _, doc in ipairs({
                 "text", "<a", "<a>", "<a></b>", "</a>", "<a><!-- x </a>",
                 "<a><![CDATA[ x </a>", "<a/><?xml version=\"1.0\"?>", "<!DOCTYPE a [ <a/>",
+                "<!DOCTYPE a \"><a/>", "<a>1</a x=\"1\">",
             }) do
                 local ok, err = pcall(xml.parse, doc)
                 assert(not ok, doc)
@@ -90,6 +94,8 @@ Error Parsing XML [char=4]
 Error Parsing XML [char=4]
 XMLDecl not at start of document [char=5]
 Error Parsing XML [char=1]
+Error Parsing XML [char=1]
+End Tag Attributes Invalid (/a) [char=4]
 
 
 
@@ -110,6 +116,7 @@ Error Parsing XML [char=1]
                 "<a>" .. rep("<![CDATA[", size / 8) .. "></a>",
                 "<!DOCTYPE" .. rep(" ", size) .. "><a>1</a>",
                 rep("<!DOCTYPE[", size / 8) .. ">",
+                "<!DOCTYPE" .. rep("\"", size + 1) .. "><a>1</a>",
                 "<a x=?\"" .. rep(">", size),
             }
 

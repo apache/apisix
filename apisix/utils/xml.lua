@@ -83,6 +83,22 @@ local function parse_attrs(s)
 end
 
 
+-- position and value of the first character of the set outside quotes
+local function find_unquoted(data, set, pos)
+    while true do
+        local at, _, c = str_find(data, set, pos)
+        if c ~= '"' and c ~= "'" then
+            return at, c
+        end
+        local close = str_find(data, c, at + 1, true)
+        if not close then
+            return nil
+        end
+        pos = close + 1
+    end
+end
+
+
 -- skip a declaration, processing instruction, comment or DOCTYPE, or add the
 -- text of a CDATA section; returns the position of its last character
 local function parse_special(data, tag, lt, handler)
@@ -103,10 +119,12 @@ local function parse_special(data, tag, lt, handler)
         end
 
     elseif str_sub(tag, 1, 8) == "!DOCTYPE" then
-        _, last = str_find(data, "^[^%[>]*>", lt)
-        if not last then
+        local at, c = find_unquoted(data, "([%[>\"'])", lt)
+        if c == "[" then
             -- internal subset
-            _, last = str_find(data, "]%s*>", lt)
+            _, last = str_find(data, "]%s*>", at)
+        else
+            last = at
         end
     end
 
@@ -153,6 +171,9 @@ function _M.parse(data)
             local name = str_match(tag, "^/(%S*)")
             if depth == 0 or stack[depth] ~= name then
                 raise("Unbalanced Tag (/" .. name .. ")", pos)
+            end
+            if parse_attrs(tag) then
+                raise("End Tag Attributes Invalid (/" .. name .. ")", pos)
             end
             depth = depth - 1
             handler:endtag({name = name}, lt)
