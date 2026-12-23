@@ -144,7 +144,9 @@ do
         -- prevent infinite loop when a field refers its parent
         copied[orig] = copy
         for orig_key, orig_value in pairs(orig) do
-            local path = parent .. "." .. tostring(orig_key)
+            -- only the options need the path. Its length grows with the nesting
+            -- depth, so don't build one for every key when there are no options.
+            local path = opts and parent .. "." .. tostring(orig_key)
             if opts and (array_find(opts.shallows, path) or
                 (opts.shallow_prefix and
                  under_shallow_prefix(parent, opts.shallow_prefix))) then
@@ -171,17 +173,16 @@ do
     end
 
 
-    local copied_recorder = {}
-
     function deepcopy(orig, opts)
         local orig_type = type(orig)
         if orig_type ~= 'table' then
             return orig
         end
 
-        local res = _deepcopy(orig, copied_recorder, "self", opts)
-        _M.clear(copied_recorder)
-        return res
+        -- the recorder must not outlive this call. Clearing a table keeps its
+        -- capacity and takes time proportional to it, so a recorder shared between
+        -- calls would slow down every copy made after a large one.
+        return _deepcopy(orig, {}, "self", opts)
     end
 end
 _M.deepcopy = deepcopy

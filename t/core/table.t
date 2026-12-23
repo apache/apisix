@@ -421,3 +421,111 @@ plugins.p1 shared: true
 plugins2.p2 shared: false
 --- no_error_log
 [error]
+
+
+
+=== TEST 15: deepcopy keeps no memory after copying a large table
+--- config
+    location /t {
+        content_by_lua_block {
+            local core = require("apisix.core")
+            local deepcopy = core.table.deepcopy
+
+            local function memory_in_use()
+                collectgarbage()
+                collectgarbage()
+                return collectgarbage("count")
+            end
+
+            local function copy_large_table()
+                local tab = {}
+                for i = 1, 200000 do
+                    tab[i] = {}
+                end
+
+                return #deepcopy(tab)
+            end
+
+            local before = memory_in_use()
+            ngx.say("copied: ", copy_large_table())
+            -- recording 200000 tables takes more than 6MB, and whatever is left of
+            -- it has to be cleared again by each later copy
+            local kept = memory_in_use() - before
+            ngx.say("kept less than 1MB: ", kept < 1024)
+        }
+    }
+--- request
+GET /t
+--- response_body
+copied: 200000
+kept less than 1MB: true
+--- no_error_log
+[error]
+
+
+
+=== TEST 16: deepcopy builds the path of a key only when there are options
+--- config
+    location /t {
+        content_by_lua_block {
+            local core = require("apisix.core")
+            local deepcopy = core.table.deepcopy
+
+            local built = 0
+            local key = setmetatable({}, {
+                __tostring = function()
+                    built = built + 1
+                    return "key"
+                end
+            })
+            local tab = {[key] = {name = "tab"}}
+
+            local tab_copied = deepcopy(tab)
+            ngx.say("built without options: ", built)
+            ngx.say("tab_copied[key] == tab[key]: ", tab_copied[key] == tab[key])
+
+            tab_copied = deepcopy(tab, { shallows = { "self.key" }})
+            ngx.say("built with options: ", built)
+            ngx.say("tab_copied[key] == tab[key]: ", tab_copied[key] == tab[key])
+        }
+    }
+--- request
+GET /t
+--- response_body
+built without options: 0
+tab_copied[key] == tab[key]: false
+built with options: 1
+tab_copied[key] == tab[key]: true
+--- no_error_log
+[error]
+
+
+
+=== TEST 17: a failed deepcopy does not affect the next one
+--- config
+    location /t {
+        content_by_lua_block {
+            local core = require("apisix.core")
+            local deepcopy = core.table.deepcopy
+
+            local nested = {}
+            for _ = 1, 20000 do
+                nested = {nested}
+            end
+
+            -- the nested table overflows the stack after `shared` has been copied
+            local shared = {name = "old"}
+            local ok = pcall(deepcopy, {shared, nested})
+            ngx.say("first copy succeeded: ", ok)
+
+            shared.name = "new"
+            ngx.say("name in the next copy: ", deepcopy({shared})[1].name)
+        }
+    }
+--- request
+GET /t
+--- response_body
+first copy succeeded: false
+name in the next copy: new
+--- no_error_log
+[error]
