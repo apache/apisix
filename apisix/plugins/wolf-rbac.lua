@@ -77,6 +77,16 @@ local token_version = 'V1'
 local identity_headers = {"UserId", "Username", "Nickname"}
 
 
+-- request headers this plugin sets for the upstream
+function _M.auth_headers(conf)
+    local names = {}
+    for i, name in ipairs(identity_headers) do
+        names[i] = conf.header_prefix .. name
+    end
+    return names
+end
+
+
 function _M.clear_auth_headers(conf, ctx)
     for _, name in ipairs(identity_headers) do
         core.request.set_header(ctx, conf.header_prefix .. name, nil)

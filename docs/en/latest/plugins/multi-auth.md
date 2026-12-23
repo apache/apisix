@@ -41,11 +41,19 @@ The `multi-auth` Plugin allows Consumers using different authentication methods 
 
 When every configured method fails, the request is rejected with a `401` and each method's underlying failure reason is written to the error log (for example, `key-auth failed to authenticate the request, code: 401. error: failed to find consumer: invalid api key`), which helps diagnose why a particular authentication method rejected the request.
 
+When a method authenticates the request, the Plugins listed after it do not run. The request headers those Plugins would set for the Upstream, such as the `forward_header` of `jwe-decrypt` and the identity headers of `wolf-rbac`, are removed so that client-supplied copies do not reach the Upstream. Headers that the authenticating Plugin sets, such as `X-Consumer-Username`, are kept even when a skipped Plugin uses the same name. When the authenticating Plugin does not attach a Consumer, as with `jwe-decrypt`, client-supplied `X-Consumer-Username`, `X-Credential-Identifier`, and `X-Consumer-Custom-ID` headers are removed as well.
+
 ## Attributes
 
 | Name | Type | Required | Default | Valid values | Description |
 |------|------|----------|---------|--------------|-------------|
 | auth_plugins | array | True | | | An array of at least two authentication Plugins. |
+
+:::note
+
+Nesting `multi-auth` inside `auth_plugins` is not recommended and can lead to unexpected behavior. A nested `multi-auth` behaves the same as listing its Plugins directly in the outer `auth_plugins`, in the same order, so use the flat list instead.
+
+:::
 
 ## Examples
 
