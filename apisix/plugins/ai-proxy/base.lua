@@ -242,7 +242,8 @@ function _M.before_proxy(conf, ctx, on_error)
             -- Catch-all: proxy to the original request URI path
             converter = nil
             target_proto = "passthrough"
-            target_path = ctx.var.uri
+            -- $uri is decoded, encode it again for the request line
+            target_path = core.utils.uri_safe_encode(ctx.var.uri)
         else
             -- Find a converter to bridge the gap
             local conv, target_protocol = protocols.find_converter(client_protocol, caps)

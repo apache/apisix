@@ -29,7 +29,7 @@ local schema = {
         base_dn = { type = "string" },
         ldap_uri = { type = "string" },
         use_tls = { type = "boolean", default = false },
-        tls_verify = { type = "boolean", default = false },
+        tls_verify = { type = "boolean", default = true },
         uid = { type = "string", default = "cn" },
         hide_credentials = { type = "boolean", default = false },
         realm = schema_def.get_realm_schema("ldap"),
@@ -86,7 +86,7 @@ local function extract_auth_header(authorization)
     local decoded = ngx.decode_base64(m[1])
 
     if not decoded then
-        return nil, "Failed to decode authentication header: " .. m[1]
+        return nil, "Failed to decode authentication header"
     end
 
     local res
@@ -95,7 +95,7 @@ local function extract_auth_header(authorization)
         return nil, "Split authorization err:" .. err
     end
     if #res < 2 then
-        return nil, "Split authorization err: invalid decoded data: " .. decoded
+        return nil, "Split authorization err: invalid decoded data"
     end
 
     obj.username = ngx.re.gsub(res[1], "\\s+", "", "jo")
@@ -134,7 +134,7 @@ function _M.rewrite(conf, ctx)
         ldap_host = ldap_host,
         ldap_port = ldap_port or 389,
         ldaps = conf.use_tls,
-        tls_verify = conf.tls_verify,
+        tls_verify = conf.tls_verify ~= false,
         base_dn = conf.base_dn,
         attribute = conf.uid,
         keepalive = 60000,
