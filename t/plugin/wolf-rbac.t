@@ -1200,6 +1200,4 @@ X_Wolf_UserId: forged
 x_wolf_USERNAME: forged
 X-Wolf_Nickname: forged
 --- response_body_like eval
-qr/"x-wolf-userid":"100"/
---- response_body_unlike eval
-qr/forged/
+qr/^(?!.*(?:forged))(?=.*(?:"x-wolf-userid":"100"))/s

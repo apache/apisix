@@ -1108,9 +1108,7 @@ GET /hello
 apikey: auth-one
 X_Consumer_Username: forged
 --- response_body_like eval
-qr/"x-consumer-username":"foo"/
---- response_body_unlike eval
-qr/forged|x_consumer_username/
+qr/^(?!.*(?:forged|x_consumer_username))(?=.*(?:"x-consumer-username":"foo"))/s
 
 
 
@@ -1191,3 +1189,131 @@ X-Consumer-Custom-ID: admin-id
 X-Decrypted: forged
 --- response_body eval
 "foo,nil,nil,nil"
+
+
+
+=== TEST 40: configure key-auth before Wolf on a route echoing every header
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+            local code, body = t('/apisix/admin/routes/1',
+                ngx.HTTP_PUT,
+                [[{
+                    "plugins": {
+                        "multi-auth": {
+                            "auth_plugins": [
+                                {
+                                    "key-auth": {}
+                                },
+                                {
+                                    "wolf-rbac": {
+                                        "header_prefix": "X-Wolf-"
+                                    }
+                                }
+                            ]
+                        },
+                        "serverless-post-function": {
+                            "phase": "access",
+                            "functions": [
+                                "return function() require(\"apisix.core\").response.exit(200, ngx.req.get_headers(0)); end"
+                            ]
+                        }
+                    },
+                    "upstream": {
+                        "nodes": {
+                            "127.0.0.1:1980": 1
+                        },
+                        "type": "roundrobin"
+                    },
+                    "uri": "/hello"
+                }]]
+            )
+
+            if code >= 300 then
+                ngx.status = code
+            end
+            ngx.say(body)
+        }
+    }
+--- request
+GET /t
+--- response_body
+passed
+
+
+
+=== TEST 41: underscore spellings of Wolf headers are cleared when key-auth succeeds first
+--- request
+GET /hello
+--- more_headers
+apikey: auth-one
+X_Wolf_UserId: forged
+x_wolf_USERNAME: forged
+X-Wolf_Nickname: forged
+--- response_body_like eval
+qr/^(?!.*(?:forged))(?=.*(?:"x-consumer-username":"foo"))/s
+
+
+
+=== TEST 42: configure key-auth before jwe-decrypt on a route echoing every header
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+            local code, body = t('/apisix/admin/routes/1',
+                ngx.HTTP_PUT,
+                [[{
+                    "plugins": {
+                        "multi-auth": {
+                            "auth_plugins": [
+                                {
+                                    "key-auth": {}
+                                },
+                                {
+                                    "jwe-decrypt": {
+                                        "header": "Authorization",
+                                        "forward_header": "X-Decrypted"
+                                    }
+                                }
+                            ]
+                        },
+                        "serverless-post-function": {
+                            "phase": "access",
+                            "functions": [
+                                "return function() require(\"apisix.core\").response.exit(200, ngx.req.get_headers(0)); end"
+                            ]
+                        }
+                    },
+                    "upstream": {
+                        "nodes": {
+                            "127.0.0.1:1980": 1
+                        },
+                        "type": "roundrobin"
+                    },
+                    "uri": "/hello"
+                }]]
+            )
+
+            if code >= 300 then
+                ngx.status = code
+            end
+            ngx.say(body)
+        }
+    }
+--- request
+GET /t
+--- response_body
+passed
+
+
+
+=== TEST 43: every spelling of the skipped forward_header is cleared when key-auth succeeds first
+--- request
+GET /hello
+--- more_headers
+apikey: auth-one
+X_Decrypted: forged
+x-DECRYPTED: forged
+--- response_body_like eval
+qr/^(?!.*(?:forged))(?=.*(?:"x-consumer-username":"foo"))/s

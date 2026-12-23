@@ -1043,6 +1043,4 @@ GET /hello-forward-header-token
 Authorization: Bearer eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwia2lkIjoiandlLWZhaWwta2V5In0..MTIzNDU2Nzg5MDEy.6JeRgm0.KaxbSD-kuYBVck03POSk7w
 X_Decrypted_Auth: client-value
 --- response_body_like eval
-qr/"x-decrypted-auth":/
---- response_body_unlike eval
-qr/client-value|x_decrypted_auth/
+qr/^(?!.*(?:client-value|x_decrypted_auth))(?=.*(?:"x-decrypted-auth":))/s

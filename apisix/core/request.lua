@@ -240,13 +240,16 @@ end
 -- @function core.request.clear_header
 -- @tparam table ctx The context of the current request.
 -- @tparam string header_name The header name, example: "X-User-ID".
+-- @tparam[opt] table keep Lower-cased exact names to leave in place.
 -- @usage
 -- core.request.clear_header(ctx, "X-User-ID") -- also removes "x_user_id"
-function _M.clear_header(ctx, header_name)
+function _M.clear_header(ctx, header_name, keep)
     local target = str_gsub(str_lower(header_name), "_", "-")
-    modify_header(ctx, target, nil, true)
+    if not (keep and keep[target]) then
+        modify_header(ctx, target, nil, true)
+    end
     for _, name in ipairs(get_underscore_headers(ctx)) do
-        if str_gsub(name, "_", "-") == target then
+        if str_gsub(name, "_", "-") == target and not (keep and keep[name]) then
             modify_header(ctx, name, nil, true)
         end
     end

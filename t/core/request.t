@@ -772,3 +772,39 @@ client: nil nil nil
 added: added
 cleared: nil
 other: kept
+
+
+
+=== TEST 26: clear_header leaves the kept exact spellings in place
+--- config
+    location /t {
+        content_by_lua_block {
+            local core = require("apisix.core")
+            ngx.ctx.api_ctx = {}
+            local ctx = ngx.ctx.api_ctx
+            core.ctx.set_vars_meta(ctx)
+
+            local function show(step)
+                local names = {}
+                for name, value in pairs(ngx.req.get_headers(0)) do
+                    if name:find("user", 1, true) then
+                        table.insert(names, name .. "=" .. value)
+                    end
+                end
+                table.sort(names)
+                ngx.say(step, ": ", #names > 0 and table.concat(names, " ") or "none")
+            end
+
+            core.request.clear_header(ctx, "X_User_ID", {["x-user-id"] = true})
+            show("keep dash")
+            core.request.clear_header(ctx, "X-User-ID", {["x_user_id"] = true})
+            show("keep underscore")
+        }
+    }
+--- more_headers
+X-User-ID: winner
+X_User_ID: client
+X-User_ID: client
+--- response_body
+keep dash: x-user-id=winner
+keep underscore: none
