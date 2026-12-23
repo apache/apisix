@@ -77,11 +77,12 @@ our $http_config = <<'_EOC_';
 
         location /resource_set {
             content_by_lua_block {
-                local uri = ngx.req.get_uri_args().uri
+                -- Keycloak decodes the parsed query argument once more
+                local uri = ngx.unescape_uri(ngx.req.get_uri_args().uri)
                 ngx.log(ngx.WARN, "resource uri: ", uri)
                 if uri:find("^/kc/public/") then
                     return ngx.say('["public"]')
-                elseif uri:find("^/kc/[^/]+$") then
+                elseif uri:find("^/kc/[^/]+$") and not uri:find("unregistered") then
                     return ngx.say('["records"]')
                 end
                 ngx.say('[]')
@@ -328,3 +329,24 @@ apisix:
  "GET /block/public%2Fitem"]
 --- error_code eval
 [200, 200, 200, 200]
+
+
+
+=== TEST 14: authz-keycloak rejects when only one form resolves to a resource
+--- pipelined_requests eval
+["GET /kc/other%2Fitem", "GET /kc/public%2Funregistered"]
+--- more_headers
+Authorization: Bearer admin
+--- error_code eval
+[403, 403]
+
+
+
+=== TEST 15: authz-keycloak keeps a double encoded slash in the lookup
+--- request
+GET /kc/public%252Fitem
+--- more_headers
+Authorization: Bearer user
+--- error_code: 403
+--- error_log
+resource uri: /kc/public%2Fitem

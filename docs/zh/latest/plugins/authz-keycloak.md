@@ -107,7 +107,7 @@ import TabItem from '@theme/TabItem';
 
 当 `lazy_load_paths` 为 `true` 时，插件通过资源注册端点将请求 URI 解析为 Keycloak 中配置的一个或多个资源，并使用解析出的资源作为待检查权限。
 
-当启用 `match_uri_encoded_slash` 且请求路径包含编码斜杠（`%2F`）时，插件会同时解析解码后的 URI 和保留 `%2F` 的 URI，后者是匹配 Route 时使用、并由上游收到的形式。两种形式解析出的资源都会被检查。在 `ENFORCING` 模式下，任一形式没有解析出资源时，请求会被拒绝。
+当启用 `match_uri_encoded_slash` 且请求路径包含编码斜杠（`%2F`）时，插件会同时解析解码后的 URI 和保留 `%2F` 的 URI，后者是匹配 Route 时使用、并由上游收到的形式。两种形式解析出的资源都会被检查。在 `ENFORCING` 模式下，任一形式没有解析出资源时，请求会被拒绝。请使用路径模板注册此类资源，例如 `/v1/{id}`。26.7.1 之前的 Keycloak 版本不会匹配以字面 `%2F` 注册的资源。
 
 动态加载要求插件获取服务账号令牌。使用 Protection API 前，需要为 Keycloak 客户端启用服务账号，并确保签发的令牌包含 `uma_protection` 角色。
 

@@ -523,9 +523,12 @@ local function authz_keycloak_resolve_resource(conf, uri, sa_access_token)
 
     local httpc = authz_keycloak_get_http_client(conf)
 
+    -- Keycloak percent-decodes the uri again before matching, so escape "%"
+    local lookup_uri = ngx.re.gsub(uri, "%", "%25", "jo")
+
     local params = {
         method = "GET",
-        query = {uri = uri, matchingUri = "true"},
+        query = {uri = lookup_uri, matchingUri = "true"},
         headers = {
             ["Authorization"] = "Bearer " .. sa_access_token
         }
