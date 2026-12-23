@@ -184,13 +184,13 @@ end
 
 
 local function concat_text_parts(parts)
-    local text = ""
+    local texts = {}
     for _, part in ipairs(parts) do
         if part.type == "text" then
-            text = text .. (part.text or "")
+            table.insert(texts, part.text or "")
         end
     end
-    return text
+    return table.concat(texts, "")
 end
 
 
@@ -528,6 +528,8 @@ function _M.convert_request(request_table, ctx)
     end
 
     -- 3. Convert messages
+    local skipped_blocks = 0
+    local first_skipped
     for i, msg in ipairs(request_table.messages) do
         if type(msg) ~= "table" or type(msg.role) ~= "string" then
             return nil, "invalid message at index " .. i
@@ -549,8 +551,8 @@ function _M.convert_request(request_table, ctx)
 
         for _, block in ipairs(msg.content) do
             if type(block) ~= "table" then
-                core.log.warn("unexpected non-table content block in Anthropic ",
-                              "request, skipping: ", tostring(block))
+                skipped_blocks = skipped_blocks + 1
+                first_skipped = first_skipped or tostring(block)
                 goto CONTINUE_BLOCK
             end
 
@@ -661,6 +663,12 @@ function _M.convert_request(request_table, ctx)
     end
     openai_body.messages = messages
 
+    -- One line per conversion, however many blocks were skipped
+    if skipped_blocks > 0 then
+        core.log.warn("skipped ", skipped_blocks, " unexpected non-table content block(s) ",
+                      "in Anthropic request, first: ", first_skipped)
+    end
+
     -- Store tool name mapping in ctx for response restoration
     if next(tool_name_map) then
         ctx.anthropic_tool_name_map = tool_name_map
@@ -742,6 +750,8 @@ function _M.convert_response(res_body, ctx)
     -- Tool calls
     local tool_name_map = ctx.anthropic_tool_name_map
     if msg and type(msg.tool_calls) == "table" then
+        local fallback_calls = 0
+        local first_fallback_err
         for _, tc in ipairs(msg.tool_calls) do
             local input = {}
             if tc["function"] and type(tc["function"].arguments) == "string" then
@@ -751,9 +761,8 @@ function _M.convert_response(res_body, ctx)
                     -- arguments. Don't abort the whole response conversion --
                     -- that would also drop already-collected text/thinking
                     -- content; fall back to an empty object and log instead.
-                    core.log.warn("anthropic converter: failed to decode ",
-                                  "tool_call arguments, using empty input: ",
-                                  err or "not a JSON object")
+                    fallback_calls = fallback_calls + 1
+                    first_fallback_err = first_fallback_err or err or "not a JSON object"
                     decoded = {}
                 end
                 input = decoded
@@ -769,6 +778,13 @@ function _M.convert_response(res_body, ctx)
                 name = tc_name,
                 input = input,
             })
+        end
+
+        -- One line per conversion, however many calls fell back
+        if fallback_calls > 0 then
+            core.log.warn("anthropic converter: failed to decode tool_call arguments, ",
+                          "using empty input for ", fallback_calls,
+                          " tool call(s), first error: ", first_fallback_err)
         end
     end
 
