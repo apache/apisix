@@ -41,6 +41,7 @@ to do authentication, from the SP (service provider) perspective.
 | `idp_uri`      | string       | True      | | URI of IdP.       |
 | `cas_callback_uri`      | string       | True      | | redirect uri used to callback the SP from IdP after login or logout.       |
 | `logout_uri`      | string       | True      | | logout uri to trigger logout.       |
+| `verify_state`      | boolean       | False      | `true` | whether to add a random `cas_state` argument to the CAS service URL and accept the callback only when it matches the login started in the same browser. Set to `false` only while the IdP does not allow the extra query argument.       |
 | `cookie`      | object       | True      | | configuration for the cookies the plugin issues during the CAS login flow. |
 | `cookie.secret`      | string       | True      | | secret (32+ characters) used to sign the request URI cookie. The same value must be configured on every APISIX node. Generate with e.g. `openssl rand -base64 48`.       |
 | `cookie.secure`      | boolean       | False      | `true` | whether to set the `Secure` attribute on the issued cookies. Set to `false` only for deployments where the protected route is not served over HTTPS (e.g. internal-only or development environments).       |
@@ -97,6 +98,9 @@ GET parameters CAS ticket specified. If the ticket gets verified, the login sess
 The CAS service URL sent to the IdP is `cas_callback_uri` with a random `cas_state` query argument, for example
 `https://app.example.com/cas_callback?cas_state=5f0c...`. The callback is accepted only if this value matches the login started in the same browser.
 If the IdP restricts service URLs, register a pattern that allows the query argument, for example `^https://app\.example\.com/cas_callback(\?.*)?$`.
+
+If the IdP cannot be updated before the upgrade, set `verify_state` to `false` to keep sending `cas_callback_uri` unchanged. The callback then also accepts
+tickets that were issued for another login. Remove the setting once the IdP allows the query argument.
 
 This process is only done once and subsequent requests are left uninterrupted.
 Once this is done, the user is redirected to the original URL they wanted to visit.

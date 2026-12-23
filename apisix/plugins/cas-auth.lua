@@ -22,6 +22,7 @@ local resty_sha256 = require("resty.sha256")
 local resty_string = require("resty.string")
 local bit = require("bit")
 local ngx = ngx
+local type = type
 local ngx_re_match = ngx.re.match
 local ngx_encode_base64 = ngx.encode_base64
 local ngx_decode_base64 = ngx.decode_base64
@@ -56,7 +57,14 @@ local schema = {
             description = "CAS callback location. Either a relative path " ..
                 "(the CAS service URL is then built from the request scheme/host/port) " ..
                 "or an absolute URL (e.g. https://app.example.com/cas_callback), " ..
-                "which is used verbatim as the CAS service URL.",
+                "which is used as the CAS service URL.",
+        },
+        verify_state = {
+            type = "boolean",
+            default = true,
+            description = "whether to add a random cas_state argument to the CAS " ..
+                "service URL and accept the callback only when it matches the " ..
+                "login started in the same browser",
         },
         logout_uri = {type = "string"},
         cookie = {
@@ -135,6 +143,12 @@ function _M.check_schema(conf)
     end
     core.utils.check_https(check, conf, plugin_name)
 
+    if conf.verify_state == false then
+        core.log.warn("cas-auth: verify_state is disabled, the callback accepts ",
+            "tickets issued for another login. Enable it once the IdP allows ",
+            "the cas_state argument in the service URL.")
+    end
+
     return true
 end
 
@@ -146,6 +160,10 @@ local function service_url(conf, ctx, state)
         url = ctx.var.scheme .. "://" .. ctx.var.host .. ":" ..
             ctx.var.server_port .. url
     end
+    if conf.verify_state == false then
+        return url
+    end
+    url = url:gsub("#.*$", "")
     local sep = core.string.find(url, "?") and "&" or "?"
     return url .. sep .. STATE_ARG .. "=" .. state
 end
@@ -253,7 +271,7 @@ _M._test_helpers = {
 }
 
 local function first_access(conf, ctx)
-    -- keep the state of a pending login so that several tabs can log in at once
+    -- keep the state so that a second tab does not break a pending login
     local state = login_flow(conf, ctx)
     if not state then
         local bytes = resty_random.bytes(STATE_BYTES, true)
@@ -353,9 +371,13 @@ local function validate_with_cas(conf, ctx, ticket)
         core.log.warn("cas-auth: callback rejected, missing or invalid initiation cookie")
         return ngx.HTTP_UNAUTHORIZED, {message = "invalid callback state"}
     end
-    if not eq_const_time(ctx.var["arg_" .. STATE_ARG] or "", state) then
-        core.log.warn("cas-auth: callback rejected, state does not match initiation cookie")
-        return ngx.HTTP_UNAUTHORIZED, {message = "invalid callback state"}
+    if conf.verify_state ~= false then
+        -- an argument without a value is a boolean
+        local arg_state = ctx.var["arg_" .. STATE_ARG]
+        if type(arg_state) ~= "string" or not eq_const_time(arg_state, state) then
+            core.log.warn("cas-auth: callback rejected, state does not match initiation cookie")
+            return ngx.HTTP_UNAUTHORIZED, {message = "invalid callback state"}
+        end
     end
 
     local user = validate(conf, ctx, ticket, state)
