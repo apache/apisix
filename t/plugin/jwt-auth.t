@@ -1658,3 +1658,14 @@ Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCIsImtleSI6InVzZXIta2V5In
 --- error_code: 401
 --- response_body
 {"message":"missing user key in JWT token"}
+
+
+
+=== TEST 70: verify a false payload claim is rejected and does not fall back to a valid header claim
+--- request
+GET /hello
+--- more_headers
+Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6InVzZXIta2V5In0.eyJraWQiOmZhbHNlLCJleHAiOjE4NzkzMTg1NDF9.otzrHTDueXOgwVRNeUlyvlDGS2K4LMg0DncT5xXwb_U
+--- error_code: 401
+--- response_body
+{"message":"missing user key in JWT token"}
