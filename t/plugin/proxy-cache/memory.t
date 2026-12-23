@@ -1786,3 +1786,27 @@ GET /t
 MISS /raw/default/b
 MISS /raw/default/b/
 HIT /raw/default/b
+
+
+
+=== TEST 52: the 404 of a PURGE without a cache entry is not cached
+--- config
+    location /t {
+        content_by_lua_block {
+            local http = require("resty.http")
+            local uri = "http://127.0.0.1:" .. ngx.var.server_port .. "/raw/default/purge"
+
+            local res = assert(http.new():request_uri(uri, {method = "PURGE"}))
+            ngx.say("PURGE ", res.status)
+            for _ = 1, 2 do
+                res = assert(http.new():request_uri(uri))
+                ngx.print(res.status, " ", res.headers["Apisix-Cache-Status"], " ", res.body)
+            end
+        }
+    }
+--- request
+GET /t
+--- response_body
+PURGE 404
+200 MISS /raw/default/purge
+200 HIT /raw/default/purge
