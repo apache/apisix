@@ -647,11 +647,17 @@ end
 --
 -- We set api_ctx.var.upstream_uri early so early plugins (like ext-plugin,
 -- graphql-limit-count) observe the servlet path parameters.
--- Query arguments are appended after rewrite and access plugin phases complete.
+-- The initial value keeps the original query, so that a plugin that writes
+-- ngx.var.upstream_uri directly, which ctx.var cannot track, still differs from
+-- it when it drops the query. After the rewrite and access phases, an unchanged
+-- value is rebuilt with the current query arguments.
 local function set_servlet_upstream_uri(api_ctx, uri)
     local servlet_uri = core.utils.uri_safe_encode(uri)
-    api_ctx.var.upstream_uri = servlet_uri
+    local initial_uri = servlet_uri .. (api_ctx.var.is_args or "")
+                        .. (api_ctx.var.args or "")
+    api_ctx.var.upstream_uri = initial_uri
     api_ctx.servlet_upstream_uri = servlet_uri
+    api_ctx.servlet_upstream_uri_initial = initial_uri
     api_ctx.servlet_upstream_uri_overridden = false
 end
 
@@ -1186,12 +1192,18 @@ function _M.http_access_phase()
     span:finish(ngx_ctx)
 
     if api_ctx.servlet_upstream_uri then
+        -- read nginx's value: a plugin may have set it through ngx.var,
+        -- which leaves the cached ctx.var value outdated
+        local upstream_uri = ngx_var.upstream_uri
         if (not api_ctx.servlet_upstream_uri_overridden and
-            api_ctx.var.upstream_uri == api_ctx.servlet_upstream_uri) or
-           not api_ctx.var.upstream_uri or api_ctx.var.upstream_uri == "" then
+            upstream_uri == api_ctx.servlet_upstream_uri_initial) or
+           not upstream_uri or upstream_uri == "" then
             api_ctx.var.upstream_uri = api_ctx.servlet_upstream_uri
                                        .. (api_ctx.var.is_args or "")
                                        .. (api_ctx.var.args or "")
+        elseif upstream_uri ~= api_ctx.var.upstream_uri then
+            -- refresh the cached value for later readers, such as data-mask
+            api_ctx.var.upstream_uri = upstream_uri
         end
     end
 
