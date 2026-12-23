@@ -307,6 +307,8 @@ failed to process aws-lambda, err: no final response after status 102
                     ["HTTP2-Settings"] = "AAMAAABkAAQAAP__",
                     ["Keep-Alive"] = "timeout=5",
                     ["Proxy-Connection"] = "keep-alive",
+                    -- a proxy in front of the function may require it
+                    ["Proxy-Authorization"] = "Basic dGVzdDp0ZXN0",
                     ["TE"] = "trailers",
                     ["Trailer"] = "X-Checksum",
                     ["User-Agent"] = "test",
@@ -324,6 +326,7 @@ aws-lambda
 apikey: auth-one
 content-type: application/x-www-form-urlencoded
 host: 127.0.0.1
+proxy-authorization: Basic dGVzdDp0ZXN0
 user-agent: test
 x-app: app
 x-consumer-username: jack
@@ -331,6 +334,7 @@ azure-functions
 apikey: auth-one
 content-type: application/x-www-form-urlencoded
 host: 127.0.0.1
+proxy-authorization: Basic dGVzdDp0ZXN0
 user-agent: test
 x-app: app
 x-consumer-username: jack
@@ -338,6 +342,7 @@ openfunction
 apikey: auth-one
 content-type: application/x-www-form-urlencoded
 host: 127.0.0.1
+proxy-authorization: Basic dGVzdDp0ZXN0
 user-agent: test
 x-app: app
 x-consumer-username: jack

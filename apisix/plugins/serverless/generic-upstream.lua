@@ -36,6 +36,7 @@ local MAX_INTERIM_RESPONSES = 10
 -- only apply to the connection with the client.
 -- A header is not dropped just because Connection names it: it may have been set by
 -- another plugin, e.g. X-Consumer-Username.
+-- Proxy-Authorization is forwarded, a proxy in front of the function may require it.
 local skipped_req_headers = {
     ["content-length"] = true,
     ["transfer-encoding"] = true,
