@@ -94,6 +94,10 @@ apisix:
 
 Reload APISIX for changes to take effect.
 
+## Upgrade
+
+`$request_uri` in `cache_key` now resolves to the request URI as the client sent it, instead of the normalized one. Entries that the previous version wrote to the disk cache are still returned until they expire, even if they hold the response of another URI. If they have a long TTL, stop APISIX during the upgrade and delete the files in the `disk_path` directory of the cache zone before you start the new version.
+
 ## Examples
 
 The examples below demonstrate how you can configure `proxy-cache` for different scenarios.
