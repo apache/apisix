@@ -46,7 +46,7 @@ key = md5(conf_version + host + route_id + service_id + method + uri + body + id
 以下请求永远不会被缓存，始终直接透传到上游：
 
 - 包含 `mutation` 操作的请求。
-- URL 中带有 `query` 参数的 `POST` 请求，以及带有请求体的 `GET` 请求。对于这类请求，上游使用的 GraphQL 文档或变量可能与插件读取的不同。
+- URL 中带有 `query` 参数的 `POST` 请求、带有多个 `query` 参数的 `GET` 请求，以及带有请求体的 `GET` 请求。对于这类请求，上游使用的 GraphQL 文档或变量可能与插件读取的不同。
 
 本插件复用 [`proxy-cache`](./proxy-cache.md) 插件的缓存基础设施。启用本插件前，需要先在 `config.yaml` 中配置缓存区域。
 
@@ -64,17 +64,18 @@ key = md5(conf_version + host + route_id + service_id + method + uri + body + id
 
 `consumer_isolation` 为 `true` 时，每个用户只使用自己的缓存响应。用户由以下各项共同识别：
 
-- 认证插件关联的[消费者](../terminology/consumer.md)。会关联消费者的插件有 `basic-auth`、`hmac-auth`、`jwt-auth`、`key-auth`、`ldap-auth`、`ldap-auth-advanced`（`consumer_required` 为 `false` 时除外）和 `wolf-rbac`。`openid-connect`、`forward-auth`、`opa`、`cas-auth`、`saml-auth` 等其他插件不会关联消费者。
+- 认证插件关联的[消费者](../terminology/consumer.md)，以及请求所使用的 [Credential](../terminology/credential.md)（如有）。会关联消费者的插件有 `basic-auth`、`hmac-auth`、`jwt-auth`、`key-auth`、`ldap-auth`、`ldap-auth-advanced`（`consumer_required` 为 `false` 时除外）和 `wolf-rbac`。`openid-connect`、`forward-auth`、`opa`、`cas-auth`、`saml-auth` 等其他插件不会关联消费者。
 - 通过 `dingtalk-auth`、`feishu-auth` 或 `saml-auth` 认证的用户。
-- 请求头 `Authorization`、`Proxy-Authorization`、`Cookie`、`X-Access-Token` 和 `X-Rbac-Token` 的值。对于 `hmac-auth`，每个请求的 `Authorization` 请求头都不同，因此使用 key ID 代替。
+- 请求头 `Authorization`、`Proxy-Authorization`、`Cookie` 和 `X-Rbac-Token` 的值。对于 `hmac-auth`，每个请求的 `Authorization` 请求头中的签名都不同，因此使用 key ID 代替。
+- `openid-connect` 向上游传递用户信息所用请求头的值：`X-Access-Token`、`X-ID-Token`、`X-Raw-ID-Token`、`X-Refresh-Token` 和 `X-Userinfo`。
 
 不包含以上任何一项的请求共享同一份缓存响应。
 
 请注意以下几点：
 
 - 请求头按完整的值进行比较。与用户无关的 Cookie（例如统计工具设置的 Cookie）同样会使缓存分散，降低命中率。如果响应与用户无关，请将 `consumer_isolation` 设置为 `false`，让所有用户共享缓存响应。
-- 如果响应只与消费者有关，请在认证插件（例如 `jwt-auth`）中将 `hide_credentials` 设置为 `true`。凭证会从请求中移除，不再使同一消费者的缓存按用户分散。
-- 以其他方式标识的用户无法被识别，例如使用自定义请求头，或使用 `forward-auth` 设置的请求头。此时请让上游在 `Vary` 响应头中列出该请求头，例如 `Vary: X-User-ID`，或返回 `Cache-Control: private`，使响应不被缓存。
+- 如果响应只与消费者有关，请在认证插件（例如 `jwt-auth`）中将 `hide_credentials` 设置为 `true`。令牌会从请求中移除，同一消费者的用户即使令牌不同，也会共享缓存响应。使用该消费者不同 Credential 的请求仍然不会共享。
+- 以其他方式标识的用户无法被识别，例如使用自定义请求头，使用 `forward-auth` 设置的请求头，或多个用户属于同一消费者，而 `jwt-auth` 的令牌通过自定义的 `header` 传递。此时请让上游在 `Vary` 响应头中列出该请求头，例如 `Vary: X-User-ID`，或返回 `Cache-Control: private`，使响应不被缓存。
 
 ## 静态配置
 

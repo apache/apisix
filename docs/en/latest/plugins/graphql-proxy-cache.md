@@ -46,7 +46,7 @@ Here, `uri` stands for the path and query string of the request, and for the URI
 The following requests are never cached — they always bypass the cache and reach the upstream directly:
 
 - Requests containing `mutation` operations.
-- `POST` requests with a `query` argument in the URL and `GET` requests with a body. For these requests, the upstream may use a different GraphQL document or different variables than the Plugin has read.
+- `POST` requests with a `query` argument in the URL, `GET` requests with more than one `query` argument, and `GET` requests with a body. For these requests, the upstream may use a different GraphQL document or different variables than the Plugin has read.
 
 The Plugin reuses the caching infrastructure of the [`proxy-cache`](./proxy-cache.md) Plugin. Cache zones must be configured in `config.yaml` before enabling this Plugin.
 
@@ -64,17 +64,18 @@ The Plugin reuses the caching infrastructure of the [`proxy-cache`](./proxy-cach
 
 When `consumer_isolation` is `true`, each user gets their own cached responses. A user is identified by all of the following together:
 
-- The [Consumer](../terminology/consumer.md) attached by an authentication Plugin. The Plugins that attach a Consumer are `basic-auth`, `hmac-auth`, `jwt-auth`, `key-auth`, `ldap-auth`, `ldap-auth-advanced` (unless `consumer_required` is `false`), and `wolf-rbac`. Other Plugins, such as `openid-connect`, `forward-auth`, `opa`, `cas-auth`, and `saml-auth`, do not attach one.
+- The [Consumer](../terminology/consumer.md) attached by an authentication Plugin and the [Credential](../terminology/credential.md) used, if the Consumer has any. The Plugins that attach a Consumer are `basic-auth`, `hmac-auth`, `jwt-auth`, `key-auth`, `ldap-auth`, `ldap-auth-advanced` (unless `consumer_required` is `false`), and `wolf-rbac`. Other Plugins, such as `openid-connect`, `forward-auth`, `opa`, `cas-auth`, and `saml-auth`, do not attach one.
 - The user authenticated by `dingtalk-auth`, `feishu-auth`, or `saml-auth`.
-- The values of the `Authorization`, `Proxy-Authorization`, `Cookie`, `X-Access-Token`, and `X-Rbac-Token` request headers. For `hmac-auth`, the key ID is used in place of the `Authorization` header, which is different in every request.
+- The values of the `Authorization`, `Proxy-Authorization`, `Cookie`, and `X-Rbac-Token` request headers. For `hmac-auth`, the key ID is used in place of the signature in the `Authorization` header, which is different in every request.
+- The values of the request headers in which `openid-connect` passes the user to the upstream: `X-Access-Token`, `X-ID-Token`, `X-Raw-ID-Token`, `X-Refresh-Token`, and `X-Userinfo`.
 
 Requests without any of these share the same cached responses.
 
 Note the following:
 
 - The headers are compared as a whole. A cookie that is not related to the user, such as one set by an analytics tool, splits the cache as well and lowers the hit ratio. If the responses do not depend on the user, set `consumer_isolation` to `false` to let all users share them.
-- If the responses only depend on the Consumer, set `hide_credentials` to `true` in the authentication Plugin, such as `jwt-auth`. The credential is then removed from the request and no longer splits the cache among the users of the same Consumer.
-- A user identified in any other way, such as by a custom request header or by a header that `forward-auth` sets, is not recognized. In this case, let the upstream list the header in the `Vary` response header, for example `Vary: X-User-ID`, or return `Cache-Control: private` to keep the responses out of the cache.
+- If the responses only depend on the Consumer, set `hide_credentials` to `true` in the authentication Plugin, such as `jwt-auth`. The token is then removed from the request, so that users of the same Consumer share the cached responses even if their tokens are different. Requests that use different Credentials of the Consumer still do not share them.
+- A user identified in any other way is not recognized. Examples are a custom request header, a header that `forward-auth` sets, and the token of `jwt-auth` when it is sent in a custom `header` and several users belong to the same Consumer. In this case, let the upstream list the header in the `Vary` response header, for example `Vary: X-User-ID`, or return `Cache-Control: private` to keep the responses out of the cache.
 
 ## Static Configurations
 

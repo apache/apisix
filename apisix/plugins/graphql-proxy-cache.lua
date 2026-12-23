@@ -34,6 +34,7 @@ local type = type
 local tostring = tostring
 local ngx_var = ngx.var
 local ngx_md5 = ngx.md5
+local ngx_decode_base64 = ngx.decode_base64
 
 local plugin_name = "graphql-proxy-cache"
 
@@ -204,10 +205,16 @@ end
 
 -- Whether the upstream may execute something other than the document checked here:
 -- some GraphQL servers prefer the `query` argument in the URL to the body of a POST
--- request, and some read the body of a GET request.
+-- request, use the last one of several `query` arguments, or read the body of a GET
+-- request.
 local function is_ambiguous_request(ctx, method, max_size)
+    local query = core.request.get_uri_args(ctx)[GRAPHQL_REQ_QUERY]
     if method == "POST" then
-        return core.request.get_uri_args(ctx)[GRAPHQL_REQ_QUERY] ~= nil
+        return query ~= nil
+    end
+
+    if type(query) == "table" then
+        return true
     end
 
     -- an error means that there is a body, e.g. one that exceeds max_size
@@ -216,24 +223,50 @@ local function is_ambiguous_request(ctx, method, max_size)
 end
 
 
+-- openid-connect passes the claims of the user on as base64 encoded JSON. The order of the
+-- keys is not the same in every worker, so bring them into a fixed order.
+local function canonical_claims(value)
+    local claims = value and core.json.decode(ngx_decode_base64(value) or "")
+    if type(claims) == "table" then
+        -- the encoder raises an error when the nesting is too deep
+        local ok, json = pcall(core.json.canonical_encode, claims)
+        if ok then
+            return json
+        end
+    end
+
+    return value or ""
+end
+
+
 -- Append what identifies the user. The Consumer alone is not enough: most plugins that
 -- delegate the authentication do not attach one, the upstream may check the credential
 -- on its own, and one Consumer can stand for many users.
 local function append_identity(parts, ctx)
     -- hmac-auth signs every request, so its Authorization header never repeats. Once the
-    -- signature is verified, the key ID stands for the header.
+    -- signature is verified, the key ID stands for the header, unless another plugin has
+    -- replaced it.
+    local authorization = ctx.var.http_authorization or ""
     local hmac_key_id = core.table.try_read_attr(ctx, "consumer", "auth_conf", "key_id")
+    if hmac_key_id and core.string.has_prefix(authorization, "Signature") then
+        authorization = hmac_key_id
+    end
 
     core.table.insert_tail(parts,
         ctx.consumer_name or "",
+        core.table.try_read_attr(ctx, "consumer", "credential_id") or "",
         ctx.external_user and core.json.canonical_encode(ctx.external_user) or "",
-        hmac_key_id or ctx.var.http_authorization or "",
+        authorization,
         ctx.var.http_proxy_authorization or "",
         ctx.var.http_cookie or "",
-        -- openid-connect passes the token of the user to the upstream in this header
-        ctx.var.http_x_access_token or "",
         -- wolf-rbac reads the token of the user from this header
-        ctx.var.http_x_rbac_token or "")
+        ctx.var.http_x_rbac_token or "",
+        -- openid-connect passes the user to the upstream in these headers
+        ctx.var.http_x_access_token or "",
+        ctx.var.http_x_raw_id_token or "",
+        ctx.var.http_x_refresh_token or "",
+        canonical_claims(ctx.var.http_x_id_token),
+        canonical_claims(ctx.var.http_x_userinfo))
 end
 
 
