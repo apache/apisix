@@ -31,6 +31,10 @@ local resty_sha256 = require("resty.sha256")
 local schema_def = require("apisix.schema_def")
 local auth_utils = require("apisix.utils.auth")
 
+-- A header is signed every time it is listed. Limit what repeated values add to the
+-- signing string, so that its size stays in proportion to the size of the request.
+local MAX_REPEATED_SIZE = 64 * 1024
+
 local schema = {
     type = "object",
     title = "work with route or service object",
@@ -145,16 +149,30 @@ local function generate_signature(ctx, secret_key, params)
     }
 
     if params.headers then
+        -- compare values, not names: "X-Foo", "x-foo" and "x_foo" can be the same header
+        local signed_values = {}
+        local repeated_size = 0
+
         for _, h in ipairs(params.headers) do
-            local canonical_header = core.request.header(ctx, h)
-            if not canonical_header then
-              if h == "@request-target" then
-                local request_target = request_method .. " " .. uri
-                core.table.insert(signing_string_items, request_target)
-              end
-            else
-              core.table.insert(signing_string_items,
-                                h .. ": " .. canonical_header)
+            local item
+            local value = core.request.header(ctx, h)
+            if value then
+                item = h .. ": " .. value
+            elseif h == "@request-target" then
+                item = request_method .. " " .. uri
+                value = item
+            end
+
+            if item then
+                if signed_values[value] then
+                    repeated_size = repeated_size + #item
+                    if repeated_size > MAX_REPEATED_SIZE then
+                        return nil, "too many repeated headers in signing"
+                    end
+                end
+
+                signed_values[value] = true
+                core.table.insert(signing_string_items, item)
             end
         end
     end
@@ -242,7 +260,11 @@ local function validate(ctx, conf, params)
 
     local secret_key          = consumer_conf and consumer_conf.secret_key
     local request_signature   = ngx_decode_base64(params.signature)
-    local generated_signature = generate_signature(ctx, secret_key, params)
+    local generated_signature, err = generate_signature(ctx, secret_key, params)
+    if not generated_signature then
+        return nil, err
+    end
+
     if request_signature ~= generated_signature then
         return nil, "Invalid signature"
     end

@@ -45,6 +45,8 @@ import TabItem from '@theme/TabItem';
 
 启用后，插件会验证请求 `Authorization: Signature ...` 中携带的签名，以确认请求内容未被篡改且来自持有对应密钥的调用方。具体来说，APISIX 会先从 `Authorization` 标头中解析 `keyId`、`algorithm`、`signature` 和 `headers` 等参数，再根据 `keyId` 查找对应的 Consumer 或 Credential 配置并获取密钥。随后，插件会按照 `headers` 列表中声明的顺序拼接 signing string，其中可包含 `@request-target` 以及其他参与签名的请求标头，然后使用指定算法和密钥生成 HMAC，并将结果与 `signature` 参数经 base64 解码后的值进行比较。只有两者一致时，请求才会通过身份验证并转发到上游服务。
 
+如果 `headers` 列表多次列出同一个标头，该标头每列出一次就会参与签名一次。如果重复的值使 signing string 增加超过 64 KB，则验证失败。
+
 `Date` 标头主要用于 clock skew（时钟偏移）校验；只有当它被显式包含在 `headers` 列表中时，才会作为 signing string 的一部分参与签名计算。
 插件实现基于 [draft-cavage-http-signatures](https://www.ietf.org/archive/id/draft-cavage-http-signatures-12.txt)。
 
