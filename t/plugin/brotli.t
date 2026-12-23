@@ -31,6 +31,7 @@ add_block_preprocessor(sub {
     my $extra_yaml_config = <<_EOC_;
 plugins:
     - brotli
+    - response-rewrite
 _EOC_
 
     $block->set_value("extra_yaml_config", $extra_yaml_config);
@@ -935,3 +936,107 @@ Content-Length:
 10 33
 19 5
 24 15
+
+
+
+=== TEST 39: release the encoder when body_filter doesn't see the end of the body
+--- upstream_server_config
+    location /stream {
+        content_by_lua_block {
+            -- hardly compressible, so nginx doesn't hold back the compressed output
+            local half = {}
+            for i = 1, 1024 do
+                half[i] = ngx.md5(i)
+            end
+            half = table.concat(half)
+            ngx.header["Content-Length"] = #half * 2
+            ngx.print(half)
+            ngx.flush(true)
+            if ngx.var.arg_mode == "hold" then
+                ngx.sleep(10)
+            elseif ngx.var.arg_mode == "abort" then
+                return ngx.exit(ngx.ERROR)
+            end
+            ngx.print(half)
+        }
+    }
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+            local brotli = require("resty.brotli")
+
+            local function add_route(id, uri, plugins)
+                local status = t("/apisix/admin/routes/" .. id, ngx.HTTP_PUT, {
+                    uri = uri,
+                    upstream = {type = "roundrobin", nodes = {["127.0.0.1:1980"] = 1}},
+                    plugins = plugins,
+                })
+                assert(status < 300)
+            end
+
+            add_route(1, "/stream", {brotli = {types = "*"}})
+            add_route(2, "/stream/rewrite", {
+                brotli = {types = "*"},
+                ["response-rewrite"] = {body = "new"},
+            })
+
+            -- keep a reference to the encoder, so the garbage collector can't release it
+            local encoder
+            local new_encoder = brotli.new_encoder
+            brotli.new_encoder = function(options)
+                encoder = assert(new_encoder(options))
+                return encoder
+            end
+
+            local function request(method, uri, abort)
+                local sock = ngx.socket.tcp()
+                sock:settimeout(3000)
+                assert(sock:connect("127.0.0.1", ngx.var.server_port))
+                assert(sock:send(method .. " " .. uri .. " HTTP/1.1\r\nHost: localhost\r\n"
+                                 .. "Accept-Encoding: br\r\nConnection: close\r\n\r\n"))
+                assert(sock:receiveuntil("\r\n\r\n")())
+                if abort then
+                    assert(sock:receive(1))
+                else
+                    sock:receive("*a")
+                end
+                sock:close()
+            end
+
+            local function is_released()
+                -- the log phase runs after the client has received the response
+                for _ = 1, 20 do
+                    -- writing to a closed encoder fails
+                    if not encoder:write("") then
+                        return true
+                    end
+                    ngx.sleep(0.1)
+                end
+                return false
+            end
+
+            for _, case in ipairs({
+                {"client abort", "GET", "/stream?mode=hold", true},
+                {"upstream abort", "GET", "/stream?mode=abort"},
+                {"body ended by another plugin", "GET", "/stream/rewrite"},
+                {"no body", "HEAD", "/stream"},
+                {"complete body", "GET", "/stream"},
+            }) do
+                encoder = nil
+                request(case[2], case[3], case[4])
+                ngx.say(case[1], ": ", is_released() and "released" or "not released")
+            end
+        }
+    }
+--- timeout: 20
+--- response_body
+client abort: released
+upstream abort: released
+body ended by another plugin: released
+no body: released
+complete body: released
+--- error_log
+upstream prematurely closed connection
+--- no_error_log eval
+qr/\[error\](?!.*upstream prematurely closed connection)/

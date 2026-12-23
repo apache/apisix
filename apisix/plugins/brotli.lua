@@ -268,4 +268,20 @@ function _M.body_filter(conf, ctx)
 end
 
 
+function _M.log(conf, ctx)
+    if not ctx.brotli_matched then
+        return
+    end
+
+    -- body_filter finishes the encoder only when it sees the end of the body. That
+    -- doesn't happen if the request is aborted, if another plugin ends the body
+    -- early or if there is no body to send, like for HEAD. Release the encoder here,
+    -- since the garbage collector isn't aware of the native memory it holds.
+    -- This is a no-op if body_filter has finished the encoder.
+    ctx.compressor:finish()
+    ctx.compressor = nil
+    ctx.brotli_matched = nil
+end
+
+
 return _M
