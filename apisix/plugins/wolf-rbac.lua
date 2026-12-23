@@ -57,6 +57,7 @@ local consumer_schema = {
         },
         ssl_verify = {
             type = "boolean",
+            default = true,
         },
     },
     required = {"appid"},
@@ -74,6 +75,16 @@ local _M = {
 
 local token_version = 'V1'
 local identity_headers = {"UserId", "Username", "Nickname"}
+
+
+-- request headers this plugin sets for the upstream
+function _M.auth_headers(conf)
+    local names = {}
+    for i, name in ipairs(identity_headers) do
+        names[i] = conf.header_prefix .. name
+    end
+    return names
+end
 
 
 function _M.clear_auth_headers(conf, ctx)
@@ -144,7 +155,8 @@ local function http_req(method, uri, body, myheaders, timeout, ssl_verify)
         method = method,
         headers = myheaders,
         body = body,
-        ssl_verify = ssl_verify == true,
+        -- nil means the default, so verify
+        ssl_verify = ssl_verify ~= false,
     })
 
     if not res then
@@ -254,17 +266,23 @@ local function check_url_permission(server, appid, action, resName,
     end
 
     local body, err = json.decode(res.body)
-    if not body then
+    if type(body) ~= "table" then
         errmsg = 'check permission failed! parse response json failed!'
         core.log.error( "json.decode(", res.body, ") failed! err:", err)
-        return {status = res.status, err = errmsg}
-    else
-        if body.data then
-            userInfo = body.data.userInfo
-        end
-        errmsg = body.reason
-        return {status = res.status, err = errmsg, userInfo = userInfo}
+        -- a 200 without a readable decision does not grant access
+        return {status = res.status == 200 and 500 or res.status, err = errmsg}
     end
+
+    -- wolf answers some failures with status 200 and ok=false
+    if res.status == 200 and body.ok ~= true then
+        return {status = 401, err = body.reason or "access check failed"}
+    end
+
+    if type(body.data) == "table" then
+        userInfo = body.data.userInfo
+    end
+    errmsg = body.reason
+    return {status = res.status, err = errmsg, userInfo = userInfo}
 end
 
 

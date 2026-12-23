@@ -141,9 +141,9 @@ local function parse_secret_uri(secret_uri)
 end
 
 
--- `reads`, when given, lives for one resolution: each secret manager config is
--- looked up once in it, and is passed to the provider, which may read each of
--- its containers once in it with read_container.
+-- `reads`, when given, lives for one resolution, see new_read_context. It is
+-- passed to the provider, which may read each of its containers once in it
+-- with read_container.
 local function fetch_by_uri_secret(secret_uri, reads)
     core.log.info("fetching data from secret uri: ", secret_uri)
     local opts, err = parse_secret_uri(secret_uri)
@@ -152,7 +152,7 @@ local function fetch_by_uri_secret(secret_uri, reads)
     end
 
     local conf
-    if reads then
+    if reads and reads.confs then
         local conf_id = opts.manager .. "/" .. opts.confid
         conf = reads.confs[conf_id]
         if not conf then
@@ -191,9 +191,11 @@ _M.fetch_by_uri = fetch_by_uri_secret
 -- manager config `conf` with read(...).
 --
 -- `reads` is optional and lives for one resolution, such as the certificates
--- and keys of one ssl object: a container read once in it, whatever the
--- outcome, is not read again, so the fields resolved in it come from the same
--- read.
+-- and keys of one ssl object: a container read successfully in it is not read
+-- again, so the fields resolved in it come from the same read. In a resolution
+-- that continues after a failed field, a failed read is tried once more by the
+-- next field that needs the container, and a second failure is kept, so an
+-- unavailable secret manager costs two reads of each container.
 function _M.read_container(reads, conf, key, read, ...)
     if not reads then
         return read(...)
@@ -205,9 +207,12 @@ function _M.read_container(reads, conf, key, read, ...)
         reads.containers[conf] = containers
     end
 
+    -- a secret that does not exist (an AWS probe) stays so in the context
     local res = containers[key]
-    if not res then
+    if not res or (res[1] == nil and not res[3] and not res.retried) then
+        local retried = res ~= nil
         res = {read(...)}
+        res.retried = retried
         containers[key] = res
     end
     return res[1], res[2], res[3]
@@ -252,6 +257,12 @@ local secrets_cache = new_lrucache()
 local ssl_material_cache = new_lrucache()
 
 
+-- Returns a context for one resolution, see read_container. With `pin_confs`,
+-- each secret manager config is looked up once in it, so a resolution that is
+-- versioned as a whole is resolved with one version of each config.
+function _M.new_read_context(pin_confs)
+    return {confs = pin_confs and {} or nil, containers = {}}
+end
 
 
 -- The cache version of the `$secret://` reference `uri` is the version of
@@ -305,7 +316,7 @@ end
 _M._refs_version = refs_version   -- for test
 
 
-local function fetch(uri, use_cache)
+local function fetch(uri, use_cache, reads)
     -- do a quick filter to improve retrieval speed
     if byte(uri, 1, 1) ~= byte('$') then
         return nil
@@ -321,14 +332,14 @@ local function fetch(uri, use_cache)
     end
 
     if not use_cache then
-        return fetch_by_uri(uri)
+        return fetch_by_uri(uri, reads)
     end
 
     return secrets_cache(uri, ref_version(uri), fetch_by_uri, uri)
 end
 
 -- `skip`, when given, names top-level fields of `refs` that are left as they are
-local function retrieve_refs(refs, use_cache, skip)
+local function retrieve_refs(refs, use_cache, skip, reads)
     for k, v in pairs(refs) do
         if skip and skip[k] then
             goto continue
@@ -336,7 +347,7 @@ local function retrieve_refs(refs, use_cache, skip)
 
         local typ = type(v)
         if typ == "string" then
-            local val, err = fetch(v, use_cache)
+            local val, err = fetch(v, use_cache, reads)
             if val == nil and _M.is_secret_ref(v) then
                 -- an unresolved reference is kept as-is, so it would otherwise
                 -- be used verbatim as a password, key or token
@@ -345,7 +356,7 @@ local function retrieve_refs(refs, use_cache, skip)
             end
             refs[k] = val or v
         elseif typ == "table" then
-            retrieve_refs(v, use_cache)
+            retrieve_refs(v, use_cache, nil, reads)
         end
 
         ::continue::
@@ -353,13 +364,20 @@ local function retrieve_refs(refs, use_cache, skip)
     return refs
 end
 
-function _M.fetch_secrets(refs, use_cache)
+-- Without `use_cache`, every reference is read from its secret manager, each
+-- container once in `reads`. Several calls can share one read context, see
+-- new_read_context, so that each container is read once for all of them.
+function _M.fetch_secrets(refs, use_cache, reads)
     if not refs or type(refs) ~= "table" then
         return nil
     end
 
+    if not use_cache and not reads then
+        reads = _M.new_read_context()
+    end
+
     local new_refs = core.table.deepcopy(refs)
-    return retrieve_refs(new_refs, use_cache)
+    return retrieve_refs(new_refs, use_cache, nil, reads)
 end
 
 
@@ -378,7 +396,7 @@ local function fetch_all(uris)
     local vals = {}
     -- the certificates and keys share their container reads, so a pair is read
     -- from one version of its secret whatever happens between the two fields
-    local reads = {confs = {}, containers = {}}
+    local reads = _M.new_read_context(true)
     for _, uri in ipairs(uris) do
         local val, err
         if string.has_prefix(uri, PREFIX) then

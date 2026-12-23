@@ -301,7 +301,7 @@ In APISIX memory, the current configuration is:
 ```json
 {
     "routes_conf_version": 1000,
-    "upstreams_conf_version": 1000,
+    "upstreams_conf_version": 1000
 }
 ```
 

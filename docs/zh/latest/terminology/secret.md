@@ -50,7 +50,9 @@ APISIX 目前支持通过以下方式存储密钥：
 
 - **插件配置**：任何插件配置中的任意字符串字段。密钥引用在 `plugin.filter()` 中自动解析，在插件执行前完成替换。
 - **SSL 证书**：SSL 资源的 `cert`、`key`、`certs` 和 `keys` 字段。密钥引用在 TLS 握手时解析。同一个 SSL 资源的证书和私钥会一起获取、缓存和刷新，因此握手时不会把证书与另一个版本的私钥配在一起。请把证书和对应的私钥放在同一个 secret 中（同一个 Vault 路径，或同一个 AWS、GCP secret），这样轮换时两者由同一次请求读取。握手时获取证书和私钥，其中任意一个无法解析，TLS 握手失败，该失败会缓存 `apisix.lru.secret.neg_ttl`（默认 60 秒）。获取成功后，缓存 TTL 到期时在后台刷新，后台刷新失败期间握手继续使用之前的证书和私钥。它们引用的 `/secrets` 资源发生变更，或缓存条目被淘汰后，下一次握手会重新获取，此时无法解析则该次握手失败。
-- **消费者认证配置**：消费者或凭据的认证插件配置中的任意字符串字段。若认证配置中的密钥引用无法解析，APISIX 会跳过该条记录。
+- **消费者认证配置**：消费者或凭据的认证插件配置中的任意字符串字段。若认证配置中的密钥引用无法解析，APISIX 会跳过该条记录。如果这发生在 APISIX 构建某个插件的凭据查找表时，APISIX 会在配置未变更的情况下在后台重新构建该表：第一次在 1 秒后，之后每次仍有记录无法解析时间隔加倍，最长 60 秒。在此期间，请求继续使用当前的查找表。
+
+有两类解析对其引用的每个 secret（同一个 Vault 路径、GCP secret，或以 `$secret_id:$key` 引用的 AWS secret）只读取一次：SSL 资源的证书和私钥，以及 APISIX 构建消费者凭据查找表时所有消费者的凭据。其他引用（例如插件配置中的引用）通过 `apisix.lru.secret` 缓存逐个解析，因此指向同一个 secret 且尚未缓存的两个引用会读取该 secret 两次。构建消费者凭据查找表时，读取失败后，下一个引用同一个 secret 的引用会再读取一次，第二次失败则保留到该次构建结束。同一个 worker 内对同一个 secret 的并发读取会等待同一个请求。读取完成后不保留读取结果，因此密钥管理服务中的变更会在下一次读取时生效。
 
 对于 `key-auth`（`key`）、`basic-auth`（`username`）、`hmac-auth`（`key_id`）和 `jwt-auth`（`key`），APISIX 会为直接配置的查找键建立索引。例如，当所有 `basic-auth` 用户名都直接配置时，APISIX 先查找用户名，再通过密钥缓存解析匹配的密码。用户名不存在时不会查询密码。如果某个插件的任一查找键使用密钥引用，APISIX 会在构建该插件的完整查找表时解析引用。
 
@@ -238,6 +240,16 @@ $secret://$manager/$id/$secret_name/$key
 - key：当密钥的值是 JSON 字符串时，获取某个属性的值
 
 注意：AWS Secrets Manager 中的密钥名称本身可以包含斜杠（例如 `john/secret`），因此 `secret_name` 与 `key` 之间的边界存在歧义。APISIX 会优先尝试最长的密钥名称：先将剩余路径整体作为密钥名称查询，如果返回 `ResourceNotFoundException`，则从右侧逐段将路径移入 `key` 位置，直到查询成功。例如 `$secret://aws/1/john/secret/john-key-auth` 会先尝试名为 `john/secret/john-key-auth` 的密钥，再尝试名为 `john/secret` 的密钥并取其中的 `john-key-auth` 字段，最后尝试名为 `john` 的密钥并取其中的 `secret/john-key-auth` 字段。当存在多种可能的解释时，最长匹配的密钥名称优先。
+
+对于值为 JSON 对象的密钥，推荐使用冒号分隔字段的格式，与 Amazon ECS 的 `valueFrom` 和 CloudFormation 动态引用一致：
+
+```
+$secret://aws/$id/$secret_id:$key
+```
+
+密钥名称不能包含冒号，因此该格式没有歧义：APISIX 读取名为 `$secret_id` 的密钥并返回其中的 `$key` 字段，不会尝试其他密钥名称。因此在对每个 secret 只读取一次的解析中，同一个密钥的多个字段只需一次读取。例如 `$secret://aws/1/john/secret:john-key-auth` 读取名为 `john/secret` 的密钥。`$secret_id` 也可以是密钥的 ARN，例如 `$secret://aws/1/arn:aws:secretsmanager:us-east-1:123456789012:secret:john/secret-AbCdEf:john-key-auth`。`$key` 中的冒号写作 `%3A`，百分号写作 `%25`；其他 `%XX` 序列同样会被解码，`+` 保持不变。以 `arn:` 开头的引用会被当作 ARN 解析，因此名为 `arn` 的密钥需要改用 `$secret_name/$key` 格式引用，例如 `arn/user`。Secret 资源 ID 之后的部分只要包含冒号就会按该格式解析，因此名称中包含冒号的 JSON 字段也无法通过 `$secret_name/$key` 格式引用。
+
+升级前，请检查 Secret 资源 ID 之后包含冒号的 AWS 引用。在没有密钥使用完整名称时，这类引用以前会回退为读取名称中包含冒号的 JSON 字段。例如 `$secret://aws/1/creds/user:alice` 以前可能读取密钥 `creds` 中的 `user:alice` 字段，现在读取密钥 `creds/user` 中的 `alice` 字段。如需保留原来的含义，请改用本格式并转义冒号：`$secret://aws/1/creds:user%3Aalice`。字段名中的 `%` 本身写作 `%25`，例如 `50%` 写作 `50%25`。
 
 ### 相关参数
 
