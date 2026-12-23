@@ -47,6 +47,7 @@ local type    = type
 local pairs   = pairs
 local ipairs  = ipairs
 local unpack  = unpack
+local string_find = string.find
 local string_format = string.format
 local string_lower = string.lower
 local update_time = ngx.update_time
@@ -375,6 +376,22 @@ local function inject_attributes(attributes, wanted_attributes, source, with_pre
 end
 
 
+-- The propagator trims traceparent with the pattern "^%s*(.*%S)". Without a non-space
+-- character to stop at, this pattern takes quadratic time to fail. Such a value carries
+-- no trace context, so report it as absent and pass on everything else unchanged.
+local trace_header_getter = {
+    get = function(carrier, name)
+        local value = carrier.get_headers()[name]
+        if name == "traceparent" and type(value) == "string"
+           and not string_find(value, "%S") then
+            return nil
+        end
+
+        return value
+    end
+}
+
+
 function _M.rewrite(conf, api_ctx)
     local metadata = plugin.plugin_metadata(plugin_name)
     if metadata == nil then
@@ -422,7 +439,8 @@ function _M.rewrite(conf, api_ctx)
     end
 
     -- extract trace context from the headers of downstream HTTP request
-    local upstream_context = trace_context_propagator:extract(context, ngx.req)
+    local upstream_context = trace_context_propagator:extract(context, ngx.req,
+                                                              trace_header_getter)
 
     local ctx = tracer:start(upstream_context, span_name, {
         kind = span_kind.server,

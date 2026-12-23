@@ -1015,3 +1015,107 @@ qr/"traceId"\s*:\s*"(?!550e8400e29b41d4a716446655440000)[0-9a-f]{32}"/
             ngx.say("passed")
         }
     }
+
+
+
+=== TEST 50: set a route which shows the headers received by the upstream
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+            local code, body = t('/apisix/admin/routes/1',
+                ngx.HTTP_PUT,
+                [[{
+                    "plugins": {
+                        "opentelemetry": {}
+                    },
+                    "upstream": {
+                        "nodes": {
+                            "127.0.0.1:1980": 1
+                        },
+                        "type": "roundrobin"
+                    },
+                    "uri": "/uri"
+                }]]
+                )
+
+            if code >= 300 then
+                ngx.status = code
+            end
+            ngx.say(body)
+        }
+    }
+
+
+
+=== TEST 51: a blank traceparent is treated as absent, in linear time
+--- config
+    location /t {
+        content_by_lua_block {
+            local http = require("resty.http")
+            local uri = "http://127.0.0.1:" .. ngx.var.server_port .. "/uri"
+
+            -- tabs, as nginx strips leading and trailing spaces from the value
+            local blank = ("\t"):rep(8000)
+            local seen = {}
+            local started = os.clock()
+            for _ = 1, 10 do
+                local res, err = http.new():request_uri(uri, {headers = {traceparent = blank}})
+                if not res then
+                    ngx.say("request failed: ", err)
+                    return
+                end
+
+                local trace_id = res.body:match("traceparent: 00%-(%x+)%-%x+%-%x+\n")
+                if not trace_id or #trace_id ~= 32 or seen[trace_id] then
+                    ngx.say("expected a new trace, got: ", res.body)
+                    return
+                end
+                seen[trace_id] = true
+            end
+
+            -- CPU time of this worker, which also handles the requests above
+            local elapsed = os.clock() - started
+            if elapsed > 0.5 then
+                ngx.say("blank traceparent is slow to handle: ", elapsed, "s")
+                return
+            end
+            ngx.say("passed")
+        }
+    }
+
+
+
+=== TEST 52: a traceparent which carries trace context is still used
+--- config
+    location /t {
+        content_by_lua_block {
+            local http = require("resty.http")
+            local uri = "http://127.0.0.1:" .. ngx.var.server_port .. "/uri"
+            local trace_id = "0af7651916cd43dd8448eb211c80319c"
+            local fields = trace_id .. "-b7ad6b7169203331-01"
+
+            local cases = {
+                {name = "version 00", value = "00-" .. fields},
+                {name = "surrounding whitespace", value = "\t \t00-" .. fields .. "\t \t"},
+                -- later versions may append fields, so the value can be longer
+                {name = "later version", value = "01-" .. fields .. "-" .. ("ab"):rep(1000)},
+            }
+            for _, case in ipairs(cases) do
+                local res, err = http.new():request_uri(uri, {
+                    headers = {traceparent = case.value, tracestate = "vendor=value"},
+                })
+                if not res then
+                    ngx.say(case.name, ": request failed: ", err)
+                    return
+                end
+
+                if not res.body:find("traceparent: 00-" .. trace_id .. "-", 1, true)
+                   or not res.body:find("tracestate: vendor=value\n", 1, true) then
+                    ngx.say(case.name, ": trace context is lost, got: ", res.body)
+                    return
+                end
+            end
+            ngx.say("passed")
+        }
+    }
