@@ -28,6 +28,10 @@ local type           = type
 local tostring       = tostring
 local string_sub     = string.sub
 local setmetatable   = setmetatable
+local pcall          = pcall
+local min            = math.min
+local ngx_now        = ngx.now
+local timer_at       = ngx.timer.at
 local consumers
 local index
 
@@ -35,10 +39,6 @@ local index
 local _M = {
     version = 0.3,
 }
-
-local lrucache = core.lrucache.new({
-    ttl = 300, count = 512
-})
 
 local consumers_count_for_lrucache = core.table.try_read_attr(config_local.local_conf(),
                                         "apisix", "lru", "consumer", "count")
@@ -119,6 +119,10 @@ local function construct_consumer_data(val, name, plugin_config)
 end
 
 
+-- the consumer lookup map of each plugin, see lookup_map
+local maps = {}
+
+
 local function plugin_consumer()
     local plugins = {}
 
@@ -161,6 +165,13 @@ local function plugin_consumer()
         ::CONTINUE::
     end
 
+
+    -- a plugin without consumers drops its map and the secrets resolved in it
+    for name in pairs(maps) do
+        if not plugins[name] then
+            maps[name] = nil
+        end
+    end
     return plugins
 end
 
@@ -209,25 +220,74 @@ function _M.consumers()
 end
 
 
+-- The lookup map of each plugin, see lookup_map. Every build of a map takes an
+-- attempt number before it can yield, and a build publishes its map and its
+-- retry state only if no build that started after it has published, so a
+-- build that finishes late with older secret values never replaces a newer
+-- map.
+local MAX_RETRY_INTERVAL = 60
+-- a timer can be dropped uncalled, so a rebuild is scheduled again after this
+local RESCHEDULE_INTERVAL = 1
+local TIMER_FAILURE_LOG_INTERVAL = 60
+
+
+local function map_state(plugin_name)
+    local state = maps[plugin_name]
+    if not state then
+        state = {attempt = 0, published = 0}
+        maps[plugin_name] = state
+    end
+    return state
+end
+
+
 local create_consume_cache
 do
     local consumer_lrucache = core.lrucache.new({
             count = consumers_count_for_lrucache
         })
 
-local function fill_consumer_secret(consumer)
+-- returns the resolved copy, or nil and a copy that is not cached: one that
+-- failed to resolve, or one of a build that is no longer the latest started
+local function fill_consumer_secret(consumer, reads, state, attempt)
     local new_consumer = core.table.clone(consumer)
-    new_consumer.auth_conf = secret.fetch_secrets(new_consumer.auth_conf, false)
+    new_consumer.auth_conf = secret.fetch_secrets(new_consumer.auth_conf, false, reads)
+    if secret.has_secret_ref(new_consumer.auth_conf) or attempt ~= state.attempt then
+        return nil, new_consumer
+    end
     return new_consumer
 end
 
 
-function create_consume_cache(consumers_conf, key_attr)
-    local consumer_names = {}
+local function resolve_consumer(consumer, reads, state, attempt)
+    local new_consumer, uncached = consumer_lrucache(consumer, nil, fill_consumer_secret,
+                                                     consumer, reads, state, attempt)
+    return new_consumer or uncached
+end
 
-    for _, consumer in ipairs(consumers_conf.nodes) do
-        local new_consumer = consumer_lrucache(consumer, nil,
-                                fill_consumer_secret, consumer)
+
+-- returns the map, and whether every consumer was resolved
+function create_consume_cache(consumers_conf, key_attr, state, attempt)
+    local consumer_names = {}
+    -- the consumers of one rebuild share the reads of their secrets
+    local reads = secret.new_read_context()
+
+    local nodes = consumers_conf.nodes
+    local resolved = {}
+    for i, consumer in ipairs(nodes) do
+        resolved[i] = resolve_consumer(consumer, reads, state, attempt)
+    end
+    -- a consumer that failed tries again once the others are resolved: the read
+    -- it failed on may have succeeded for another consumer since, or is tried
+    -- once more now
+    for i, consumer in ipairs(nodes) do
+        if secret.has_secret_ref(resolved[i].auth_conf) then
+            resolved[i] = resolve_consumer(consumer, reads, state, attempt)
+        end
+    end
+
+    local complete = true
+    for _, new_consumer in ipairs(resolved) do
         local key_value = new_consumer.auth_conf[key_attr]
         -- fail closed: skip if the credential is unset or an unresolved secret ref,
         -- else a client could auth with the literal $ENV://... reference string
@@ -238,23 +298,118 @@ function create_consume_cache(consumers_conf, key_attr)
         elseif secret.has_secret_ref(new_consumer.auth_conf) then
             core.log.error("failed to resolve secret reference in consumer auth ",
                            "credential, skipping consumer: ", new_consumer.consumer_name)
+            complete = false
 
         else
             consumer_names[key_value] = new_consumer
         end
     end
 
-    return consumer_names
+    return consumer_names, complete
 end
 
+end
+
+
+-- A map built while the secrets of a consumer failed to resolve is rebuilt in
+-- the background after a retry deadline, which starts at 1 second and doubles,
+-- up to 60 seconds, on each background rebuild that still fails. The builds on
+-- requests, which run concurrently on the first lookups of a version, start it
+-- afresh.
+local function set_retry(state, complete, background)
+    if complete then
+        state.interval = nil
+        state.deadline = nil
+        return
+    end
+
+    if background and state.interval then
+        state.interval = min(state.interval * 2, MAX_RETRY_INTERVAL)
+    else
+        state.interval = 1
+    end
+    state.deadline = ngx_now() + state.interval
+end
+
+
+local function build_map(state, version, consumers_conf, key_attr, background)
+    state.attempt = state.attempt + 1
+    local attempt = state.attempt
+
+    local map, complete = create_consume_cache(consumers_conf, key_attr, state, attempt)
+    -- a background rebuild of a version that a newer one has replaced retires
+    if attempt > state.published and not (background and state.version ~= version) then
+        state.published = attempt
+        state.map = map
+        state.version = version
+        set_retry(state, complete, background)
+    elseif state.version == version then
+        return state.map
+    end
+    return map
+end
+
+
+local function rebuild_in_background(premature, state, version, consumers_conf, key_attr)
+    -- another rebuild may have run since this one was scheduled
+    if premature or state.rebuilding or state.version ~= version
+       or not state.deadline or state.deadline > ngx_now() then
+        return
+    end
+
+    -- mark the run here, not when its timer is created: a timer that fires
+    -- while running timers or connections are exhausted is dropped uncalled
+    state.rebuilding = true
+    local ok, err = pcall(build_map, state, version, consumers_conf, key_attr, true)
+    state.rebuilding = nil
+    if not ok then
+        core.log.error("failed to rebuild the consumer lookup map: ", err)
+        if state.version == version then
+            set_retry(state, false, true)
+        end
+    end
+end
+
+
+local function log_timer_failure(state, err, now)
+    state.timer_failures = (state.timer_failures or 0) + 1
+    if state.timer_failure_logged_at
+       and now - state.timer_failure_logged_at < TIMER_FAILURE_LOG_INTERVAL then
+        return
+    end
+
+    core.log.warn("failed to create the timer to rebuild the consumer lookup map ",
+                  state.timer_failures, " time(s) since the last report: ", err)
+    state.timer_failure_logged_at = now
+    state.timer_failures = 0
+end
+
+
+-- Returns the lookup map of `version`, building it on the first lookup. Once
+-- the retry deadline of an incomplete map expires, a timer rebuilds it while
+-- the lookups keep the current map.
+local function lookup_map(plugin_name, version, consumers_conf, key_attr)
+    local state = map_state(plugin_name)
+    if state.version ~= version or not state.map then
+        return build_map(state, version, consumers_conf, key_attr)
+    end
+
+    local now = ngx_now()
+    if state.deadline and state.deadline <= now and not state.rebuilding
+       and not (state.scheduled_at and now - state.scheduled_at < RESCHEDULE_INTERVAL) then
+        state.scheduled_at = now
+        local ok, err = timer_at(0, rebuild_in_background, state, version,
+                                 consumers_conf, key_attr)
+        if not ok then
+            log_timer_failure(state, err, now)
+        end
+    end
+    return state.map
 end
 
 
 function _M.consumers_kv(plugin_name, consumer_conf, key_attr)
-    local consumers = lrucache("consumers_key#" .. plugin_name, consumer_conf.conf_version,
-        create_consume_cache, consumer_conf, key_attr)
-
-    return consumers
+    return lookup_map(plugin_name, consumer_conf.conf_version, consumer_conf, key_attr)
 end
 
 
