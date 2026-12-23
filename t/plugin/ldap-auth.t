@@ -172,10 +172,10 @@ Authorization: Basic aca_a
 --- error_code: 401
 --- response_body
 {"message":"Invalid authorization in request"}
---- grep_error_log eval
-qr/Failed to decode authentication header: aca_a/
---- grep_error_log_out
-Failed to decode authentication header: aca_a
+--- error_log
+Failed to decode authentication header
+--- no_error_log
+authentication header: aca_a
 
 
 
@@ -187,10 +187,10 @@ Authorization: Basic Zm9v
 --- error_code: 401
 --- response_body
 {"message":"Invalid authorization in request"}
---- grep_error_log eval
-qr/Split authorization err: invalid decoded data: foo/
---- grep_error_log_out
-Split authorization err: invalid decoded data: foo
+--- error_log
+Split authorization err: invalid decoded data
+--- no_error_log
+invalid decoded data: foo
 
 
 
