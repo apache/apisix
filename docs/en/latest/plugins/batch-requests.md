@@ -71,7 +71,7 @@ plugins:
 
 ## Configuration
 
-By default, the maximum body size that can be sent to `/apisix/batch-requests` and the maximum response body size for each pipeline request are both 1 MiB. The maximum total response body size for a pipeline is 10 MiB. You can change these global Plugin metadata settings through the endpoint `/apisix/admin/plugin_metadata/batch-requests`:
+By default, the maximum body size that can be sent to `/apisix/batch-requests` and the maximum response body size for each pipeline request are both 1 MiB. The maximum total response body size for a pipeline is 10 MiB. The headers and query strings of all requests in a pipeline can take up to 64 MiB in total. You can change these global Plugin metadata settings through the endpoint `/apisix/admin/plugin_metadata/batch-requests`:
 
 :::note
 You can fetch the `admin_key` from `config.yaml` and save to an environment variable with the following command:
@@ -99,8 +99,17 @@ These metadata settings are global and apply to every request handled by the `ba
 | ---------------------------- | ------- | -------- | -------- | ------------ | ------------------------------------------------------------------ |
 | max_body_size                | integer | True     | 1048576  | [1, ...]     | Maximum size of the request body in bytes.                         |
 | max_pipeline_items           | integer | True     | 1000     | [1, ...]     | Maximum number of requests allowed in a single pipeline.           |
+| max_request_header_size_total | integer | False   | 67108864 | [1, ...]     | Maximum total size in bytes of the headers and query strings of all requests in a single pipeline. See [Total size of headers and query strings](#total-size-of-headers-and-query-strings). |
 | max_response_body_size       | integer | False    | 1048576  | [1, ...]     | Maximum response body size in bytes for each pipeline request.     |
 | max_response_body_size_total | integer | False    | 10485760 | [1, ...]     | Maximum total response body size in bytes for a single pipeline.   |
+
+### Total size of headers and query strings
+
+APISIX applies the batch-level `headers` and `query`, and the headers inherited from the outer request, to every request in the pipeline. Their total size therefore grows with the number of requests.
+
+`max_request_header_size_total` limits the total size of the headers and query strings that all requests in the pipeline end up with, including the ones that a request sets itself. Each header or query parameter counts as the length of its name and value plus 4 bytes. If a batch request exceeds the limit, APISIX responds with `400` and does not send any of the requests in the pipeline.
+
+With the default NGINX settings, APISIX accepts at most about 33 KB of headers for each request and 1000 requests on a connection, so a batch request that APISIX can process completely stays below the default limit. If you raise the NGINX limits, for example `large_client_header_buffers` or `keepalive_requests`, you may also need to raise `max_request_header_size_total`.
 
 ## Request and response format
 
