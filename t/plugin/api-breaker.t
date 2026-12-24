@@ -652,3 +652,198 @@ phase_func(): breaker_time: 10
 GET /t
 --- response_body eval
 qr/failed to check the configuration of plugin api-breaker err: property \"break_response_headers\" validation failed: failed to validate item 1: property \"(key|value)\" is required/
+
+
+
+=== TEST 21: allow 101 alongside existing healthy statuses without admitting other 1xx codes
+--- config
+    location /t {
+        content_by_lua_block {
+            local breaker = require("apisix.plugins.api-breaker")
+            for _, statuses in ipairs({
+                {101, 200, 499}, {100}, {102}, {199}, {500}, {101, 101},
+            }) do
+                local ok = breaker.check_schema({
+                    break_response_code = 599,
+                    healthy = {http_statuses = statuses},
+                })
+                ngx.say(table.concat(statuses, ","), ": ", ok and "valid" or "invalid")
+            end
+        }
+    }
+--- request
+GET /t
+--- response_body
+101,200,499: valid
+100: invalid
+102: invalid
+199: invalid
+500: invalid
+101,101: invalid
+
+
+
+=== TEST 22: WebSocket handshakes reset the backoff while the connections remain open
+--- upstream_server_config
+    location = /breaker-ws {
+        if ($arg_fail) {
+            return 503;
+        }
+        content_by_lua_block {
+            require("lib.server").websocket_hold()
+        }
+    }
+--- config
+    location /t {
+        content_by_lua_block {
+            local request = require("lib.test_admin").test
+            local websocket = require("resty.websocket.client")
+            local code, msg = request("/apisix/admin/routes/breaker-ws", ngx.HTTP_PUT, {
+                uri = "/breaker-ws",
+                enable_websocket = true,
+                plugins = {
+                    ["api-breaker"] = {
+                        break_response_code = 599,
+                        healthy = {http_statuses = {101}, successes = 3},
+                        unhealthy = {http_statuses = {503}, failures = 5},
+                    },
+                },
+                upstream = {type = "roundrobin", nodes = {["127.0.0.1:1980"] = 1}},
+            })
+            assert(code < 300, msg)
+            ngx.sleep(0.5)
+
+            local function trigger_breaker()
+                for i = 1, 5 do
+                    assert(request("/breaker-ws?fail=1", ngx.HTTP_GET) == 503)
+                end
+                assert(request("/breaker-ws?fail=1", ngx.HTTP_GET) == 599)
+            end
+
+            trigger_breaker()
+            ngx.sleep(3)
+            local connections = {}
+            for i = 1, 3 do
+                local ws = websocket:new()
+                assert(ws:connect("ws://127.0.0.1:1984/breaker-ws"))
+                connections[i] = ws
+            end
+
+            trigger_breaker()
+            ngx.sleep(3)
+            -- Without recovery, the second backoff would still be active.
+            ngx.say("after backoff: ", (request("/breaker-ws?fail=1", ngx.HTTP_GET)))
+        }
+    }
+--- request
+GET /t
+--- response_body
+after backoff: 503
+--- error_log
+change to normal, healthy-127.0.0.1/breaker-ws 3
+phase_func(): breaker_time: 2
+--- no_error_log
+[error]
+phase_func(): breaker_time: 4
+--- timeout: 15
+
+
+
+=== TEST 23: closing old WebSocket connections does not clear an active backoff
+--- upstream_server_config
+    location = /breaker-ws-close {
+        if ($arg_fail) {
+            return 503;
+        }
+        content_by_lua_block {
+            require("lib.server").websocket_hold()
+        }
+    }
+--- config
+    location /t {
+        content_by_lua_block {
+            local request = require("lib.test_admin").test
+            local websocket = require("resty.websocket.client")
+            local code, msg = request("/apisix/admin/routes/breaker-ws-close", ngx.HTTP_PUT, {
+                uri = "/breaker-ws-close",
+                enable_websocket = true,
+                plugins = {
+                    ["api-breaker"] = {
+                        break_response_code = 599,
+                        max_breaker_sec = 8,
+                        healthy = {http_statuses = {101}, successes = 3},
+                        unhealthy = {http_statuses = {503}, failures = 1},
+                    },
+                },
+                upstream = {type = "roundrobin", nodes = {["127.0.0.1:1980"] = 1}},
+            })
+            assert(code < 300, msg)
+            ngx.sleep(0.5)
+
+            local connections = {}
+            for i = 1, 3 do
+                local ws = websocket:new()
+                assert(ws:connect("ws://127.0.0.1:1984/breaker-ws-close"))
+                connections[i] = ws
+            end
+
+            local function failing_request()
+                return request("/breaker-ws-close?fail=1", ngx.HTTP_GET)
+            end
+
+            -- Let the two- and four-second windows expire to reach an eight-second backoff.
+            assert(failing_request() == 503)
+            ngx.sleep(3)
+            assert(failing_request() == 503)
+            ngx.sleep(5)
+            assert(failing_request() == 503)
+            ngx.say("before closing: ", (failing_request()))
+
+            for _, ws in ipairs(connections) do
+                assert(ws:send_close())
+                -- websocket_hold returns on the close frame and the tunnel reaches EOF.
+                local _, _, err = ws:recv_frame()
+                assert(err and err:find("closed", 1, true), err)
+            end
+            ngx.say("after closing: ", (failing_request()))
+        }
+    }
+--- request
+GET /t
+--- response_body
+before closing: 599
+after closing: 599
+--- error_log
+phase_func(): breaker_time: 8
+--- no_error_log
+[error]
+--- timeout: 25
+
+
+
+=== TEST 24: log accounts for a status missing at header time once per plugin scope
+--- config
+    location /t {
+        content_by_lua_block {
+            local breaker = require("apisix.plugins.api-breaker")
+            local conf = {break_response_code = 599}
+            assert(breaker.check_schema(conf))
+
+            local ctx = {var = {host = "example", uri = "/fallback"}}
+            breaker.header_filter(conf, ctx)
+            ctx.var.upstream_status = "500"
+            ctx.conf_type = "global_rule"
+            breaker.header_filter(conf, ctx)
+            breaker.log(conf, ctx)
+            ctx.conf_type = "route"
+            breaker.log(conf, ctx)
+
+            ngx.say(ngx.shared["plugin-api-breaker"]:get("unhealthy-example/fallback"))
+        }
+    }
+--- request
+GET /t
+--- response_body
+2
+--- no_error_log
+[error]
