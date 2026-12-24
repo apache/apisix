@@ -263,7 +263,7 @@ curl http://127.0.0.1:9180/apisix/admin/stream_routes/1 -H "X-API-KEY: $admin_ke
 
 By setting the `scheme` to `tls`, APISIX will do TLS handshake with the upstream.
 
-When the client is also speaking TLS over TCP, the SNI from the client will pass through to the upstream. Otherwise, a dummy SNI `apisix_backend` will be used.
+When the client is also speaking TLS over TCP, the SNI from the client will pass through to the upstream. Otherwise, the domain of the selected upstream node is used as the SNI. No SNI is sent if the node is an IP address.
 
 ## TLS passthrough
 

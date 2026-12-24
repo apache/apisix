@@ -251,7 +251,7 @@ curl http://127.0.0.1:9180/apisix/admin/stream_routes/1 -H "X-API-KEY: $admin_ke
 
 通过设置 `scheme` 为 `tls`，APISIX 将与上游进行 TLS 握手。
 
-当客户端也使用基于 TCP 的 TLS 上游时，客户端发送的 SNI 将传递给上游。否则，将使用一个假的 SNI `apisix_backend`。
+当客户端也使用基于 TCP 的 TLS 上游时，客户端发送的 SNI 将传递给上游。否则，将使用所选上游节点的域名作为 SNI。如果该节点是 IP 地址，则不会发送 SNI。
 
 ## TLS 透传
 

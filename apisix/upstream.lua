@@ -472,6 +472,9 @@ function _M.set_by_route(route, api_ctx)
             local sni = apisix_ssl.server_name()
             if sni then
                 ngx_var.upstream_sni = sni
+            else
+                -- nothing to pass through, the balancer uses the picked node instead
+                api_ctx.upstream_sni_from_node = true
             end
 
             local ok, err = set_stream_upstream_client_cert(api_ctx, up_conf)

@@ -28,6 +28,7 @@ local set_more_tries   = balancer.set_more_tries
 local get_last_failure = balancer.get_last_failure
 local set_timeouts     = balancer.set_timeouts
 local ngx_now          = ngx.now
+local ngx_var          = ngx.var
 local ngx_md5          = ngx.md5
 local tostring         = tostring
 
@@ -543,6 +544,12 @@ function _M.run(route, ctx, plugin_funcs)
     end
 
     core.log.info("proxy request to ", server.host, ":", server.port)
+
+    if ctx.upstream_sni_from_node then
+        -- set on every try, as a retried node may have a different domain. An empty
+        -- value sends no SNI, since RFC 6066 doesn't allow an IP address there.
+        ngx_var.upstream_sni = server.domain or ""
+    end
 
     local ok, err = set_current_peer(server, ctx)
     if not ok then

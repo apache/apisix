@@ -97,7 +97,7 @@ passed
 --- stream_request
 mmm
 --- stream_response
-hello apisix_backend
+hello localhost
 
 
 
@@ -140,3 +140,117 @@ mmm
 --- stream_sni: test.com
 --- response_body
 hello test.com
+
+
+
+=== TEST 5: set upstream with an IP node
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+            local code, body = t('/apisix/admin/upstreams/1',
+                ngx.HTTP_PUT,
+                [[{
+                    "scheme": "tls",
+                    "nodes": {
+                        "127.0.0.1:8765": 1
+                    },
+                    "type": "roundrobin"
+                }]]
+            )
+            if code >= 300 then
+                ngx.status = code
+            end
+            ngx.say(body)
+        }
+    }
+--- request
+GET /t
+--- response_body
+passed
+
+
+
+=== TEST 6: no SNI is sent for an IP node
+--- stream_request
+mmm
+--- stream_response
+hello nil
+
+
+
+=== TEST 7: set upstream whose first node has a domain and is unreachable
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+            local code, body = t('/apisix/admin/upstreams/1',
+                ngx.HTTP_PUT,
+                [[{
+                    "scheme": "tls",
+                    "nodes": [
+                        {"host": "localhost", "port": 1, "weight": 1, "priority": 1},
+                        {"host": "127.0.0.1", "port": 8765, "weight": 1, "priority": 0}
+                    ],
+                    "type": "roundrobin"
+                }]]
+            )
+            if code >= 300 then
+                ngx.status = code
+            end
+            ngx.say(body)
+        }
+    }
+--- request
+GET /t
+--- response_body
+passed
+
+
+
+=== TEST 8: the SNI of the failed node is not sent to the retried IP node
+--- stream_request
+mmm
+--- stream_response
+hello nil
+--- error_log
+connect() failed
+
+
+
+=== TEST 9: set upstream whose first node is an IP and is unreachable
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+            local code, body = t('/apisix/admin/upstreams/1',
+                ngx.HTTP_PUT,
+                [[{
+                    "scheme": "tls",
+                    "nodes": [
+                        {"host": "127.0.0.1", "port": 1, "weight": 1, "priority": 1},
+                        {"host": "localhost", "port": 8765, "weight": 1, "priority": 0}
+                    ],
+                    "type": "roundrobin"
+                }]]
+            )
+            if code >= 300 then
+                ngx.status = code
+            end
+            ngx.say(body)
+        }
+    }
+--- request
+GET /t
+--- response_body
+passed
+
+
+
+=== TEST 10: the SNI follows the node picked by the retry
+--- stream_request
+mmm
+--- stream_response
+hello localhost
+--- error_log
+connect() failed
