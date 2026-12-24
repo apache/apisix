@@ -40,6 +40,8 @@ import TabItem from '@theme/TabItem';
 
 该插件支持通过 IAM 用户凭证和 API Gateway 的 API 密钥进行 AWS 身份验证和授权。
 
+该插件会先读完整个请求体再调用函数，因此不会转发 `Expect` 请求头。只对客户端连接有效的请求头（`Connection`、`Keep-Alive`、`Proxy-Connection`、`TE`、`Trailer`、`Transfer-Encoding`、`Upgrade` 和 `HTTP2-Settings`）也不会转发。函数返回的临时响应（`1xx`）会被跳过，只有最终响应会返回给客户端。如果函数返回 `101 Switching Protocols`，或者返回的临时响应超过 10 个，插件会返回 `502 Bad Gateway`。
+
 ## 属性
 
 | 名称                         | 类型    | 必选项 | 默认值        | 有效值     | 描述                                                                                                                                                      |
