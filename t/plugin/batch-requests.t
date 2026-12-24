@@ -1589,3 +1589,137 @@ GET /t
 outer: 200 no expectation: hello
 batch: 200 no expectation: hello
 item: 200 no expectation: hello
+
+
+
+=== TEST 46: set a small max_request_header_size_total
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+            local code, body = t('/apisix/admin/plugin_metadata/batch-requests',
+                ngx.HTTP_PUT,
+                [[{
+                    "max_request_header_size_total": 4096
+                }]]
+                )
+
+            if code >= 300 then
+                ngx.status = code
+            end
+            ngx.say(body)
+        }
+    }
+--- request
+GET /t
+--- response_body
+passed
+
+
+
+=== TEST 47: limit the headers and query strings that the pipeline requests end up with
+--- config
+    location = /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+            local hits = ngx.shared.test
+            local value = ("x"):rep(1000)
+
+            local function send(case, batch, item, count)
+                batch.pipeline = {}
+                for i = 1, count do
+                    batch.pipeline[i] = item
+                end
+
+                hits:set("batch-hits", 0)
+                local code, body = t("/apisix/batch-requests", ngx.HTTP_POST, batch)
+                ngx.say(case, ": ", code, ", requests sent: ", hits:get("batch-hits"))
+                if code ~= 200 then
+                    ngx.print(body)
+                end
+            end
+
+            local item = {path = "/hit"}
+            send("3 x common headers", {headers = {["X-Common"] = value}}, item, 3)
+            send("5 x common headers", {headers = {["X-Common"] = value}}, item, 5)
+            send("3 x common query", {query = {common = value}}, item, 3)
+            send("5 x common query", {query = {common = value}}, item, 5)
+
+            -- the common entries that a request overrides are not sent
+            send("5 x overridden", {headers = {["X-Common"] = value}, query = {common = value}},
+                 {path = "/hit", headers = {["x-common"] = "x"}, query = {common = "x"}}, 5)
+
+            -- the name of a header is sent once for each of its values
+            local name = ("n"):rep(1000)
+            send("3 values", {}, {path = "/hit", headers = {[name] = {1, 2, 3}}}, 1)
+            send("5 values", {}, {path = "/hit", headers = {[name] = {1, 2, 3, 4, 5}}}, 1)
+        }
+    }
+    location = /hit {
+        content_by_lua_block {
+            ngx.shared.test:incr("batch-hits", 1)
+        }
+    }
+--- request
+GET /t
+--- response_body
+3 x common headers: 200, requests sent: 3
+5 x common headers: 400, requests sent: 0
+{"error_msg":"headers and query strings of pipeline requests exceed max_request_header_size_total"}
+3 x common query: 200, requests sent: 3
+5 x common query: 400, requests sent: 0
+{"error_msg":"headers and query strings of pipeline requests exceed max_request_header_size_total"}
+5 x overridden: 200, requests sent: 5
+3 values: 200, requests sent: 1
+5 values: 400, requests sent: 0
+{"error_msg":"headers and query strings of pipeline requests exceed max_request_header_size_total"}
+
+
+
+=== TEST 48: reject an invalid max_request_header_size_total
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+            local code, body = t('/apisix/admin/plugin_metadata/batch-requests',
+                ngx.HTTP_PUT,
+                [[{
+                    "max_request_header_size_total": 0
+                }]]
+                )
+
+            if code >= 300 then
+                ngx.status = code
+            end
+            ngx.say(body)
+        }
+    }
+--- request
+GET /t
+--- error_code: 400
+--- response_body eval
+qr/property \\"max_request_header_size_total\\" validation failed/
+
+
+
+=== TEST 49: reset plugin metadata
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+            local code, body = t('/apisix/admin/plugin_metadata/batch-requests',
+                ngx.HTTP_PUT,
+                [[{
+                }]]
+                )
+
+            if code >= 300 then
+                ngx.status = code
+            end
+            ngx.say(body)
+        }
+    }
+--- request
+GET /t
+--- response_body
+passed
