@@ -270,8 +270,14 @@ end
 -- secret object only re-resolves the references to that object. Other
 -- references (`$env://`), and references whose secret object cannot be found,
 -- use the version of the whole /secrets collection.
+--
+-- Only etcd gives every write a new modifiedIndex. In standalone mode an item
+-- can be removed and added again with the same explicit modifiedIndex and
+-- other content, so the version of the whole collection is used there.
+local per_object_version = core.config.type == "etcd"
+
 local function object_version(uri)
-    if string.has_prefix(uri, PREFIX) then
+    if per_object_version and string.has_prefix(uri, PREFIX) then
         local opts = parse_secret_uri(uri)
         if opts then
             local id = opts.manager .. "/" .. opts.confid
