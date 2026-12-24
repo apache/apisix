@@ -445,6 +445,8 @@ function _M.access(conf, ctx)
         local _, base_err  = ctx.cache.memory:get(entry_key(base_key))
         local _, index_err = ctx.cache.memory:get(index_key(base_key))
         if base_err == "not found" and index_err == "not found" then
+            -- don't let the filter phases store this 404 as the resource
+            ctx.cache = nil
             return 404
         end
         purge_all_variants(ctx.cache.memory, base_key)
