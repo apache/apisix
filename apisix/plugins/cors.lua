@@ -314,7 +314,7 @@ local function process_with_allow_origins_by_metadata(allow_origin_type, allow_o
         local allow_origins_map = metadata.value.allow_origins
         for _, key in ipairs(allow_origins_by_metadata) do
             local allow_origins_conf = allow_origins_map[key]
-            local allow_origins = process_with_allow_origins(
+            local allow_origins = allow_origins_conf and process_with_allow_origins(
                 allow_origin_type, allow_origins_conf, ctx, req_origin,
                 plugin_name .. "#" .. key, metadata.modifiedIndex
             )
