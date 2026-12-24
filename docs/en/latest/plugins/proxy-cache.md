@@ -35,7 +35,7 @@ import TabItem from '@theme/TabItem';
 
 ## Description
 
-The `proxy-cache` Plugin provides the capability to cache responses based on a cache key. The Plugin supports both disk-based and memory-based caching options to cache for [GET](https://anything.org/learn/serving-over-http/#get-request), [POST](https://anything.org/learn/serving-over-http/#post-request), and [HEAD](https://developer.mozilla.org/en-US/docs/Web/HTTP/Methods/HEAD) requests.
+The `proxy-cache` Plugin provides the capability to cache responses based on a cache key. The Plugin supports both disk-based and memory-based caching options to cache for [GET](https://developer.mozilla.org/en-US/docs/Web/HTTP/Methods/GET), [POST](https://developer.mozilla.org/en-US/docs/Web/HTTP/Methods/POST), and [HEAD](https://developer.mozilla.org/en-US/docs/Web/HTTP/Methods/HEAD) requests.
 
 Responses can be conditionally cached based on request HTTP methods, response status codes, request header values, and more.
 
@@ -56,6 +56,8 @@ Responses can be conditionally cached based on request HTTP methods, response st
 | cache_ttl          | integer        | False    | 300          |        >=1          | Cache time to live (TTL) in seconds when caching in memory. To adjust the TTL when caching on disk, update `cache_ttl` in the [configuration files](#static-configurations). The TTL value is evaluated in conjunction with the values in the response headers  [`Cache-Control`](https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Cache-Control) and [`Expires`](https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Expires) received from the Upstream service.     |
 | consumer_isolation | boolean        | False    | true                      |                         | If true, partition the cache by authenticated identity. When the request resolves to an APISIX consumer (`ctx.consumer_name`) or carries a remote user (`ctx.var.remote_user`), the identity is prepended to the effective cache key so each consumer gets its own cache namespace. Has no effect when `cache_key` already contains an identity-bearing variable (`$consumer_name`, `$consumer_group_id`, `$remote_user`, or `$http_authorization`). Set to `false` if you want different consumers to share cached responses (for example, on routes where the upstream response is identical regardless of who requested it). |
 | cache_set_cookie   | boolean        | False    | false                     |                         | If true, cache responses that include a `Set-Cookie` header. Off by default because `Set-Cookie` is per-recipient and not safe for a shared cache to store. Only valid for in-memory strategy — the on-disk strategy never caches responses with `Set-Cookie` (NGINX's native `proxy_cache` enforces this and does not honor this flag). Enable this only for routes where the upstream's `Set-Cookie` is not user-specific (for example, an A/B-testing variant cookie). |
+
+`$request_uri` in `cache_key` is the request URI as the client sent it, before APISIX normalizes it. Addresses that differ only in percent-encoding or consecutive slashes therefore have separate cache entries, and a `PURGE` request removes only the entry of the address it is sent to. This also applies when the upstream receives the same URI for different spellings of an address, for example when the `proxy-rewrite` Plugin rewrites the URI, or when the path contains `.` or `..` segments. To cache such addresses under one entry, use the normalized `$uri` followed by `$is_args` and `$args`, for example `["$host", "$uri", "$is_args", "$args"]`. Do this only if the upstream returns the same content for all of them.
 
 The plugin always honors upstream `Cache-Control: private`, `no-store`, and `no-cache` directives — responses carrying any of these are not cached, regardless of the `cache_control` flag. The `cache_control` flag governs request-side semantics (client `Cache-Control` request directives such as `max-age` and `min-fresh`) and TTL derivation from `max-age` / `s-maxage`; it does not control whether upstream non-cacheability directives are respected.
 
@@ -92,6 +94,10 @@ apisix:
 
 Reload APISIX for changes to take effect.
 
+## Upgrade
+
+`$request_uri` in `cache_key` now resolves to the request URI as the client sent it, instead of the normalized one. Entries that the previous version wrote to the disk cache are still returned until they expire, even if they hold the response of another URI. If they have a long TTL, stop APISIX during the upgrade and delete the files in the `disk_path` directory of the cache zone before you start the new version.
+
 ## Examples
 
 The examples below demonstrate how you can configure `proxy-cache` for different scenarios.
@@ -112,7 +118,7 @@ On-disk caching strategy offers the advantages of data persistency when system r
 
 The following example demonstrates how you can use `proxy-cache` Plugin on a Route to cache data on disk.
 
-When using the on-disk caching strategy, the cache TTL is determined by value from the response header `Expires` or `Cache-Control`. If none of these headers is present or if APISIX returns `502 Bad Gateway` or `504 Gateway Timeout` due to unavailable Upstreams, the cache TTL defaults to the value configured in the [configuration files](#static-configuration).
+When using the on-disk caching strategy, the cache TTL is determined by value from the response header `Expires` or `Cache-Control`. If none of these headers is present or if APISIX returns `502 Bad Gateway` or `504 Gateway Timeout` due to unavailable Upstreams, the cache TTL defaults to the value configured in the [configuration files](#static-configurations).
 
 Create a Route with the `proxy-cache` Plugin to cache data on disk:
 

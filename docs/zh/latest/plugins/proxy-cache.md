@@ -35,7 +35,7 @@ import TabItem from '@theme/TabItem';
 
 ## 描述
 
-`proxy-cache` 插件提供了根据缓存键缓存响应的功能。该插​​件支持基于磁盘和基于内存的缓存选项，用于缓存 [GET](https://anything.org/learn/serving-over-http/#get-request)、[POST](https://anything.org/learn/serving-over-http/#post-request) 和 [HEAD](https://developer.mozilla.org/en-US/docs/Web/HTTP/Methods/HEAD) 请求。
+`proxy-cache` 插件提供了根据缓存键缓存响应的功能。该插​​件支持基于磁盘和基于内存的缓存选项，用于缓存 [GET](https://developer.mozilla.org/en-US/docs/Web/HTTP/Methods/GET)、[POST](https://developer.mozilla.org/en-US/docs/Web/HTTP/Methods/POST) 和 [HEAD](https://developer.mozilla.org/en-US/docs/Web/HTTP/Methods/HEAD) 请求。
 
 可以根据请求 HTTP 方法、响应状态代码、请求标头值等有条件地缓存响应。
 
@@ -55,6 +55,8 @@ import TabItem from '@theme/TabItem';
 | cache_ttl | integer | 否 | 300 | >=1 | 在内存中缓存时的缓存生存时间 (TTL)，以秒为单位。要调整在磁盘上缓存时的 TTL，请更新[配置文件](#static-configurations) 中的 `cache_ttl`。TTL 值与从上游服务收到的响应标头 [`Cache-Control`](https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Cache-Control) 和 [`Expires`](https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Expires) 中的值一起评估。|
 | consumer_isolation | boolean | 否 | true | | 如果为 true，按已认证身份对缓存进行分区。当请求解析为 APISIX 消费者（`ctx.consumer_name`）或携带 remote user（`ctx.var.remote_user`）时，身份会被作为前缀加入有效的缓存键，使每个消费者拥有独立的缓存命名空间。当 `cache_key` 已包含身份相关变量（`$consumer_name`、`$consumer_group_id`、`$remote_user` 或 `$http_authorization`）时此选项不生效。如果希望不同消费者共享缓存（例如上游响应与请求方无关的路由），可设置为 `false`。 |
 | cache_set_cookie | boolean | 否 | false | | 如果为 true，缓存包含 `Set-Cookie` 响应头的响应。默认关闭，因为 `Set-Cookie` 是面向特定接收方的，不适合放入共享缓存。仅对内存缓存策略有效——磁盘缓存策略由 NGINX 原生 `proxy_cache` 处理，对带 `Set-Cookie` 的响应始终不缓存，且不受此选项影响。仅当上游的 `Set-Cookie` 与具体用户无关（例如 A/B 测试变体 cookie）时才启用。 |
+
+`cache_key` 中的 `$request_uri` 是客户端发送的原始请求 URI，未经 APISIX 规范化。因此，只在百分号编码或连续斜杠上有差异的地址，各有自己的缓存条目，`PURGE` 请求也只清除它所请求的那个地址的条目。即使上游收到的 URI 相同，例如 `proxy-rewrite` 插件改写了 URI，或路径中包含 `.` 或 `..` 段，同一地址的不同写法也各有自己的缓存条目，需要分别清除。如果要让这些地址共用一个条目，请使用规范化后的 `$uri`，并在其后加上 `$is_args` 和 `$args`，例如 `["$host", "$uri", "$is_args", "$args"]`。只有当上游对这些地址返回相同内容时，才应这样配置。
 
 无论 `cache_control` 标志如何，本插件始终遵循上游响应中的 `Cache-Control: private`、`no-store` 与 `no-cache` 指令——携带其中任一指令的响应不会被缓存。`cache_control` 标志只控制请求侧语义（客户端的 `max-age`、`min-fresh` 等请求指令）以及基于 `max-age` / `s-maxage` 的 TTL 推导，不控制是否遵守上游的不可缓存指令。
 
@@ -90,6 +92,10 @@ apisix:
 ```
 
 重新加载 APISIX 以使更改生效。
+
+## 升级
+
+`cache_key` 中的 `$request_uri` 现在是客户端发送的原始请求 URI，不再是规范化后的 URI。旧版本写入磁盘缓存的条目在过期前仍会被返回，即使其中保存的是另一个 URI 的响应。如果这些条目的 TTL 较长，请在升级时先停止 APISIX，删除缓存区域的 `disk_path` 目录下的文件，再启动新版本。
 
 ## 示例
 

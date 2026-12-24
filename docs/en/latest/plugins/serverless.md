@@ -42,37 +42,60 @@ The serverless functions consist of two plugins, `serverless-pre-function` and `
 
 | Name      | Type          | Required | Default  | Valid values                                                                 | Description                                                      |
 |-----------|---------------|----------|----------|------------------------------------------------------------------------------|------------------------------------------------------------------|
-| phase     | string        | False    | "access" | ["rewrite", "access", "header_filter", "body_filter", "log", "before_proxy"] | Phase before or after which the serverless function is executed. |
+| phase     | string        | False    | "access" | ["rewrite", "access", "header_filter", "body_filter", "log", "before_proxy"] | Phase in which the plugin runs the functions. |
 | functions | array[string] | True     |          |                                                                              | List of functions that are executed sequentially.                |
 
 ## Tips for Writing Functions
 
-Only Lua functions are allowed in the serverless plugins and not other Lua code.
+Each entry in `functions` is a Lua chunk that must return a function. The plugin loads the chunk to obtain the function, then calls the function during the configured phase.
 
-For example, anonymous functions are legal:
-
-```lua
-return function()
-    ngx.log(ngx.ERR, 'one')
-end
-```
-
-Closures are also legal:
+The chunk can initialize local variables. For example, this function counts calls and writes the count to the error log.
 
 ```lua
-local count = 1
+local count = 0
 return function()
     count = count + 1
-    ngx.say(count)
+    ngx.log(ngx.WARN, "worker ", ngx.worker.id(), " function calls: ", count)
 end
 ```
 
-But code other than functions are illegal:
+Each worker has its own counter. The counter resets when the worker reloads the function or restarts.
+
+The plugin rejects the following chunk because it returns a number instead of a function.
 
 ```lua
 local count = 1
-ngx.say(count)
+return count
 ```
+
+### Return an Early Response
+
+During `rewrite`, `access`, or `before_proxy`, a function can return an HTTP status code and a response body to end the request before proxying. If it returns no values, the plugin runs the next function in the list.
+
+Apply the following `serverless-pre-function` configuration to a test route that accepts both `GET` and `POST` requests.
+
+```json
+{
+  "phase": "access",
+  "functions": [
+    "return function() if ngx.var.request_method == \"POST\" then return 403, \"POST is disabled\" end end",
+    "return function() ngx.log(ngx.WARN, \"continued request\") end"
+  ]
+}
+```
+
+Send both requests to the route. Replace the URL with the address of your test route.
+
+```shell
+ROUTE_URL="http://127.0.0.1:9080/anything/early-response"
+curl -i -X POST "$ROUTE_URL"
+curl -i "$ROUTE_URL"
+```
+
+- For `POST`, APISIX returns `403` with the body `POST is disabled`. It skips the second function and does not forward the request to the upstream.
+- For `GET`, the second function writes `continued request` to the error log at the `warn` level. APISIX continues processing the request.
+
+In `header_filter`, `body_filter`, and `log`, returning a status code and body skips the remaining functions in the same list for that invocation. It does not send a new HTTP response.
 
 ## Examples
 
@@ -83,6 +106,8 @@ You can fetch the `admin_key` from `config.yaml` and save to an environment vari
 ```bash
 admin_key=$(yq '.deployment.admin.admin_key[0].key' conf/config.yaml | sed 's/"//g')
 ```
+
+For the ADC examples, use an isolated APISIX instance. Run `adc diff -f adc.yaml` before each `adc sync` and check for unexpected changes or deletions. When an example builds on a previous step, keep the earlier resources in `adc.yaml`.
 
 :::
 
@@ -324,6 +349,270 @@ You should receive an `HTTP/1.1 200 OK` response and see the following entries i
 
 The first entry is added by the pre-function and the second entry is added by the post-function.
 
+### Modify Request Headers
+
+The following example replaces one request header and removes another before proxying the request. A post-function in the same phase reads the replaced value and copies it to a verification header. This verifies that later plugins and the upstream receive the updated request state.
+
+<Tabs
+groupId="api"
+defaultValue="admin-api"
+values={[
+{label: 'Admin API', value: 'admin-api'},
+{label: 'ADC', value: 'adc'},
+{label: 'Ingress Controller', value: 'aic'}
+]}>
+
+<TabItem value="admin-api">
+
+```shell
+curl "http://127.0.0.1:9180/apisix/admin/routes" -X PUT \
+  -H "X-API-KEY: ${admin_key}" \
+  -d '{
+    "id": "serverless-request-headers",
+    "uri": "/headers",
+    "plugins": {
+      "serverless-pre-function": {
+        "phase": "rewrite",
+        "functions": [
+          "return function(conf, ctx) local core = require(\"apisix.core\"); core.request.set_header(ctx, \"X-Request-Source\", \"gateway\"); core.request.set_header(ctx, \"X-Legacy-Token\", nil) end"
+        ]
+      },
+      "serverless-post-function": {
+        "phase": "rewrite",
+        "functions": [
+          "return function(conf, ctx) local core = require(\"apisix.core\"); local source = core.request.header(ctx, \"X-Request-Source\"); core.request.set_header(ctx, \"X-Observed-Request-Source\", source) end"
+        ]
+      }
+    },
+    "upstream": {
+      "type": "roundrobin",
+      "nodes": {
+        "httpbin.org:80": 1
+      }
+    }
+  }'
+```
+
+</TabItem>
+
+<TabItem value="adc">
+
+```yaml title="adc.yaml"
+services:
+  - name: serverless-request-headers
+    labels:
+      docs-example: serverless-functions
+    routes:
+      - name: serverless-request-headers
+        uris:
+          - /headers
+        plugins:
+          serverless-pre-function:
+            phase: rewrite
+            functions:
+              - |
+                return function(conf, ctx)
+                  local core = require("apisix.core")
+                  core.request.set_header(ctx, "X-Request-Source", "gateway")
+                  core.request.set_header(ctx, "X-Legacy-Token", nil)
+                end
+          serverless-post-function:
+            phase: rewrite
+            functions:
+              - |
+                return function(conf, ctx)
+                  local core = require("apisix.core")
+                  local source = core.request.header(ctx, "X-Request-Source")
+                  core.request.set_header(ctx, "X-Observed-Request-Source", source)
+                end
+    upstream:
+      type: roundrobin
+      nodes:
+        - host: httpbin.org
+          port: 80
+          weight: 1
+```
+
+Synchronize the configuration to APISIX:
+
+```shell
+adc sync -f adc.yaml
+```
+
+</TabItem>
+
+<TabItem value="aic">
+
+<Tabs
+groupId="k8s-api"
+defaultValue="gateway-api"
+values={[
+{label: 'Gateway API', value: 'gateway-api'},
+{label: 'APISIX CRD', value: 'apisix-crd'}
+]}>
+
+<TabItem value="gateway-api">
+
+```yaml title="serverless-request-headers-ic.yaml"
+apiVersion: v1
+kind: Service
+metadata:
+  namespace: aic
+  name: httpbin-external-domain
+spec:
+  type: ExternalName
+  externalName: httpbin.org
+---
+apiVersion: apisix.apache.org/v1alpha1
+kind: PluginConfig
+metadata:
+  namespace: aic
+  name: serverless-request-headers
+spec:
+  plugins:
+    - name: serverless-pre-function
+      config:
+        phase: rewrite
+        functions:
+          - |
+            return function(conf, ctx)
+              local core = require("apisix.core")
+              core.request.set_header(ctx, "X-Request-Source", "gateway")
+              core.request.set_header(ctx, "X-Legacy-Token", nil)
+            end
+    - name: serverless-post-function
+      config:
+        phase: rewrite
+        functions:
+          - |
+            return function(conf, ctx)
+              local core = require("apisix.core")
+              local source = core.request.header(ctx, "X-Request-Source")
+              core.request.set_header(ctx, "X-Observed-Request-Source", source)
+            end
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  namespace: aic
+  name: serverless-request-headers
+spec:
+  parentRefs:
+    - name: apisix
+  rules:
+    - matches:
+        - path:
+            type: Exact
+            value: /headers
+      filters:
+        - type: ExtensionRef
+          extensionRef:
+            group: apisix.apache.org
+            kind: PluginConfig
+            name: serverless-request-headers
+      backendRefs:
+        - name: httpbin-external-domain
+          port: 80
+```
+
+</TabItem>
+
+<TabItem value="apisix-crd">
+
+```yaml title="serverless-request-headers-ic.yaml"
+apiVersion: apisix.apache.org/v2
+kind: ApisixUpstream
+metadata:
+  namespace: aic
+  name: httpbin-external-domain
+spec:
+  ingressClassName: apisix
+  externalNodes:
+  - type: Domain
+    name: httpbin.org
+---
+apiVersion: apisix.apache.org/v2
+kind: ApisixRoute
+metadata:
+  namespace: aic
+  name: serverless-request-headers
+spec:
+  ingressClassName: apisix
+  http:
+    - name: serverless-request-headers
+      match:
+        paths:
+          - /headers
+      upstreams:
+        - name: httpbin-external-domain
+      plugins:
+        - name: serverless-pre-function
+          enable: true
+          config:
+            phase: rewrite
+            functions:
+              - |
+                return function(conf, ctx)
+                  local core = require("apisix.core")
+                  core.request.set_header(ctx, "X-Request-Source", "gateway")
+                  core.request.set_header(ctx, "X-Legacy-Token", nil)
+                end
+        - name: serverless-post-function
+          enable: true
+          config:
+            phase: rewrite
+            functions:
+              - |
+                return function(conf, ctx)
+                  local core = require("apisix.core")
+                  local source = core.request.header(ctx, "X-Request-Source")
+                  core.request.set_header(ctx, "X-Observed-Request-Source", source)
+                end
+```
+
+</TabItem>
+
+</Tabs>
+
+Apply the configuration:
+
+```shell
+kubectl apply -f serverless-request-headers-ic.yaml
+```
+
+</TabItem>
+
+</Tabs>
+
+The pre-function uses `core.request.set_header(ctx, name, value)` to keep the request and APISIX context caches consistent. Passing `nil` as the value removes a header. The post-function runs later in the `rewrite` phase, reads the updated `X-Request-Source` value, and copies it to `X-Observed-Request-Source`.
+
+Send a request with the header that the pre-function removes:
+
+```shell
+curl -s "http://127.0.0.1:9080/headers" \
+  -H "X-Request-Source: client" \
+  -H "X-Legacy-Token: must-not-reach-upstream" \
+  | jq '{
+      request_source: .headers["X-Request-Source"],
+      observed_request_source: .headers["X-Observed-Request-Source"],
+      legacy_token: .headers["X-Legacy-Token"]
+    }'
+```
+
+You should receive the following response:
+
+```json
+{
+  "request_source": "gateway",
+  "observed_request_source": "gateway",
+  "legacy_token": null
+}
+```
+
+The matching `request_source` and `observed_request_source` values show that the post-function read the changed request state. The `null` value shows that the removed header did not reach the upstream.
+
+`X-Forwarded-For` is a special case. APISIX appends the connection address when proxying this header upstream, and the [`apisix.trusted_addresses` configuration](real-ip.md#trust-forwarded-client-information) can discard an inbound chain before plugins run. Verify the complete value received by the upstream for the deployed version and trust configuration. Use request-header APIs instead of generated NGINX variables in a serverless function.
+
 ### Register Custom Variables
 
 The example below demonstrates how you can register custom built-in variables using the serverless plugins and use the newly created variable in logs.
@@ -421,7 +710,7 @@ adc sync -f adc.yaml
 
 </Tabs>
 
-Next, update the log format for all `syslog` instances with the new variable by configuring the [Plugin metadata](../terminology/plugin.md#plugin-metadata):
+Next, update the log format for all `syslog` instances with the new variable by configuring the [Plugin metadata](../terminology/plugin-metadata.md):
 
 <Tabs
 groupId="api"

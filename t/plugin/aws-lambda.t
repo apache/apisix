@@ -682,3 +682,27 @@ status: 403
 aws-lambda function returned status 403, body: {"message":"The security token included in the request is invalid."}
 --- no_error_log
 [error]
+
+
+
+=== TEST 14: headers that are not forwarded are not signed
+--- request
+GET /aws
+--- more_headers
+Connection: close, Upgrade, HTTP2-Settings
+Upgrade: h2c
+HTTP2-Settings: AAMAAABkAAQAAP__
+Keep-Alive: timeout=5
+TE: trailers
+X-App: app
+--- inside_lua_block
+local headers = ngx.req.get_headers()
+local signed_headers = headers["authorization"]:match("SignedHeaders=([^,]+)")
+ngx.say("signed: ", signed_headers)
+for name in signed_headers:gmatch("[^;]+") do
+    if not headers[name] then
+        ngx.say("signed but not received: ", name)
+    end
+end
+--- response_body
+signed: host;x-amz-date;x-app;x-forwarded-host;x-forwarded-port;x-forwarded-proto

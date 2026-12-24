@@ -80,6 +80,8 @@ lua {
     {% end %}
     lua_shared_dict nacos 64m;
     lua_shared_dict upstream-healthcheck {* meta.lua_shared_dict["upstream-healthcheck"] *};
+    # business TLS session ticket keys, shared by the HTTP and the Stream subsystems
+    lua_shared_dict ssl-session-ticket {* meta.lua_shared_dict["ssl-session-ticket"] *};
 }
 
 {% if enabled_stream_plugins["prometheus"] and not enable_http then %}
@@ -267,6 +269,13 @@ stream {
         {% if server_group.tcp_enable_ssl then %}
         ssl_certificate      {* ssl.ssl_cert *};
         ssl_certificate_key  {* ssl.ssl_cert_key *};
+        {% if ssl_session_ticket_takeover and not server_group.tls_mixed then %}
+        # session tickets only with the shared keys, see the ssl-session-ticket plugin
+        ssl_session_tickets off;
+        apisix_ssl_session_ticket_takeover on;
+        # without shared keys, a session still resumes on the same node
+        ssl_session_cache shared:STREAM_SSL:20m;
+        {% end %}
 
         ssl_client_hello_by_lua_block {
             apisix.ssl_client_hello_phase()
@@ -299,6 +308,13 @@ stream {
 
         ssl_certificate      {* ssl.ssl_cert *};
         ssl_certificate_key  {* ssl.ssl_cert_key *};
+        {% if ssl_session_ticket_takeover then %}
+        # session tickets only with the shared keys, see the ssl-session-ticket plugin
+        ssl_session_tickets off;
+        apisix_ssl_session_ticket_takeover on;
+        # without shared keys, a session still resumes on the same node
+        ssl_session_cache shared:STREAM_SSL:20m;
+        {% end %}
 
         ssl_client_hello_by_lua_block {
             apisix.ssl_client_hello_phase()
@@ -562,13 +578,13 @@ http {
     access_log off;
     {% else %}
     log_format main escape={* http.access_log_format_escape *} '{* http.access_log_format *}';
+    {% if enable_admin then %}
+    log_format apisix_admin '$remote_addr [$time_local] "$request_method $uri $server_protocol" '
+                            '$status $body_bytes_sent $request_time';
+    {% end %}
     uninitialized_variable_warn off;
 
-    {% if http.access_log_buffer then %}
-    access_log {* http.access_log *} main buffer={* http.access_log_buffer *} flush=3;
-    {% else %}
-    access_log {* http.access_log *} main buffer=16384 flush=3;
-    {% end %}
+    access_log {* http.access_log *} main buffer={* http.access_log_buffer or 16384 *} flush=3{% if http.access_log_if and http.access_log_if ~= "" then %} if={* http.access_log_if *}{% end %};
     {% end %}
     open_file_cache  max=1000 inactive=60;
     client_max_body_size {* http.client_max_body_size *};
@@ -685,6 +701,19 @@ http {
     server {
         listen unix:{*apisix_lua_home*}/logs/worker_events.sock;
         access_log off;
+
+        # declares the variables of coraza-waf in every deployment role, so
+        # that access_log_format can refer to them; the proxy server sets
+        # them for each request
+        set $coraza_waf_status         '';
+        set $coraza_waf_rule_ids       '';
+        set $coraza_waf_anomaly_score  '';
+        set $coraza_waf_matches        '';
+        set $coraza_waf_body           '';
+        set $coraza_waf_limits         '';
+        set $coraza_waf_error          '';
+        set $coraza_waf_tx_id          '';
+
         location / {
             content_by_lua_block {
                 require("resty.events.compat").run()
@@ -771,6 +800,10 @@ http {
         {%end%}
         log_not_found off;
 
+        {% if http.enable_access_log ~= false then %}
+        access_log {* http.access_log *} apisix_admin buffer={* http.access_log_buffer or 16384 *} flush=3;
+        {% end %}
+
         # admin configuration snippet starts
         {% if http_admin_configuration_snippet then %}
         {* http_admin_configuration_snippet *}
@@ -852,15 +885,15 @@ http {
         http3 on;
         {% end %}
         {% for _, item in ipairs(node_listen) do %}
-        listen {* item.ip *}:{* item.port *} default_server {% if enable_reuseport then %} reuseport {% end %};
+        listen {* item.ip *}:{* item.port *} default_server {% if enable_reuseport then %} reuseport {% end %}{% if item.backlog then %} backlog={* item.backlog *}{% end %};
         {% end %}
         {% if ssl.enable then %}
         {% for _, item in ipairs(ssl.listen) do %}
         {% if item.enable_http3 then %}
         listen {* item.ip *}:{* item.port *} quic default_server {% if enable_reuseport then %} reuseport {% end %};
-        listen {* item.ip *}:{* item.port *} ssl default_server;
+        listen {* item.ip *}:{* item.port *} ssl default_server{% if item.backlog then %} backlog={* item.backlog *}{% end %};
         {% else %}
-        listen {* item.ip *}:{* item.port *} ssl default_server {% if enable_reuseport then %} reuseport {% end %};
+        listen {* item.ip *}:{* item.port *} ssl default_server {% if enable_reuseport then %} reuseport {% end %}{% if item.backlog then %} backlog={* item.backlog *}{% end %};
         {% end %}
         {% end %}
         {% end %}
@@ -888,7 +921,11 @@ http {
         ssl_protocols {* ssl.ssl_protocols *};
         ssl_ciphers {* ssl.ssl_ciphers *};
         ssl_prefer_server_ciphers on;
-        {% if ssl.ssl_session_tickets then %}
+        {% if ssl_session_ticket_takeover then %}
+        # session tickets only with the shared keys, see the ssl-session-ticket plugin
+        ssl_session_tickets off;
+        apisix_ssl_session_ticket_takeover on;
+        {% elseif ssl.ssl_session_tickets then %}
         ssl_session_tickets on;
         {% else %}
         ssl_session_tickets off;
@@ -978,6 +1015,18 @@ http {
             set $llm_content_risk_level         '';
             set $apisix_upstream_response_time  $upstream_response_time;
             set $request_type               'traditional_http';
+
+            # declared unconditionally, so that access_log_format can refer to
+            # them whether or not coraza-waf is enabled
+            set $coraza_waf_status         '';
+            set $coraza_waf_rule_ids       '';
+            set $coraza_waf_anomaly_score  '';
+            set $coraza_waf_matches        '';
+            set $coraza_waf_body           '';
+            set $coraza_waf_limits         '';
+            set $coraza_waf_error          '';
+            set $coraza_waf_tx_id          '';
+
             set $request_llm_model              '';
 
             set $llm_time_to_first_token        '0';

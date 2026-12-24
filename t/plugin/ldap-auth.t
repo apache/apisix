@@ -172,10 +172,10 @@ Authorization: Basic aca_a
 --- error_code: 401
 --- response_body
 {"message":"Invalid authorization in request"}
---- grep_error_log eval
-qr/Failed to decode authentication header: aca_a/
---- grep_error_log_out
-Failed to decode authentication header: aca_a
+--- error_log
+Failed to decode authentication header
+--- no_error_log
+authentication header: aca_a
 
 
 
@@ -187,10 +187,10 @@ Authorization: Basic Zm9v
 --- error_code: 401
 --- response_body
 {"message":"Invalid authorization in request"}
---- grep_error_log eval
-qr/Split authorization err: invalid decoded data: foo/
---- grep_error_log_out
-Split authorization err: invalid decoded data: foo
+--- error_log
+Split authorization err: invalid decoded data
+--- no_error_log
+invalid decoded data: foo
 
 
 
@@ -291,7 +291,7 @@ find consumer user01
     }
 --- response_body
 {"error_msg":"invalid plugins configuration: failed to check the configuration of plugin ldap-auth err: property \"user_dn\" is required"}
-{"error_msg":"invalid plugins configuration: invalid plugin conf \"blah\" for plugin [ldap-auth]"}
+{"error_msg":"invalid plugins configuration: invalid plugin conf type string for plugin [ldap-auth]"}
 
 
 
@@ -848,3 +848,127 @@ uri: /uri
 host: localhost
 x-consumer-username: user01
 x-real-ip: 127.0.0.1
+
+
+
+=== TEST 37: tls_verify defaults to true
+--- config
+    location /t {
+        content_by_lua_block {
+            local plugin = require("apisix.plugins.ldap-auth")
+            local conf = {
+                base_dn = "ou=users,dc=example,dc=org",
+                ldap_uri = "127.0.0.1:1983",
+                use_tls = true,
+            }
+            local ok, err = plugin.check_schema(conf)
+            if not ok then
+                ngx.say(err)
+                return
+            end
+            ngx.say("tls_verify: ", conf.tls_verify)
+        }
+    }
+--- response_body
+tls_verify: true
+
+
+
+=== TEST 38: enable ldap-auth with tls against a server whose certificate does not match the host
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+            local code, body = t('/apisix/admin/routes/1',
+                ngx.HTTP_PUT,
+                [[{
+                    "plugins": {
+                        "ldap-auth": {
+                            "base_dn": "ou=users,dc=example,dc=org",
+                            "ldap_uri": "127.0.0.1:1983",
+                            "uid": "cn",
+                            "use_tls": true
+                        }
+                    },
+                    "upstream": {
+                        "nodes": {
+                            "127.0.0.1:1980": 1
+                        },
+                        "type": "roundrobin"
+                    },
+                    "uri": "/hello"
+                }]]
+                )
+
+            if code >= 300 then
+                ngx.status = code
+            end
+            ngx.say(body)
+        }
+    }
+--- response_body
+passed
+
+
+
+=== TEST 39: the certificate is verified by default
+--- request
+GET /hello
+--- more_headers
+Authorization: Basic dXNlcjAxOnBhc3N3b3JkMQ==
+--- error_code: 401
+--- response_body
+{"message":"Invalid user authorization"}
+--- error_log
+certificate host mismatch
+
+
+
+=== TEST 40: set tls_verify to false on the same server
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+            local code, body = t('/apisix/admin/routes/1',
+                ngx.HTTP_PUT,
+                [[{
+                    "plugins": {
+                        "ldap-auth": {
+                            "base_dn": "ou=users,dc=example,dc=org",
+                            "ldap_uri": "127.0.0.1:1983",
+                            "uid": "cn",
+                            "use_tls": true,
+                            "tls_verify": false
+                        }
+                    },
+                    "upstream": {
+                        "nodes": {
+                            "127.0.0.1:1980": 1
+                        },
+                        "type": "roundrobin"
+                    },
+                    "uri": "/hello"
+                }]]
+                )
+
+            if code >= 300 then
+                ngx.status = code
+            end
+            ngx.say(body)
+        }
+    }
+--- response_body
+passed
+
+
+
+=== TEST 41: the handshake succeeds when tls_verify is false
+--- request
+GET /hello
+--- more_headers
+Authorization: Basic dXNlcjAxOnBhc3N3b3JkMQ==
+--- error_code: 401
+--- error_log
+ldap-auth failed
+--- no_error_log
+certificate host mismatch

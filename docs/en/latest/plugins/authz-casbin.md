@@ -30,7 +30,7 @@ description: This document contains information about the Apache APISIX authz-ca
 
 ## Description
 
-The `authz-casbin` Plugin is an authorization Plugin based on [Lua Casbin](https://github.com/casbin/lua-casbin/). This Plugin supports powerful authorization scenarios based on various [access control models](https://casbin.org/docs/en/supported-models).
+The `authz-casbin` Plugin is an authorization Plugin based on [Lua Casbin](https://github.com/casbin/lua-casbin/). This Plugin supports powerful authorization scenarios based on various [access control models](https://casbin.org/docs/supported-models).
 
 ## Attributes
 
@@ -47,6 +47,8 @@ The `authz-casbin` Plugin is an authorization Plugin based on [Lua Casbin](https
 You must either specify the `model_path`, `policy_path`, and the `username` attributes or specify the `model`, `policy` and the `username` attributes in the Plugin configuration for it to be valid.
 
 If you wish to use a global Casbin configuration, you can first specify `model` and `policy` attributes in the Plugin metadata and only the `username` attribute in the Plugin configuration. All Routes will use the Plugin configuration this way.
+
+When `match_uri_encoded_slash` is enabled and the request path contains an encoded slash (`%2F`), the Plugin checks the policy against both the decoded URI and the URI with `%2F` kept, which is the form the Route is matched on and the Upstream receives. The request is allowed only when both checks pass.
 
 :::
 

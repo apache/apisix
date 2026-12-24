@@ -468,3 +468,181 @@ burst: -1
 --- error_code: 500
 --- error_log
 resolved value must be a non-negative number
+
+
+
+=== TEST 19: rules: conn of the second rule has no default value
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+            local code, body = t('/apisix/admin/routes/1',
+                 ngx.HTTP_PUT,
+                 [[{
+                        "plugins": {
+                            "limit-conn": {
+                                "default_conn_delay": 0.01,
+                                "rejected_code": 503,
+                                "rules": [
+                                    {
+                                        "conn": 100,
+                                        "burst": 0,
+                                        "key": "${remote_addr}"
+                                    },
+                                    {
+                                        "conn": "${http_project_conn}",
+                                        "burst": "${http_project_burst ?? 0}",
+                                        "key": "${http_project}"
+                                    }
+                                ]
+                            }
+                        },
+                        "upstream": {
+                            "nodes": {
+                                "127.0.0.1:1980": 1
+                            },
+                            "type": "roundrobin"
+                        },
+                        "uri": "/limit_conn"
+                }]]
+                )
+
+            if code >= 300 then
+                ngx.status = code
+            end
+            ngx.say(body)
+        }
+    }
+--- request
+GET /t
+--- response_body
+passed
+
+
+
+=== TEST 20: rules: unresolved conn is rejected with 500
+--- request
+GET /limit_conn
+--- more_headers
+project: apisix
+--- error_code: 500
+--- error_log
+resolved value is not a number
+
+
+
+=== TEST 21: rules: non-numeric conn is rejected with 500
+--- request
+GET /limit_conn
+--- more_headers
+project: apisix
+project-conn: abc
+--- error_code: 500
+--- error_log
+resolved value is not a number: abc
+
+
+
+=== TEST 22: rules: negative burst is rejected with 500
+--- request
+GET /limit_conn
+--- more_headers
+project: apisix
+project-conn: 1
+project-burst: -1
+--- error_code: 500
+--- error_log
+resolved value must be a non-negative number
+
+
+
+=== TEST 23: rules: valid conn is accepted
+--- request
+GET /limit_conn
+--- more_headers
+project: apisix
+project-conn: 1
+--- error_code: 200
+--- no_error_log
+failed to get limit conn rules
+
+
+
+=== TEST 24: rules: conn is not checked when the key does not resolve
+--- request
+GET /limit_conn
+--- error_code: 200
+--- no_error_log
+failed to get limit conn rules
+
+
+
+=== TEST 25: rules: enable allow_degradation
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+            local code, body = t('/apisix/admin/routes/1',
+                 ngx.HTTP_PUT,
+                 [[{
+                        "plugins": {
+                            "limit-conn": {
+                                "default_conn_delay": 0.01,
+                                "rejected_code": 503,
+                                "allow_degradation": true,
+                                "rules": [
+                                    {
+                                        "conn": 2,
+                                        "burst": 0,
+                                        "key": "${remote_addr}"
+                                    },
+                                    {
+                                        "conn": "${http_project_conn}",
+                                        "burst": "${http_project_burst ?? 0}",
+                                        "key": "${http_project}"
+                                    }
+                                ]
+                            }
+                        },
+                        "upstream": {
+                            "nodes": {
+                                "127.0.0.1:1980": 1
+                            },
+                            "type": "roundrobin"
+                        },
+                        "uri": "/limit_conn"
+                }]]
+                )
+
+            if code >= 300 then
+                ngx.status = code
+            end
+            ngx.say(body)
+        }
+    }
+--- request
+GET /t
+--- response_body
+passed
+
+
+
+=== TEST 26: rules: with allow_degradation only the invalid rule is skipped
+--- request
+GET /test_concurrency
+--- more_headers
+project: apisix
+--- timeout: 10s
+--- response_body
+200
+200
+503
+503
+503
+503
+503
+503
+503
+503
+--- error_log
+skip limit conn rule

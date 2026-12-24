@@ -79,12 +79,14 @@ end
 
 
 -- The path a plain proxy_pass would send. proxy-rewrite (and
--- normalize_uri_like_servlet) put it in $upstream_uri, while ctx.var.uri keeps
--- the path the route was matched on. The query string is forwarded separately.
+-- normalize_uri_like_servlet) put it in $upstream_uri, already encoded for the
+-- request line, while ctx.var.uri keeps the decoded path the route was matched
+-- on. The query string is forwarded separately.
 local function passthrough_path(ctx)
     local upstream_uri = ctx.var.upstream_uri
     if not upstream_uri or upstream_uri == "" then
-        return ctx.var.uri
+        -- $uri is decoded, encode it again for the request line
+        return core.utils.uri_safe_encode(ctx.var.uri)
     end
 
     local idx = core.string.find(upstream_uri, "?")

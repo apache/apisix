@@ -33,6 +33,8 @@ The `openfunction` Plugin is used to integrate APISIX with [CNCF OpenFunction](h
 
 This Plugin can be configured on a Route and requests will be sent to the configured OpenFunction API endpoint as the upstream.
 
+The Plugin reads the whole request body before it calls the function, so the `Expect` header is not forwarded. Headers that only apply to the client connection (`Connection`, `Keep-Alive`, `Proxy-Connection`, `TE`, `Trailer`, `Transfer-Encoding`, `Upgrade` and `HTTP2-Settings`) are not forwarded either. Interim (`1xx`) responses from the function are skipped, and only the final response is returned to the client. If the function answers with `101 Switching Protocols` or sends more than 10 interim responses, the Plugin returns `502 Bad Gateway`.
+
 ## Attributes
 
 | Name                        | Type    | Required | Default | Valid values | Description                                                                                                |
@@ -117,7 +119,7 @@ hello, test!
 
 ### Configure Path Transforming
 
-The `OpenFunction` Plugin also supports transforming the URL path while proxying requests to the OpenFunction API endpoints. Extensions to the base request path get appended to the `function_uri` specified in the Plugin configuration.
+The `OpenFunction` Plugin also supports transforming the URL path while proxying requests to the OpenFunction API endpoints. Extensions to the base request path get appended to the `function_uri` specified in the Plugin configuration. The extension is percent-encoded before it is appended, so characters the client sent encoded reach the function encoded. An encoded slash (`%2F`) is sent as a plain `/` unless `match_uri_encoded_slash` is enabled.
 
 :::info IMPORTANT
 

@@ -32,7 +32,19 @@ export_or_prefix() {
 create_lua_deps() {
     echo "Create lua deps"
 
-    make deps
+    # luarocks gives up on the first failed download. Installed rocks are
+    # skipped on the next run, so a retry resumes where the failure stopped.
+    local attempt
+    for attempt in 1 2 3; do
+        if make deps; then
+            break
+        fi
+        if [ "$attempt" -eq 3 ]; then
+            return 1
+        fi
+        echo "make deps failed (attempt $attempt/3), retrying in 10s"
+        sleep 10
+    done
 
     # just for jwt-auth test
     luarocks install lua-resty-openssl --tree deps
@@ -134,20 +146,40 @@ install_nodejs () {
 }
 
 install_brotli () {
-    local BORTLI_VERSION="1.1.0"
-    wget -q https://github.com/google/brotli/archive/refs/tags/v${BORTLI_VERSION}.zip
-    unzip v${BORTLI_VERSION}.zip && cd ./brotli-${BORTLI_VERSION} && mkdir build && cd build
-    local CMAKE=$(command -v cmake3 > /dev/null 2>&1 && echo cmake3 || echo cmake)
-    ${CMAKE} -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr/local/brotli ..
-    sudo ${CMAKE} --build . --config Release --target install
-    if [ -d "/usr/local/brotli/lib64" ]; then
-        echo /usr/local/brotli/lib64 | sudo tee /etc/ld.so.conf.d/brotli.conf
+    if command -v apt-get > /dev/null 2>&1; then
+        sudo apt-get -qy update
+        sudo apt-get install -y --no-install-recommends brotli libbrotli1
     else
-        echo /usr/local/brotli/lib | sudo tee /etc/ld.so.conf.d/brotli.conf
+        # redhat-ci.sh runs this in UBI, which keeps the shared libraries in
+        # `brotli` on UBI 8 and splits them into `libbrotli` on UBI 9, where
+        # `brotli` pulls it in as a dependency. Asking for `brotli` covers both.
+        sudo yum install -y brotli
     fi
+
+    # brotli-ffi calls ffi.load("brotlienc"), which resolves the unversioned
+    # soname. The distro ships that symlink in its -devel package, so create
+    # it here instead of pulling build headers onto the runner.
+    local lib so dir
+    for lib in brotlicommon brotlidec brotlienc; do
+        so=$(ldconfig -p | awk -v n="lib${lib}.so.1" '$1 == n { print $NF; exit }')
+        if [ -z "${so}" ]; then
+            echo "lib${lib}.so.1 not found after install" >&2
+            exit 1
+        fi
+        dir=$(dirname "${so}")
+        sudo ln -sf "lib${lib}.so.1" "${dir}/lib${lib}.so"
+    done
     sudo ldconfig
-    cd ../..
-    rm -rf brotli-${BORTLI_VERSION}
+
+    # The soname check above passes on a pre-existing brotli, so prove the
+    # packages we just asked for are really here and working.
+    printf 'brotli round trip\n' > /tmp/brotli-check
+    if [ "$(brotli --stdout /tmp/brotli-check | brotli --decompress --stdout)" \
+         != "brotli round trip" ]; then
+        echo "brotli round trip failed" >&2
+        exit 1
+    fi
+    rm -f /tmp/brotli-check
 }
 
 set_coredns() {

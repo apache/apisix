@@ -19,12 +19,17 @@
 local core         = require("apisix.core")
 local http         = require("resty.http")
 local google_oauth = require("apisix.utils.google-cloud-oauth")
+local shared_read  = require("apisix.utils.secret-shared-read")
 
 local str_sub       = core.string.sub
 local str_find      = core.string.find
 local decode_base64 = ngx.decode_base64
+local type          = type
 
 local lrucache = core.lrucache.new({ ttl = 300, count = 8 })
+
+-- the default timeout of lua-resty-http
+local REQUEST_TIMEOUT = 60
 
 local schema = {
     type = "object",
@@ -167,7 +172,7 @@ local function make_request_to_gcp(conf, secrets_id)
 end
 
 
-function _M.get(conf, key)
+function _M.get(conf, key, reads)
     core.log.info("fetching data from gcp for key: ", key)
 
     local idx = str_find(key, '/')
@@ -181,7 +186,8 @@ function _M.get(conf, key)
 
     core.log.info("main: ", main_key, sub_key and ", sub: " .. sub_key or "")
 
-    local res, err = make_request_to_gcp(conf, main_key)
+    local res, err = shared_read.read(reads, conf, main_key, REQUEST_TIMEOUT,
+                                      make_request_to_gcp, conf, main_key)
     if not res then
         return nil, "failed to retrtive data from gcp secret manager: " .. err
     end
@@ -190,9 +196,9 @@ function _M.get(conf, key)
         return res
     end
 
-    local data, err = core.json.decode(res)
-    if not data then
-        return nil, "failed to decode result, err: " .. err
+    local data, err = shared_read.decode_json(reads, res)
+    if type(data) ~= "table" then
+        return nil, "failed to decode result, err: " .. (err or "not a JSON object")
     end
 
     return data[sub_key]

@@ -277,10 +277,14 @@ deployment:
             admin_ssl_cert: '../t/certs/apisix_admin_ssl.crt'
             admin_ssl_cert_key: '../t/certs/apisix_admin_ssl.key'
 nginx_config:
+  http_admin_configuration_snippet: |
+    add_header X-Upstream-SNI \$ssl_server_name always;
   http:
+    access_log: logs/tls-upstream-test.log
     access_log_format: '\"\$upstream_scheme://\$upstream_host\" \$ssl_server_name'
 " > conf/config.yaml
 
+rm -f logs/tls-upstream-test.log
 make run
 sleep 2
 
@@ -288,21 +292,24 @@ admin_key=$(yq '.deployment.admin.admin_key[0].key' conf/config.yaml | sed 's/"/
 curl -k -i https://127.0.0.1:9180/apisix/admin/routes/1  -H "X-API-KEY: $admin_key" -X PUT -d \
     '{"uri":"/apisix/admin/routes/1", "upstream":{"nodes":{"localhost:9180":1},"scheme":"https","type":"roundrobin","pass_host":"node"}}'
 
-curl -i http://127.0.0.1:9080/apisix/admin/routes/1
+curl -sS -D output.log -o /dev/null http://127.0.0.1:9080/apisix/admin/routes/1
+if ! grep -iq '^X-Upstream-SNI: localhost[[:space:]]*$' output.log; then
+    echo "failed: the TLS upstream should receive localhost as SNI"
+    exit 1
+fi
 sleep 4
-tail -n 2 logs/access.log > output.log
 
 # APISIX
-if ! grep '"https://localhost:9180" -' output.log; then
+if ! grep '"https://localhost:9180" -' logs/tls-upstream-test.log; then
     echo "failed: should find upstream scheme"
-    cat output.log
+    cat logs/tls-upstream-test.log
     exit 1
 fi
 
 # admin
-if ! grep '"http://localhost:9180" localhost' output.log; then
-    echo "failed: should find upstream scheme"
-    cat output.log
+if ! grep -Eq '"GET /apisix/admin/routes/1 HTTP/[0-9.]+" 401 ' logs/tls-upstream-test.log; then
+    echo "failed: should find the proxied request in the admin access log"
+    cat logs/tls-upstream-test.log
     exit 1
 fi
 
@@ -345,4 +352,80 @@ if ! grep '127.0.0.1 UDP test_stream_access_log_format' output.log; then
     cat output.log
     exit 1
 fi
+make stop
 echo "passed: logs are being dumped for stream proxy"
+
+# check access_log if condition end-to-end
+
+git checkout conf/config.yaml
+
+echo '
+nginx_config:
+  http_configuration_snippet: |
+    map $uri $loggable {
+        /healthz 0;
+        default 1;
+    }
+  http:
+    access_log: logs/access_if.log
+    access_log_if: $loggable
+' > conf/config.yaml
+
+rm -f logs/access_if.log
+make init
+
+count_log_if=$(grep "access_log logs/access_if.log main buffer=16384 flush=3" conf/nginx.conf | grep -cF 'if=$loggable;' || true)
+if [ "$count_log_if" -ne 1 ]; then
+    echo "failed: access_log if condition is not rendered"
+    exit 1
+fi
+
+make run
+wait_for_tcp 127.0.0.1 9080
+curl -sS -o /dev/null http://127.0.0.1:9080/healthz
+curl -sS -o /dev/null http://127.0.0.1:9080/should-be-logged
+sleep 4
+make stop
+
+if grep -q "/healthz" logs/access_if.log; then
+    echo "failed: /healthz should not be logged when access_log_if evaluates to 0"
+    cat logs/access_if.log
+    exit 1
+fi
+
+if ! grep -q "/should-be-logged" logs/access_if.log; then
+    echo "failed: /should-be-logged should be logged when access_log_if evaluates to 1"
+    cat logs/access_if.log
+    exit 1
+fi
+
+rm -f logs/access_if.log
+echo "passed: access_log if condition works end-to-end"
+
+# check access_log if condition is not rendered by default
+
+git checkout conf/config.yaml
+
+make init
+
+count_no_log_if=$(grep "access_log logs/access.log main" conf/nginx.conf | grep -c "if=" || true)
+if [ "$count_no_log_if" -ne 0 ]; then
+    echo "failed: access_log if condition should not be rendered when it is not configured"
+    exit 1
+fi
+
+echo "passed: access_log if condition is not rendered when it is not configured"
+
+# check invalid access_log_if values
+
+for bad_val in '""' 'loggable' '"$loggable; access_log off"' '"$a $b"'; do
+    printf 'nginx_config:\n  http:\n    access_log_if: %s\n' "$bad_val" > conf/config.yaml
+
+    out=$(make init 2>&1 || true)
+    if ! echo "$out" | grep 'property "access_log_if" validation failed'; then
+        echo "failed: failed to reject invalid access_log_if (${bad_val})"
+        exit 1
+    fi
+done
+
+echo "passed: invalid access_log_if values are rejected"

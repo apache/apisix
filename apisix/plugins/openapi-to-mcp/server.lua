@@ -178,7 +178,7 @@ local function handle_tools_call(request, opts, tools)
     local arguments = type(params.arguments) == "table" and params.arguments or {}
     apply_defaults(tool.input_schema, arguments)
 
-    local ok, err = core.schema.check(tool.input_schema, arguments)
+    local ok, err = core.schema.check_data(tool.input_schema, arguments)
     if not ok then
         -- The MCP SDK embeds its validator's error array here. jsonschema words
         -- its failures differently, so only the prefix is reproduced; clients
@@ -187,7 +187,13 @@ local function handle_tools_call(request, opts, tools)
                           "Invalid arguments for tool " .. name .. ": " .. tostring(err))
     end
 
-    return jsonrpc.result(request.id, handler.call(tool, arguments, opts))
+    local result, call_err = handler.call(tool, arguments, opts)
+    if not result then
+        return tool_error(request.id, "MCP error -32602: Input validation error: " ..
+                          "Invalid arguments for tool " .. name .. ": " .. tostring(call_err))
+    end
+
+    return jsonrpc.result(request.id, result)
 end
 
 

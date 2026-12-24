@@ -173,10 +173,10 @@ Authorization: Basic aca_a
 --- error_code: 401
 --- response_body
 {"message":"Invalid authorization in request"}
---- grep_error_log eval
-qr/Failed to decode authentication header: aca_a/
---- grep_error_log_out
-Failed to decode authentication header: aca_a
+--- error_log
+Failed to decode authentication header
+--- no_error_log
+authentication header: aca_a
 
 
 
@@ -188,10 +188,10 @@ Authorization: Basic YmFy
 --- error_code: 401
 --- response_body
 {"message":"Invalid authorization in request"}
---- grep_error_log eval
-qr/Split authorization err: invalid decoded data: bar/
---- grep_error_log_out
-Split authorization err: invalid decoded data: bar
+--- error_log
+Split authorization err: invalid decoded data
+--- no_error_log
+invalid decoded data: bar
 
 
 
@@ -311,7 +311,7 @@ qr/\{"error_msg":"invalid plugins configuration: failed to check the configurati
 GET /t
 --- error_code: 400
 --- response_body
-{"error_msg":"invalid plugins configuration: invalid plugin conf \"blah\" for plugin [basic-auth]"}
+{"error_msg":"invalid plugins configuration: invalid plugin conf type string for plugin [basic-auth]"}
 
 
 

@@ -49,6 +49,12 @@ add_block_preprocessor(sub {
         location /hello-not-found {
             return 404;
         }
+
+        location /raw {
+            content_by_lua_block {
+                ngx.say(ngx.var.request_uri)
+            }
+        }
     }
 _EOC_
 
@@ -834,3 +840,82 @@ GET /t
 --- error_code: 400
 --- response_body eval
 qr/cache_zone invalid_disk_cache not found/
+
+
+
+=== TEST 32: request URIs that the upstream sees as different have their own cache entries
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+            local http = require("resty.http")
+
+            local code, body = t('/apisix/admin/routes/proxy-cache-raw', ngx.HTTP_PUT, [[{
+                "uri": "/raw*",
+                "plugins": {
+                    "proxy-cache": {
+                        "cache_zone": "disk_cache_one"
+                    }
+                },
+                "upstream": {
+                    "nodes": {
+                        "127.0.0.1:1986": 1
+                    },
+                    "type": "roundrobin"
+                }
+            }]])
+            if code >= 300 then
+                ngx.status = code
+                ngx.say(body)
+                return
+            end
+
+            local base = "http://127.0.0.1:" .. ngx.var.server_port
+            local function fetch(path, method)
+                local res, err = http.new():request_uri(base .. path, {method = method})
+                if not res then
+                    ngx.say("failed to request: ", err)
+                end
+                return res
+            end
+
+            local paths = {"/raw%3Fid=1", "/raw?id=1", "/raw%2Fa", "/raw//a", "/raw/%61", "/raw/a"}
+            -- the entries of an earlier run can still be on the disk
+            for _, path in ipairs(paths) do
+                fetch(path, "PURGE")
+            end
+
+            for _ = 1, 2 do
+                for _, path in ipairs(paths) do
+                    local res = fetch(path)
+                    ngx.print(res.headers["Apisix-Cache-Status"], " ", res.body)
+                end
+            end
+
+            ngx.say("PURGE /raw%2Fa ", fetch("/raw%2Fa", "PURGE").status)
+            for _, path in ipairs({"/raw%2Fa", "/raw/a"}) do
+                local res = fetch(path)
+                ngx.print(res.headers["Apisix-Cache-Status"], " ", res.body)
+            end
+        }
+    }
+--- request
+GET /t
+--- response_body
+MISS /raw%3Fid=1
+MISS /raw?id=1
+MISS /raw%2Fa
+MISS /raw//a
+MISS /raw/%61
+MISS /raw/a
+HIT /raw%3Fid=1
+HIT /raw?id=1
+HIT /raw%2Fa
+HIT /raw//a
+HIT /raw/%61
+HIT /raw/a
+PURGE /raw%2Fa 200
+MISS /raw%2Fa
+HIT /raw/a
+--- error_log
+proxy-cache cache key value:127.0.0.1/raw?id=1,

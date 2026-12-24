@@ -37,9 +37,9 @@ In cases where the client needs to access multiple APIs, this will significantly
 
 :::note
 
-The request headers in the user’s original request (except for headers starting with “Content-”, such as “Content-Type”) will be assigned to each request in the HTTP pipeline. Therefore, to the gateway, these HTTP pipeline requests sent to itself are no different from external requests initiated directly by users. They can only access pre-configured routes and will undergo a complete authentication process, so there are no security issues.
+Each pipeline request inherits headers from the outer request except for `Expect`, `Transfer-Encoding`, and headers starting with `Content-`, such as `Content-Type`. APISIX routes and authenticates each request individually.
 
-If the request headers of the original request conflict with those configured in the plugin, the request headers configured in the plugin will take precedence (except for the real_ip_header specified in the configuration file).
+If the request headers of the original request conflict with those configured in the plugin, the request headers configured in the plugin will take precedence (except for the real_ip_header specified in the configuration file). The HTTP client determines the framing of each item from its body. APISIX ignores `Content-Length`, `Transfer-Encoding`, and `Expect` supplied in batch or item headers. The outer request can still use `Expect: 100-continue`.
 
 :::
 
@@ -55,6 +55,8 @@ This plugin adds `/apisix/batch-requests` as an endpoint.
 
 You may need to use the [public-api](public-api.md) plugin to expose this endpoint.
 
+If you expose this endpoint to untrusted clients, protect its Route with an authentication Plugin and a rate limiting Plugin such as [limit-count](limit-count.md). Each pipeline item is routed like any other request, so an item addressed to the batch endpoint itself runs through that Route and its Plugins again.
+
 :::
 
 ## Enable Plugin
@@ -69,7 +71,7 @@ plugins:
 
 ## Configuration
 
-By default, the maximum body size that can be sent to `/apisix/batch-requests` and the maximum response body size for each pipeline request are both 1 MiB. The maximum total response body size for a pipeline is 10 MiB. You can change these global Plugin metadata settings through the endpoint `/apisix/admin/plugin_metadata/batch-requests`:
+By default, the maximum body size that can be sent to `/apisix/batch-requests` and the maximum response body size for each pipeline request are both 1 MiB. The maximum total response body size for a pipeline is 10 MiB. The headers and query strings of all requests in a pipeline can take up to 64 MiB in total. You can change these global Plugin metadata settings through the endpoint `/apisix/admin/plugin_metadata/batch-requests`:
 
 :::note
 You can fetch the `admin_key` from `config.yaml` and save to an environment variable with the following command:
@@ -97,8 +99,17 @@ These metadata settings are global and apply to every request handled by the `ba
 | ---------------------------- | ------- | -------- | -------- | ------------ | ------------------------------------------------------------------ |
 | max_body_size                | integer | True     | 1048576  | [1, ...]     | Maximum size of the request body in bytes.                         |
 | max_pipeline_items           | integer | True     | 1000     | [1, ...]     | Maximum number of requests allowed in a single pipeline.           |
+| max_request_header_size_total | integer | False   | 67108864 | [1, ...]     | Maximum total size in bytes of the headers and query strings of all requests in a single pipeline. See [Total size of headers and query strings](#total-size-of-headers-and-query-strings). |
 | max_response_body_size       | integer | False    | 1048576  | [1, ...]     | Maximum response body size in bytes for each pipeline request.     |
 | max_response_body_size_total | integer | False    | 10485760 | [1, ...]     | Maximum total response body size in bytes for a single pipeline.   |
+
+### Total size of headers and query strings
+
+APISIX applies the batch-level `headers` and `query`, and the headers inherited from the outer request, to every request in the pipeline. Their total size therefore grows with the number of requests.
+
+`max_request_header_size_total` limits the total size of the headers and query strings that all requests in the pipeline end up with, including the ones that a request sets itself. Each header or query parameter counts as the length of its name and value plus 4 bytes. If a batch request exceeds the limit, APISIX responds with `400` and does not send any of the requests in the pipeline.
+
+With the default NGINX settings, APISIX accepts at most about 33 KB of headers for each request and 1000 requests on a connection, so a batch request that APISIX can process completely stays below the default limit. If you raise the NGINX limits, for example `large_client_header_buffers` or `keepalive_requests`, you may also need to raise `max_request_header_size_total`.
 
 ## Request and response format
 

@@ -489,7 +489,113 @@ no matching AI protocol
 
 
 
-=== TEST 18: set route whose path is rewritten by proxy-rewrite before passthrough
+=== TEST 18: set wildcard route for passthrough path encoding
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+            local code, body = t('/apisix/admin/routes/1',
+                 ngx.HTTP_PUT,
+                 [[{
+                    "uri": "/v1/images/*",
+                    "plugins": {
+                        "ai-proxy": {
+                            "provider": "openai",
+                            "auth": {
+                                "header": {
+                                    "Authorization": "Bearer token"
+                                },
+                                "query": {
+                                    "akey": "secret"
+                                }
+                            },
+                            "override": {
+                                "endpoint": "http://127.0.0.1:6740"
+                            },
+                            "ssl_verify": false
+                        }
+                    }
+                }]]
+            )
+
+            if code >= 300 then
+                ngx.status = code
+            end
+            ngx.say(body)
+        }
+    }
+--- response_body
+passed
+
+
+
+=== TEST 19: encoded percent signs in the path stay encoded
+--- http_config
+    server {
+        listen 6740;
+        location / {
+            content_by_lua_block {
+                ngx.say("request_uri: ", ngx.var.request_uri)
+                ngx.say("x-foo: ", ngx.var.http_x_foo)
+            }
+        }
+    }
+--- request
+POST /v1/images/%252e%252e/files
+{"prompt":"x"}
+--- more_headers
+Content-Type: application/json
+--- response_body
+request_uri: /v1/images/%252e%252e/files?akey=secret
+x-foo: nil
+
+
+
+=== TEST 20: encoded query and fragment delimiters stay part of the path
+--- http_config
+    server {
+        listen 6740;
+        location / {
+            content_by_lua_block {
+                ngx.say("request_uri: ", ngx.var.request_uri)
+                ngx.say("x-foo: ", ngx.var.http_x_foo)
+            }
+        }
+    }
+--- request
+POST /v1/images/a%3Fakey=client%23b
+{"prompt":"x"}
+--- more_headers
+Content-Type: application/json
+--- response_body
+request_uri: /v1/images/a%3Fakey=client%23b?akey=secret
+x-foo: nil
+
+
+
+=== TEST 21: encoded spaces and line breaks stay encoded
+--- http_config
+    server {
+        listen 6740;
+        location / {
+            content_by_lua_block {
+                ngx.say("request_uri: ", ngx.var.request_uri)
+                ngx.say("x-foo: ", ngx.var.http_x_foo)
+            }
+        }
+    }
+--- request
+POST /v1/images/a%20HTTP/1.1%0D%0AX-Foo:%20bar
+{"prompt":"x"}
+--- more_headers
+Content-Type: application/json
+--- response_body
+request_uri: /v1/images/a%20HTTP/1.1%0D%0AX-Foo:%20bar?akey=secret
+x-foo: nil
+
+
+
+=== TEST 22: set route whose path is rewritten by proxy-rewrite before passthrough
 --- config
     location /t {
         content_by_lua_block {
@@ -529,7 +635,7 @@ passed
 
 
 
-=== TEST 19: passthrough forwards the path produced by proxy-rewrite
+=== TEST 23: passthrough forwards the path produced by proxy-rewrite
 --- request
 POST /llm/plugin_proxy_rewrite_args?name=foo
 {"prompt":"x"}
@@ -543,7 +649,7 @@ no matching AI protocol
 
 
 
-=== TEST 20: set route whose primary instance has its own path and falls back
+=== TEST 24: set route whose primary instance has its own path and falls back
 --- config
     location /t {
         content_by_lua_block {
@@ -590,7 +696,7 @@ passed
 
 
 
-=== TEST 21: the fallback instance receives the request path, not the primary's
+=== TEST 25: the fallback instance receives the request path, not the primary's
 --- http_config
     server {
         listen 6740;
@@ -616,7 +722,7 @@ primary instance received /primary-specific
 
 
 
-=== TEST 22: set route whose fallback instance has its own path
+=== TEST 26: set route whose fallback instance has its own path
 --- config
     location /t {
         content_by_lua_block {
@@ -663,7 +769,7 @@ passed
 
 
 
-=== TEST 23: each instance keeps its own path: request path first, endpoint path on fallback
+=== TEST 27: each instance keeps its own path: request path first, endpoint path on fallback
 --- http_config
     server {
         listen 6740;
@@ -686,3 +792,63 @@ uri: /plugin_proxy_rewrite_args
 name: foo
 --- error_log
 primary instance received /passthrough-request-path
+
+
+
+=== TEST 28: set route whose encoded path is rewritten by proxy-rewrite before passthrough
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+            local code, body = t('/apisix/admin/routes/1',
+                 ngx.HTTP_PUT,
+                 [[{
+                    "uri": "/llm/*",
+                    "plugins": {
+                        "proxy-rewrite": {
+                            "regex_uri": ["^/llm/(.*)", "/v1/$1"]
+                        },
+                        "ai-proxy": {
+                            "provider": "openai",
+                            "auth": {
+                                "header": {
+                                    "Authorization": "Bearer token"
+                                }
+                            },
+                            "override": {
+                                "endpoint": "http://127.0.0.1:6740"
+                            },
+                            "ssl_verify": false
+                        }
+                    }
+                }]]
+            )
+
+            if code >= 300 then
+                ngx.status = code
+            end
+            ngx.say(body)
+        }
+    }
+--- response_body
+passed
+
+
+
+=== TEST 29: the rewritten path is forwarded encoded once
+--- http_config
+    server {
+        listen 6740;
+        location / {
+            content_by_lua_block {
+                ngx.say("request_uri: ", ngx.var.request_uri)
+            }
+        }
+    }
+--- request
+POST /llm/a%20b%3Fc%252e
+{"prompt":"x"}
+--- more_headers
+Content-Type: application/json
+--- response_body
+request_uri: /v1/a%20b%3Fc%252e

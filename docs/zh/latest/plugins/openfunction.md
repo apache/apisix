@@ -33,6 +33,8 @@ description: 本文介绍了 API 网关 Apache APISIX 的 openfunction 插件的
 
 启用 `openfunction` 插件后，该插件会终止对已配置 URI 的请求，并代表客户端向 OpenFunction 的 function 发起一个新的请求，然后 `openfunction` 插件会将响应信息返回至客户端。
 
+该插件会先读完整个请求体再调用函数，因此不会转发 `Expect` 请求头。只对客户端连接有效的请求头（`Connection`、`Keep-Alive`、`Proxy-Connection`、`TE`、`Trailer`、`Transfer-Encoding`、`Upgrade` 和 `HTTP2-Settings`）也不会转发。函数返回的临时响应（`1xx`）会被跳过，只有最终响应会返回给客户端。如果函数返回 `101 Switching Protocols`，或者返回的临时响应超过 10 个，插件会返回 `502 Bad Gateway`。
+
 ## 属性
 
 | 名称                         | 类型    | 必选项 | 默认值  | 有效值       | 描述                                                         |
@@ -117,7 +119,7 @@ hello, test!
 
 ### 配置路径转发
 
-`OpenFunction` 插件还支持 URL 路径转发，同时将请求代理到上游的 OpenFunction API 端点。基本请求路径的扩展（如路由 `/hello/*` 中 `*` 的部分）会被添加到插件配置中指定的 `function_uri`。
+`OpenFunction` 插件还支持 URL 路径转发，同时将请求代理到上游的 OpenFunction API 端点。基本请求路径的扩展（如路由 `/hello/*` 中 `*` 的部分）会被添加到插件配置中指定的 `function_uri`。扩展部分在添加前会重新进行百分号编码，因此客户端编码发送的字符在转发给函数时仍保持编码。编码的斜杠（`%2F`）会以 `/` 发送，除非启用了 `match_uri_encoded_slash`。
 
 :::info 重要
 
