@@ -30,8 +30,8 @@ local pairs = pairs
 local _M = {}
 
 
-function _M.check_schema(plugins_conf, schema_type)
-    return check_schema(plugins_conf, schema_type, false)
+function _M.check_schema(plugins_conf, schema_type, is_global_rule)
+    return check_schema(plugins_conf, schema_type, false, is_global_rule)
 end
 
 
