@@ -51,7 +51,7 @@ _EOC_
 
     $block->set_value("extra_yaml_config", $extra_yaml_config);
 
-    if (!$block->request) {
+    if (!$block->request && !$block->raw_request) {
         $block->set_value("request", "GET /t");
     }
 
@@ -559,3 +559,105 @@ GET /hello
 headtail
 --- error_log eval
 qr/"upstream_latency":[3-9]\d\d\b/
+
+
+
+=== TEST 22: add route without upstream uri rewrite
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin")
+            local code, message = t.test('/apisix/admin/routes/1',
+                ngx.HTTP_PUT,
+                 [[{
+                    "uri": "/echo/*",
+                    "plugins": {
+                        "ext-plugin-post-resp": {}
+                    },
+                    "upstream": {
+                        "nodes": {"127.0.0.1:1990": 1},
+                        "type": "roundrobin"
+                    }
+                }]]
+            )
+            if code >= 300 then ngx.status = code end
+            ngx.say(message)
+        }
+    }
+--- response_body
+passed
+
+
+
+=== TEST 23: the decoded uri is encoded again in the upstream request line
+--- http_config
+    server {
+        listen 1990;
+
+        location / {
+            content_by_lua_block {
+                ngx.req.read_body()
+                local headers = ngx.req.get_headers()
+                ngx.say("request_uri: ", ngx.var.request_uri)
+                ngx.say("transfer-encoding: ", tostring(headers["transfer-encoding"]))
+                ngx.say("te: ", tostring(headers["te"]))
+                ngx.say("connection: ", tostring(headers["connection"]))
+                ngx.say("body: ", ngx.req.get_body_data() == "0\r\n\r\nGET /smuggled HTTP/1.1\r\n"
+                                                             .. "Host: localhost\r\n\r\n")
+            }
+        }
+
+        location /smuggled {
+            content_by_lua_block {
+                ngx.log(ngx.ERR, "unexpected request: ", ngx.var.request_uri)
+                ngx.say("unexpected request")
+            }
+        }
+    }
+--- request
+GET /echo/%252e%252e/smuggled?a=b
+--- response_body
+request_uri: /echo/%252e%252e/smuggled?a=b
+transfer-encoding: nil
+te: nil
+connection: close
+body: false
+
+
+
+=== TEST 24: chunked request body is sent with its own framing
+--- http_config
+    server {
+        listen 1990;
+
+        location / {
+            content_by_lua_block {
+                ngx.req.read_body()
+                local headers = ngx.req.get_headers()
+                ngx.say("request_uri: ", ngx.var.request_uri)
+                ngx.say("transfer-encoding: ", tostring(headers["transfer-encoding"]))
+                ngx.say("te: ", tostring(headers["te"]))
+                ngx.say("connection: ", tostring(headers["connection"]))
+                ngx.say("body: ", ngx.req.get_body_data() == "0\r\n\r\nGET /smuggled HTTP/1.1\r\n"
+                                                             .. "Host: localhost\r\n\r\n")
+            }
+        }
+
+        location /smuggled {
+            content_by_lua_block {
+                ngx.log(ngx.ERR, "unexpected request: ", ngx.var.request_uri)
+                ngx.say("unexpected request")
+            }
+        }
+    }
+--- raw_request eval
+my $body = "0\r\n\r\nGET /smuggled HTTP/1.1\r\nHost: localhost\r\n\r\n";
+"POST /echo/x HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\nTE: trailers\r\n"
+. "Connection: close\r\n\r\n"
+. sprintf("%x\r\n", length($body)) . $body . "\r\n0\r\n\r\n"
+--- response_body
+request_uri: /echo/x
+transfer-encoding: nil
+te: nil
+connection: close
+body: true
