@@ -34,6 +34,7 @@ local type = type
 local tostring = tostring
 local ngx_var = ngx.var
 local ngx_md5 = ngx.md5
+local ngx_decode_base64 = ngx.decode_base64
 
 local plugin_name = "graphql-proxy-cache"
 
@@ -195,6 +196,80 @@ local function graphql_cache_conf(ctx, conf)
 end
 
 
+local function bypass_cache(ctx)
+    ctx.var.upstream_cache_bypass = "1"
+    ctx.var.upstream_no_cache = "1"
+    core.response.set_header("Apisix-Cache-Status", "BYPASS")
+end
+
+
+-- Whether the upstream may execute something other than the document checked here:
+-- some GraphQL servers prefer the `query` argument in the URL to the body of a POST
+-- request, use the last one of several `query` arguments, or read the body of a GET
+-- request.
+local function is_ambiguous_request(ctx, method, max_size)
+    local query = core.request.get_uri_args(ctx)[GRAPHQL_REQ_QUERY]
+    if method == "POST" then
+        return query ~= nil
+    end
+
+    if type(query) == "table" then
+        return true
+    end
+
+    -- an error means that there is a body, e.g. one that exceeds max_size
+    local body, err = core.request.get_body(max_size, ctx)
+    return body ~= nil or err ~= nil
+end
+
+
+-- openid-connect passes the claims of the user on as base64 encoded JSON. The order of the
+-- keys is not the same in every worker, so bring them into a fixed order.
+local function canonical_claims(value)
+    local claims = value and core.json.decode(ngx_decode_base64(value) or "")
+    if type(claims) == "table" then
+        -- the encoder raises an error when the nesting is too deep
+        local ok, json = pcall(core.json.canonical_encode, claims)
+        if ok then
+            return json
+        end
+    end
+
+    return value or ""
+end
+
+
+-- Append what identifies the user. The Consumer alone is not enough: most plugins that
+-- delegate the authentication do not attach one, the upstream may check the credential
+-- on its own, and one Consumer can stand for many users.
+local function append_identity(parts, ctx)
+    -- hmac-auth signs every request, so its Authorization header never repeats. Once the
+    -- signature is verified, the key ID stands for the header, unless another plugin has
+    -- replaced it.
+    local authorization = ctx.var.http_authorization or ""
+    local hmac_key_id = core.table.try_read_attr(ctx, "consumer", "auth_conf", "key_id")
+    if hmac_key_id and core.string.has_prefix(authorization, "Signature") then
+        authorization = hmac_key_id
+    end
+
+    core.table.insert_tail(parts,
+        ctx.consumer_name or "",
+        core.table.try_read_attr(ctx, "consumer", "credential_id") or "",
+        ctx.external_user and core.json.canonical_encode(ctx.external_user) or "",
+        authorization,
+        ctx.var.http_proxy_authorization or "",
+        ctx.var.http_cookie or "",
+        -- wolf-rbac reads the token of the user from this header
+        ctx.var.http_x_rbac_token or "",
+        -- openid-connect passes the user to the upstream in these headers
+        ctx.var.http_x_access_token or "",
+        ctx.var.http_x_raw_id_token or "",
+        ctx.var.http_x_refresh_token or "",
+        canonical_claims(ctx.var.http_x_id_token),
+        canonical_claims(ctx.var.http_x_userinfo))
+end
+
+
 function _M.access(conf, ctx)
     local method = core.request.get_method()
     -- TODO: support PURGE method
@@ -235,37 +310,50 @@ function _M.access(conf, ctx)
     for i = 1, n do
         if res.definitions[i].operation == "mutation" then
             -- mutation operations are not cached
-            ctx.var.upstream_cache_bypass = "1"
-            ctx.var.upstream_no_cache = "1"
-            core.response.set_header("Apisix-Cache-Status", "BYPASS")
-            return
+            return bypass_cache(ctx)
         end
+    end
+
+    if is_ambiguous_request(ctx, method, max_size) then
+        return bypass_cache(ctx)
     end
 
     core.log.debug("graphql-proxy-cache plugin access phase, body_size: ", #body)
 
-    -- Bind the cache key to the route/service/host so two routes that share
-    -- the same plugin config and receive the same query body do not collide.
-    -- When consumer_isolation is on (default), prepend the authenticated
-    -- identity so each consumer gets its own cache namespace. The control
-    -- character separator is outside the charset permitted by the consumer
-    -- username schema, keeping the components unambiguous.
-    local route_id   = ctx.var.route_id   or ""
-    local service_id = ctx.var.service_id or ""
-    local host       = ctx.var.host       or ""
-
-    local identity = ""
-    if conf.consumer_isolation then
-        identity = ctx.consumer_name
-        if not identity or identity == "" then
-            identity = ctx.var.remote_user or ""
-        end
+    -- use the path as the client sent it, ctx.var.uri is already decoded
+    local path = ctx.var.real_request_uri
+    local pos = core.string.find(path, "?")
+    if pos then
+        path = core.string.sub(path, 1, pos - 1)
     end
 
-    local conf_version = apisix_plugin.conf_version(conf)
-    local value = ngx_md5(conf_version .. "\1" .. host .. "\1"
-                          .. route_id .. "\1" .. service_id .. "\1"
-                          .. identity .. "\1" .. body)
+    -- The cache key covers what the response can depend on. It is bound to the
+    -- route/service/host so two routes that share the same plugin config and receive the
+    -- same request do not collide. When consumer_isolation is on (default), it is bound to
+    -- the user as well.
+    local parts = {
+        apisix_plugin.conf_version(conf),
+        ctx.var.host or "",
+        ctx.var.route_id or "",
+        ctx.var.service_id or "",
+        method,
+        path,
+        ctx.var.args or "",
+        -- The rewritten URI, which can be built from any part of the request. ctx.var would
+        -- keep the current value even if another plugin changes the variable afterwards.
+        ngx_var.upstream_uri or "",
+        body,
+    }
+    if conf.consumer_isolation then
+        append_identity(parts, ctx)
+    end
+
+    -- digest every part on its own, so that the content of one part can't be taken for
+    -- the content of another
+    for i = 1, #parts do
+        parts[i] = ngx_md5(parts[i])
+    end
+    local value = ngx_md5(core.table.concat(parts))
     ctx.var.upstream_cache_key = value
 
     core.response.set_header("APISIX-Cache-Key", value)
