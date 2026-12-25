@@ -1076,6 +1076,8 @@ function _M.http_access_phase()
         api_ctx.var.uri = normalized_uri
         -- kept for path based authz plugins to check this form too
         api_ctx.encoded_slash_uri = match_uri
+        api_ctx.encoded_slash_request_uri = match_uri .. api_ctx.var.is_args
+                                            .. (api_ctx.var.args or "")
     else
         router.router_http.match(api_ctx)
     end

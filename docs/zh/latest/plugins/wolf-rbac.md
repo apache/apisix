@@ -32,6 +32,8 @@ description: 本文介绍了关于 Apache APISIX `wolf-rbac` 插件的基本信�
 
 `wolf-rbac` 插件为 [role-based access control](https://en.wikipedia.org/wiki/Role-based_access_control) 系统提供了添加 [wolf](https://github.com/iGeeky/wolf) 到 Route 或 Service 的功能。此插件需要与 [Consumer](../terminology/consumer.md) 一起使用。
 
+当启用 `match_uri_encoded_slash` 且请求路径包含编码斜杠（`%2F`）时，插件会同时检查解码后的 URI 和保留 `%2F` 的 URI 的权限，后者是匹配 Route 时使用、并由上游收到的形式。只有两次检查都通过时，请求才会被放行。
+
 ## 属性
 
 ### Consumer

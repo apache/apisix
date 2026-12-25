@@ -99,6 +99,8 @@ import TabItem from '@theme/TabItem';
 - `var` 包含请求连接的基本信息（IP、端口、请求时间戳等）。
 - `route`、`service` 和 `consumer` 包含与 APISIX 中存储的相同数据，仅在这些对象上配置了 `opa` 插件时才会发送。
 
+当启用 `match_uri_encoded_slash` 且请求路径包含编码斜杠（`%2F`）时，插件会查询 OPA 两次：一次在 `request.path` 中使用解码后的 URI，一次使用保留 `%2F` 的 URI，后者是匹配 Route 时使用、并由上游收到的形式。只有两次决策都允许时，请求才会被放行。`send_headers_upstream` 使用第二次决策返回的请求头。
+
 ### OPA 向 APISIX 返回数据
 
 下述示例展示了 OPA 服务对 APISIX 的响应数据格式：
