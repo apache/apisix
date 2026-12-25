@@ -362,10 +362,10 @@ function _M.rewrite(conf, ctx)
     -- Strip the client-supplied identity headers before any auth work: only
     -- attach_consumer() may set them, and with consumer_required=false it
     -- never runs, so an inbound value would otherwise pass through untouched.
-    core.request.set_header(ctx, "X-Authenticated-Groups", nil)
-    core.request.set_header(ctx, "X-Consumer-Username", nil)
-    core.request.set_header(ctx, "X-Credential-Identifier", nil)
-    core.request.set_header(ctx, "X-Consumer-Custom-ID", nil)
+    core.request.clear_header(ctx, "X-Authenticated-Groups")
+    core.request.clear_header(ctx, "X-Consumer-Username")
+    core.request.clear_header(ctx, "X-Credential-Identifier")
+    core.request.clear_header(ctx, "X-Consumer-Custom-ID")
 
     -- Both fields are guaranteed non-empty: parse_credential_header rejects
     -- an empty username or password as an unusable credential.

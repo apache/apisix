@@ -82,3 +82,14 @@ X-Foo: client-value
 --- error_code: 200
 --- response_body_unlike eval
 qr/x-foo/
+
+
+
+=== TEST 3: other spellings of a send_headers_upstream entry are cleared too
+--- request
+GET /echo
+--- more_headers
+X_Foo: client-value
+--- error_code: 200
+--- response_body_unlike eval
+qr/client-value/

@@ -716,3 +716,95 @@ add: set, added set, added set, added set, added set, added
 clear: nil nil nil nil nil
 write: written written written written written
 rewrite: rewritten rewritten rewritten rewritten rewritten
+
+
+
+=== TEST 24: clear_header invalidates ctx.var for every removed spelling
+--- config
+    location /t {
+        content_by_lua_block {
+            local core = require("apisix.core")
+            ngx.ctx.api_ctx = {}
+            local ctx = ngx.ctx.api_ctx
+            core.ctx.set_vars_meta(ctx)
+
+            ngx.say("before: ", ctx.var.http_x_user_id, " ", ctx.var["http_X-User-ID"])
+            core.request.clear_header(ctx, "X-User-ID")
+            ngx.say("after: ", ctx.var.http_x_user_id, " ", ctx.var["http_X-User-ID"])
+        }
+    }
+--- more_headers
+x_user_id: injected
+--- response_body
+before: injected injected
+after: nil nil
+
+
+
+=== TEST 25: clear_header removes a spelling added after an earlier call
+--- config
+    location /t {
+        content_by_lua_block {
+            local core = require("apisix.core")
+            ngx.ctx.api_ctx = {}
+            local ctx = ngx.ctx.api_ctx
+            core.ctx.set_vars_meta(ctx)
+
+            core.request.clear_header(ctx, "X-User-ID")
+            local headers = ngx.req.get_headers()
+            ngx.say("client: ", headers["x-user-id"], " ", headers["x_user_id"],
+                    " ", headers["x-user_id"])
+
+            core.request.set_header(ctx, "X_User_ID", "added")
+            ngx.say("added: ", ngx.req.get_headers()["x_user_id"])
+            core.request.clear_header(ctx, "X-User-ID")
+            ngx.say("cleared: ", ngx.req.get_headers()["x_user_id"])
+            ngx.say("other: ", ngx.req.get_headers()["x_user"])
+        }
+    }
+--- more_headers
+X-User-ID: injected
+X_User_ID: injected
+X-User_ID: injected
+X_User: kept
+--- response_body
+client: nil nil nil
+added: added
+cleared: nil
+other: kept
+
+
+
+=== TEST 26: clear_header leaves the kept exact spellings in place
+--- config
+    location /t {
+        content_by_lua_block {
+            local core = require("apisix.core")
+            ngx.ctx.api_ctx = {}
+            local ctx = ngx.ctx.api_ctx
+            core.ctx.set_vars_meta(ctx)
+
+            local function show(step)
+                local names = {}
+                for name, value in pairs(ngx.req.get_headers(0)) do
+                    if name:find("user", 1, true) then
+                        table.insert(names, name .. "=" .. value)
+                    end
+                end
+                table.sort(names)
+                ngx.say(step, ": ", #names > 0 and table.concat(names, " ") or "none")
+            end
+
+            core.request.clear_header(ctx, "X_User_ID", {["x-user-id"] = true})
+            show("keep dash")
+            core.request.clear_header(ctx, "X-User-ID", {["x_user_id"] = true})
+            show("keep underscore")
+        }
+    }
+--- more_headers
+X-User-ID: winner
+X_User_ID: client
+X-User_ID: client
+--- response_body
+keep dash: x-user-id=winner
+keep underscore: none

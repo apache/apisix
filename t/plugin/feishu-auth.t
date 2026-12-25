@@ -685,6 +685,41 @@ passed
             assert(res4.body == "none\n",
                 "forged X-Userinfo must not reach upstream, got: " .. (res4.body or "nil"))
 
+            -- other spellings of X-Userinfo must not reach the upstream either
+            local code5 = t('/apisix/admin/routes/4',
+                ngx.HTTP_PUT,
+                [[{
+                    "methods": ["GET"],
+                    "upstream": {
+                        "nodes": {"127.0.0.1:1980": 1},
+                        "type": "roundrobin"
+                    },
+                    "plugins": {
+                        "feishu-auth": {
+                            "app_id": "123",
+                            "app_secret": "456",
+                            "secret": "my-secret-xyz",
+                            "auth_redirect_uri": "https://example.com",
+                            "access_token_url": "http://127.0.0.1:1980/token",
+                            "userinfo_url": "http://127.0.0.1:1980/userinfo",
+                            "redirect_uri": "/echo",
+                            "set_userinfo_header": false
+                        }
+                    },
+                    "uri": "/print_request_received"
+                }]]
+            )
+            assert(code5 <= 201, "setup print route failed: " .. tostring(code5))
+
+            local res5, err5 = httpc:request_uri("http://127.0.0.1:" .. ngx.var.server_port .. "/print_request_received", {
+                method = "GET",
+                headers = {["Cookie"] = cookie, ["X_Userinfo"] = forged},
+            })
+            assert(res5, err5)
+            assert(res5.status == 200, "expected 200 on print route, got " .. res5.status)
+            assert(not res5.body:find("userinfo", 1, true),
+                "forged X_Userinfo must not reach upstream, got: " .. res5.body)
+
             ngx.say("passed")
         }
     }

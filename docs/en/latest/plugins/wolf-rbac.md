@@ -46,7 +46,7 @@ The `wolf-rbac` Plugin provides a [role-based access control](https://en.wikiped
 
 | Name | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
-| header_prefix | string | False | "X-" | Prefix for the identity headers. After authentication is successful, three headers will be added to the request header (for backend) and response header (for frontend) namely: `{prefix}UserId`, `{prefix}Username`, and `{prefix}Nickname`. Client-supplied headers with these names are removed before authentication. |
+| header_prefix | string | False | "X-" | Prefix for the identity headers. After authentication is successful, three headers will be added to the request header (for backend) and response header (for frontend) namely: `{prefix}UserId`, `{prefix}Username`, and `{prefix}Nickname`. Client-supplied headers with these names are removed before authentication, including spellings that differ only in letter case or in `-` versus `_`. |
 
 ## API
 

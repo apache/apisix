@@ -71,7 +71,7 @@ function _M.check_schema(conf)
 end
 
 
--- match set_header: case folds, separators stay distinct
+-- exact spelling with case folded, as clear_header compares kept names
 local function header_key(name)
     return str_lower(name)
 end
@@ -125,9 +125,9 @@ function _M.rewrite(conf, ctx)
     for _, name in ipairs(consumer.attach_headers) do
         if ctx.consumer then
             keep[header_key(name)] = true
-        elseif not keep[header_key(name)] then
+        else
             -- no consumer was attached, so any value came from the client
-            core.request.set_header(ctx, name, nil)
+            core.request.clear_header(ctx, name, keep)
         end
     end
 
@@ -137,9 +137,7 @@ function _M.rewrite(conf, ctx)
             local auth = plugin.get(auth_plugin_name)
             if not ran[auth_plugin_conf] and auth.auth_headers then
                 for _, name in ipairs(auth.auth_headers(auth_plugin_conf)) do
-                    if not keep[header_key(name)] then
-                        core.request.set_header(ctx, name, nil)
-                    end
+                    core.request.clear_header(ctx, name, keep)
                 end
             end
         end

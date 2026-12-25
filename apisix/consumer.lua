@@ -205,6 +205,10 @@ function _M.attach_consumer(ctx, consumer, conf)
     ctx.consumer_group_id = consumer.group_id
     ctx.consumer_ver = conf.conf_version
 
+    core.request.clear_header(ctx, "X-Consumer-Username")
+    core.request.clear_header(ctx, "X-Credential-Identifier")
+    core.request.clear_header(ctx, "X-Consumer-Custom-ID")
+
     core.request.set_header(ctx, "X-Consumer-Username", consumer.username)
     core.request.set_header(ctx, "X-Credential-Identifier", consumer.credential_id)
     core.request.set_header(ctx, "X-Consumer-Custom-ID", consumer.custom_id)
