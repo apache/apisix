@@ -39,6 +39,8 @@ Route（也称为路由）是 APISIX 中最基础和最核心的资源对象，A
 - 插件配置：你可以根据业务需求，在路由中配置相应的插件来实现功能。详细信息请参考 [Plugin](./plugin.md) 和 [plugin-config](./plugin-config.md)。
 - 上游信息：路由会根据配置的负载均衡信息，将请求按照规则转发至相应的上游。详细信息请参考 [Upstream](./upstream.md)。
 
+有关完全匹配、前缀匹配、路由匹配优先级以及如何使用 NGINX 变量过滤请求的示例，请参阅[使用 Radixtree 匹配和过滤路由](../router-radixtree.md)。
+
 下图示例是一些 Route 规则的实例，当某些属性值相同时，图中用相同颜色标识。
 
 ![路由示例](../../../assets/images/routes-example.png)
