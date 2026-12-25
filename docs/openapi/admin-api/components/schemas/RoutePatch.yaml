@@ -405,6 +405,12 @@ properties:
                           type: string
                         description: Kubernetes service-discovery cluster IDs.
                       - type: "null"
+                  metadata:
+                    description: only use the discovered nodes whose metadata contains all of these key/value pairs
+                    minProperties: 1
+                    additionalProperties:
+                      type: string
+                    type: object
               - type: "null"
           name:
             anyOf:
