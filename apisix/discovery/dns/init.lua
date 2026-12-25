@@ -74,6 +74,7 @@ function _M.init_worker()
         resolvConf = resolv_conf,
         nameservers = servers,
         order = order,
+        validTtl = core.table.try_read_attr(local_conf, "apisix", "dns_resolver_valid"),
     }
 
     local client, err = core.dns_client.new(opts)
