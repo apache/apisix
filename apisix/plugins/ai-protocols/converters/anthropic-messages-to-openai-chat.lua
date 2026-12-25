@@ -698,9 +698,9 @@ function _M.convert_response(res_body, ctx)
         local err_obj = res_body.error
         local err_type = "api_error"
         if type(err_obj) == "table" then
-            if err_obj.type then
+            if type(err_obj.type) == "string" then
                 err_type = err_obj.type
-            elseif err_obj.code then
+            elseif type(err_obj.code) == "string" then
                 err_type = err_obj.code
             end
         end
@@ -1047,6 +1047,17 @@ function _M.convert_sse_events(parsed, ctx, state)
     -- Pass-through ping events to keep long-lived connections alive
     if parsed.type == "ping" then
         return { make_sse_event("ping", { type = "ping" }) }
+    end
+
+    -- Once the upstream has reported an error, a trailing usage chunk or [DONE]
+    -- must not finish the message.
+    if state.is_failed then
+        return nil
+    end
+
+    if openai_chat.is_error_event(nil, parsed.data) then
+        state.is_failed = true
+        return { make_sse_event("error", _M.convert_response(parsed.data, ctx)) }
     end
 
     if parsed.type == "done" then
