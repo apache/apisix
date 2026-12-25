@@ -19,11 +19,19 @@ local secret         = require("apisix.secret")
 local data_encryption = core.data_encryption
 local ngx_ssl        = require("ngx.ssl")
 local ngx_ssl_client = require("ngx.ssl.clienthello")
+local ffi = require("ffi")
+local C = ffi.C
 
 local str_lower = string.lower
 local str_byte = string.byte
 local ngx_sub = ngx.re.sub
+local sha1_bin = ngx.sha1_bin
 local ngx_var = ngx.var
+
+ffi.cdef[[
+int SSL_set_session_id_context(void *ssl, const unsigned char *sid_ctx,
+                               unsigned int sid_ctx_len);
+]]
 
 local cert_cache = core.lrucache.new {
     ttl = 3600, count = 1024,
@@ -80,6 +88,34 @@ function _M.set_protocols_by_clienthello(ssl_protocols)
     if ssl_protocols then
        return ngx_ssl_client.set_protocols(ssl_protocols)
     end
+    return true
+end
+
+
+-- A session only resumes in the context it was created in. Tie the context to
+-- the client CA, so any other session gets a full handshake.
+function _M.set_session_context(ssl_value)
+    if not ssl_value.client or not ngx_ssl.get_req_ssl_pointer then
+        return true
+    end
+
+    local resolved, err = secret.fetch_ssl_secrets(ssl_value)
+    if not resolved then
+        return nil, err
+    end
+
+    local ssl
+    ssl, err = ngx_ssl.get_req_ssl_pointer()
+    if not ssl then
+        return nil, err
+    end
+
+    local client = resolved.client
+    local sid_ctx = sha1_bin((client.depth or "") .. "#" .. client.ca)
+    if C.SSL_set_session_id_context(ssl, sid_ctx, #sid_ctx) ~= 1 then
+        return nil, "SSL_set_session_id_context failed"
+    end
+
     return true
 end
 

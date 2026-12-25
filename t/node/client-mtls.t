@@ -586,16 +586,18 @@ qr/200 OK/
 
 
 
-=== TEST 18: request test.com with saved tls session
+=== TEST 18: the saved tls session is not resumed on test.com
 --- max_size: 1048576
 --- exec
 echo "GET /hello HTTP/1.1\r\nHost: test.com\r\n" | \
     openssl s_client -ign_eof -connect 127.0.0.1:1994 -servername test.com \
-    -sess_in session.dat
---- response_body eval
-qr/400 Bad Request/
+    -sess_in session.dat 2>&1 || true
+--- response_body_like eval
+qr/certificate required/
+--- response_body_unlike eval
+qr/Reused, TLSv|HTTP\/1\.1/
 --- error_log
-sni in client hello mismatch hostname of ssl session, sni: test.com, hostname: localhost
+peer did not return a certificate
 
 
 
@@ -943,7 +945,7 @@ qr/200 OK/
 
 
 
-=== TEST 31: reuse the session without sni on test.com, no client certificate
+=== TEST 31: the session without sni is not resumed on test.com, no client certificate
 --- yaml_config
 apisix:
   node_listen: 1984
@@ -953,11 +955,13 @@ apisix:
 --- exec
 echo "GET /hello HTTP/1.1\r\nHost: test.com\r\n" | \
     openssl s_client -ign_eof -tls1_3 -connect 127.0.0.1:1994 -servername test.com \
-    -sess_in session_no_sni.dat
---- response_body eval
-qr/Reused, TLSv1\.3.*400 Bad Request/s
+    -sess_in session_no_sni.dat 2>&1 || true
+--- response_body_like eval
+qr/certificate required/
+--- response_body_unlike eval
+qr/Reused, TLSv|HTTP\/1\.1/
 --- error_log
-client certificate was not present
+peer did not return a certificate
 
 
 
@@ -1071,3 +1075,145 @@ echo "GET /hello HTTP/1.1\r\nHost: localhost\r\n" | \
 qr/Reused, TLSv1\.3.*400 Bad Request/s
 --- error_log
 client certificate was not present
+
+
+
+=== TEST 38: set verification (fallback sni and test.com, both have mTLS with different CA)
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin")
+            local json = require("toolkit.json")
+            local ssl_cert = t.read_file("t/certs/mtls_client.crt")
+            local ssl_key = t.read_file("t/certs/mtls_client.key")
+            local ssls = {
+                {sni = "localhost", ca = t.read_file("t/certs/mtls_ca.crt")},
+                {sni = "test.com", ca = t.read_file("t/certs/apisix.crt")},
+            }
+            for id, ssl in ipairs(ssls) do
+                local code, body = t.test('/apisix/admin/ssls/' .. id,
+                    ngx.HTTP_PUT,
+                    json.encode({
+                        cert = ssl_cert,
+                        key = ssl_key,
+                        sni = ssl.sni,
+                        client = {ca = ssl.ca, depth = 2},
+                    })
+                )
+                if code >= 300 then
+                    ngx.status = code
+                    ngx.say(body)
+                    return
+                end
+            end
+            ngx.say("done")
+        }
+    }
+--- request
+GET /t
+--- response_body
+done
+
+
+
+=== TEST 39: request without sni with client certificate and save tls session to reuse
+--- yaml_config
+apisix:
+  node_listen: 1984
+  ssl:
+    fallback_sni: "localhost"
+--- max_size: 1048576
+--- exec
+echo "GET /hello HTTP/1.1\r\nHost: localhost\r\n" | \
+    timeout 1 openssl s_client -ign_eof -tls1_3 -connect 127.0.0.1:1994 -noservername \
+    -cert t/certs/mtls_client.crt -key t/certs/mtls_client.key \
+    -sess_out session_no_sni_mtls.dat || true
+--- response_body eval
+qr/200 OK/
+
+
+
+=== TEST 40: the session is not resumed on test.com, which has another client CA
+--- yaml_config
+apisix:
+  node_listen: 1984
+  ssl:
+    fallback_sni: "localhost"
+--- max_size: 1048576
+--- exec
+echo "GET /hello HTTP/1.1\r\nHost: test.com\r\n" | \
+    openssl s_client -ign_eof -tls1_3 -connect 127.0.0.1:1994 -servername test.com \
+    -sess_in session_no_sni_mtls.dat 2>&1 || true
+--- response_body_like eval
+qr/certificate required/
+--- response_body_unlike eval
+qr/Reused, TLSv|HTTP\/1\.1/
+--- error_log
+peer did not return a certificate
+
+
+
+=== TEST 41: the session is still resumed without sni
+--- yaml_config
+apisix:
+  node_listen: 1984
+  ssl:
+    fallback_sni: "localhost"
+--- max_size: 1048576
+--- exec
+echo "GET /hello HTTP/1.1\r\nHost: localhost\r\n" | \
+    timeout 1 openssl s_client -ign_eof -tls1_3 -connect 127.0.0.1:1994 -noservername \
+    -sess_in session_no_sni_mtls.dat || true
+--- response_body eval
+qr/Reused, TLSv1\.3.*200 OK/s
+
+
+
+=== TEST 42: a session is not resumed after the client CA is replaced
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin")
+            local json = require("toolkit.json")
+            local shell = require("resty.shell")
+
+            local function handshake(opts)
+                local cmd = [[printf 'GET /hello HTTP/1.1\r\nHost: localhost\r\n\r\n' | ]]
+                    .. [[timeout 1 openssl s_client -ign_eof -tls1_3 ]]
+                    .. [[-connect 127.0.0.1:1994 -servername localhost ]] .. opts .. " 2>&1"
+                local _, out = shell.run(cmd, nil, 5000, 1048576)
+                out = out or ""
+                ngx.say(out:match("(%a+), TLSv1%.3") or "none", " ",
+                        out:match("HTTP/1%.1 (%d+)") or "refused")
+            end
+
+            handshake("-cert t/certs/mtls_client.crt -key t/certs/mtls_client.key "
+                      .. "-sess_out session_ca.dat")
+            handshake("-sess_in session_ca.dat")
+
+            local code, body = t.test('/apisix/admin/ssls/1',
+                ngx.HTTP_PUT,
+                json.encode({
+                    cert = t.read_file("t/certs/mtls_client.crt"),
+                    key = t.read_file("t/certs/mtls_client.key"),
+                    sni = "localhost",
+                    client = {ca = t.read_file("t/certs/apisix.crt"), depth = 2},
+                })
+            )
+            if code >= 300 then
+                ngx.status = code
+                ngx.say(body)
+                return
+            end
+            ngx.sleep(1)
+
+            handshake("-sess_in session_ca.dat")
+        }
+    }
+--- request
+GET /t
+--- timeout: 10
+--- response_body
+New 200
+Reused 200
+New refused
