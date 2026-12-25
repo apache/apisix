@@ -1218,6 +1218,18 @@ end
 
 function _M.disable_proxy_buffering_access_phase()
     ngx.ctx = fetch_ctx()
+
+    local api_ctx = ngx.ctx.api_ctx
+    local up_conf = api_ctx and api_ctx.upstream_conf
+    if not up_conf or up_conf.scheme ~= "https" or not up_conf.tls then
+        return
+    end
+
+    local code, err = apisix_upstream.set_http_upstream_tls(api_ctx, up_conf)
+    if code then
+        core.log.error("failed to set upstream TLS: ", err)
+        return core.response.exit(code)
+    end
 end
 
 
