@@ -36,6 +36,8 @@ A Route mainly consists of three parts:
 2. Plugin configuration (current-limit, rate-limit)
 3. Upstream information
 
+See [Route Matching and Filtering with Radixtree](../router-radixtree.md) for examples of exact and prefix matches, how APISIX chooses between matching routes, and how to filter requests using NGINX variables.
+
 The image below shows some example Route rules. Note that the values are of the same color if they are identical.
 
 ![routes-example](../../../assets/images/routes-example.png)

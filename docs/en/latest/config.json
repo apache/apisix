@@ -58,6 +58,7 @@
         "terminology/plugin-metadata",
         "terminology/route",
         "terminology/router",
+        "router-radixtree",
         "terminology/script",
         "terminology/service",
         "terminology/upstream",
@@ -378,10 +379,6 @@
             "xrpc/redis",
             "xrpc"
           ]
-        },
-        {
-          "type": "doc",
-          "id": "router-radixtree"
         },
         {
           "type": "doc",

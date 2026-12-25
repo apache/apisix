@@ -48,6 +48,7 @@
         "terminology/plugin-metadata",
         "terminology/route",
         "terminology/router",
+        "router-radixtree",
         "terminology/script",
         "terminology/service",
         "terminology/upstream",
@@ -327,10 +328,6 @@
             "discovery/control-plane-service-discovery",
             "discovery/kubernetes"
           ]
-        },
-        {
-          "type": "doc",
-          "id": "router-radixtree"
         },
         {
           "type": "doc",
