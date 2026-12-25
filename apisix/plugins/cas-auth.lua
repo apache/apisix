@@ -17,15 +17,19 @@
 local core = require("apisix.core")
 local http = require("resty.http")
 local openssl_mac = require("resty.openssl.mac")
+local resty_random = require("resty.random")
 local resty_sha256 = require("resty.sha256")
 local resty_string = require("resty.string")
 local bit = require("bit")
 local ngx = ngx
+local type = type
 local ngx_re_match = ngx.re.match
 local ngx_encode_base64 = ngx.encode_base64
 local ngx_decode_base64 = ngx.decode_base64
 
 local CAS_REQUEST_URI = "CAS_REQUEST_URI"
+local STATE_ARG = "cas_state"
+local STATE_BYTES = 16
 local COOKIE_PREFIX = "CAS_SESSION_"
 local ENTRY_SEP = "|"
 local SESSION_LIFETIME = 3600
@@ -53,7 +57,14 @@ local schema = {
             description = "CAS callback location. Either a relative path " ..
                 "(the CAS service URL is then built from the request scheme/host/port) " ..
                 "or an absolute URL (e.g. https://app.example.com/cas_callback), " ..
-                "which is used verbatim as the CAS service URL.",
+                "which is used as the CAS service URL.",
+        },
+        verify_state = {
+            type = "boolean",
+            default = true,
+            description = "whether to add a random cas_state argument to the CAS " ..
+                "service URL and accept the callback only when it matches the " ..
+                "login started in the same browser",
         },
         logout_uri = {type = "string"},
         cookie = {
@@ -132,15 +143,29 @@ function _M.check_schema(conf)
     end
     core.utils.check_https(check, conf, plugin_name)
 
+    if conf.verify_state == false then
+        core.log.warn("cas-auth: verify_state is disabled, the callback accepts ",
+            "tickets issued for another login. Enable it once the IdP allows ",
+            "the cas_state argument in the service URL.")
+    end
+
     return true
 end
 
-local function uri_without_ticket(conf, ctx)
-    if is_absolute_callback(conf.cas_callback_uri) then
-        return conf.cas_callback_uri
+-- CAS has no state parameter, so the state travels in the service URL, which
+-- the IdP matches again when the ticket is validated.
+local function service_url(conf, ctx, state)
+    local url = conf.cas_callback_uri
+    if not is_absolute_callback(url) then
+        url = ctx.var.scheme .. "://" .. ctx.var.host .. ":" ..
+            ctx.var.server_port .. url
     end
-    return ctx.var.scheme .. "://" .. ctx.var.host .. ":" ..
-        ctx.var.server_port .. conf.cas_callback_uri
+    if conf.verify_state == false then
+        return url
+    end
+    url = url:gsub("#.*$", "")
+    local sep = core.string.find(url, "?") and "&" or "?"
+    return url .. sep .. STATE_ARG .. "=" .. state
 end
 
 -- Derive per-route cookie name and session-payload fingerprint from the
@@ -225,8 +250,16 @@ local function is_safe_redirect(uri)
     if uri:sub(1, 1) ~= "/" then return false end
     if uri:sub(1, 2) == "//" then return false end
     if uri:find("\\", 1, true) then return false end
-    if uri:find("[\r\n]") then return false end
+    -- browsers drop some control characters, so "/\t/host" means "//host"
+    if uri:find("%c") then return false end
     return true
+end
+
+-- Returns the state and request URI of the login this browser started.
+local function login_flow(conf, ctx)
+    local val = verify_value(conf.cookie.secret, ctx.var["cookie_" .. CAS_REQUEST_URI])
+    if not val then return nil end
+    return val:match("^(%x+)|(.*)$")
 end
 
 -- Exposed for unit tests; not part of the plugin's public API.
@@ -238,10 +271,21 @@ _M._test_helpers = {
 }
 
 local function first_access(conf, ctx)
+    -- keep the state so that a second tab does not break a pending login
+    local state = login_flow(conf, ctx)
+    if not state then
+        local bytes = resty_random.bytes(STATE_BYTES, true)
+        if not bytes then
+            core.log.error("cas-auth: failed to generate login state")
+            return ngx.HTTP_INTERNAL_SERVER_ERROR
+        end
+        state = resty_string.to_hex(bytes)
+    end
+
     local login_uri = conf.idp_uri .. "/login?" ..
-        ngx.encode_args({ service = uri_without_ticket(conf, ctx) })
+        ngx.encode_args({ service = service_url(conf, ctx, state) })
     core.log.info("cas-auth: redirecting unauthenticated request to IdP")
-    local signed = sign_value(conf.cookie.secret, ctx.var.request_uri)
+    local signed = sign_value(conf.cookie.secret, state .. ENTRY_SEP .. ctx.var.request_uri)
     if signed then
         set_our_cookie(conf, CAS_REQUEST_URI, signed)
     end
@@ -298,12 +342,12 @@ local function set_store_and_cookie(conf, opts, session_id, user)
     return success
 end
 
-local function validate(conf, ctx, ticket)
+local function validate(conf, ctx, ticket, state)
     -- send a request to CAS to validate the ticket
     local httpc = http.new()
     local res, err = httpc:request_uri(conf.idp_uri ..
         "/serviceValidate",
-        { query = { ticket = ticket, service = uri_without_ticket(conf, ctx) } })
+        { query = { ticket = ticket, service = service_url(conf, ctx, state) } })
 
     if res and res.status == ngx.HTTP_OK and res.body ~= nil then
         if core.string.find(res.body, "<cas:authenticationSuccess>") then
@@ -322,14 +366,21 @@ local function validate(conf, ctx, ticket)
 end
 
 local function validate_with_cas(conf, ctx, ticket)
-    local request_uri = verify_value(conf.cookie.secret,
-        ctx.var["cookie_" .. CAS_REQUEST_URI])
-    if not request_uri or not is_safe_redirect(request_uri) then
+    local state, request_uri = login_flow(conf, ctx)
+    if not state or not is_safe_redirect(request_uri) then
         core.log.warn("cas-auth: callback rejected, missing or invalid initiation cookie")
         return ngx.HTTP_UNAUTHORIZED, {message = "invalid callback state"}
     end
+    if conf.verify_state ~= false then
+        -- an argument without a value is a boolean
+        local arg_state = ctx.var["arg_" .. STATE_ARG]
+        if type(arg_state) ~= "string" or not eq_const_time(arg_state, state) then
+            core.log.warn("cas-auth: callback rejected, state does not match initiation cookie")
+            return ngx.HTTP_UNAUTHORIZED, {message = "invalid callback state"}
+        end
+    end
 
-    local user = validate(conf, ctx, ticket)
+    local user = validate(conf, ctx, ticket, state)
     local opts = session_opts(conf)
     if user and set_store_and_cookie(conf, opts, ticket, user) then
         set_our_cookie(conf, CAS_REQUEST_URI, "deleted; Max-Age=0")
