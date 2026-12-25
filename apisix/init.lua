@@ -518,15 +518,76 @@ local function uri_matches_skip_mtls_route_patterns(ssl, uri)
 end
 
 
+local function normalize_uri_like_servlet(uri)
+    local found = core.string.find(uri, ';')
+    if not found then
+        return uri
+    end
+
+    local segs, err = re_split(uri, "/", "jo")
+    if not segs then
+        return nil, err
+    end
+
+    local len = #segs
+    for i = 1, len do
+        local seg = segs[i]
+        local pos = core.string.find(seg, ';')
+        if pos then
+            seg = seg:sub(1, pos - 1)
+            -- reject bad uri which bypasses with ';'
+            if seg == "." or seg == ".." then
+                return nil, "dot segment with parameter"
+            end
+            if seg == "" and i < len then
+                return nil, "empty segment with parameters"
+            end
+
+            segs[i] = seg
+
+            seg = seg:lower()
+            if seg == "%2e" or seg == "%2e%2e" then
+                return nil, "encoded dot segment"
+            end
+        end
+    end
+
+    return core.table.concat(segs, '/')
+end
+
+
+-- the uri routes are matched on, before the encoded slash handling
+local function route_uri(uri)
+    local conf = local_conf.apisix
+    if not conf then
+        return uri
+    end
+
+    if conf.normalize_uri_like_servlet then
+        return normalize_uri_like_servlet(uri)
+    end
+
+    if conf.delete_uri_tail_slash and str_byte(uri, #uri) == str_byte("/") then
+        return str_sub(uri, 1, #uri - 1)
+    end
+
+    return uri
+end
+
+
 local function skip_mtls(ssl, ctx)
     local uri = ngx.var.uri
     if not uri_matches_skip_mtls_route_patterns(ssl, uri) then
         return false
     end
 
-    -- the router sees %2F as part of a segment, check that form too
-    local match_uri = encoded_slash_match_uri(ctx.var.request_uri, uri)
-    if match_uri and not uri_matches_skip_mtls_route_patterns(ssl, match_uri) then
+    -- the router may see another form of the uri, check that form too
+    local routed_uri = route_uri(uri)
+    if not routed_uri then
+        return false
+    end
+    routed_uri = encoded_slash_match_uri(ctx.var.request_uri, routed_uri) or routed_uri
+    if routed_uri ~= uri and not uri_matches_skip_mtls_route_patterns(ssl, routed_uri) then
         return false
     end
 
@@ -601,44 +662,6 @@ local function verify_https_client(ctx)
     end
 
     return true
-end
-
-
-local function normalize_uri_like_servlet(uri)
-    local found = core.string.find(uri, ';')
-    if not found then
-        return uri
-    end
-
-    local segs, err = re_split(uri, "/", "jo")
-    if not segs then
-        return nil, err
-    end
-
-    local len = #segs
-    for i = 1, len do
-        local seg = segs[i]
-        local pos = core.string.find(seg, ';')
-        if pos then
-            seg = seg:sub(1, pos - 1)
-            -- reject bad uri which bypasses with ';'
-            if seg == "." or seg == ".." then
-                return nil, "dot segment with parameter"
-            end
-            if seg == "" and i < len then
-                return nil, "empty segment with parameters"
-            end
-
-            segs[i] = seg
-
-            seg = seg:lower()
-            if seg == "%2e" or seg == "%2e%2e" then
-                return nil, "encoded dot segment"
-            end
-        end
-    end
-
-    return core.table.concat(segs, '/')
 end
 
 
