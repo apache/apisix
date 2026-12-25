@@ -61,7 +61,7 @@ function _M.exit_insert_callback(func, conf)
     ngx_ctx.apisix_exit_callback_funcs = exit_callback_funcs
 end
 
-
+local set_json_content_type_if_absent
 local resp_exit
 do
     local t = {}
@@ -118,6 +118,7 @@ function resp_exit(code, ...)
                 if err then
                     error("failed to encode data: " .. err, -2)
                 end
+                set_json_content_type_if_absent()
                 ngx_print(encoded, "\n")
             else
                 ngx_print(body)
@@ -140,6 +141,7 @@ function resp_exit(code, ...)
         ngx.status = code
     end
 
+    local has_json_body = false
     for i = 1, select('#', ...) do
         local v = select(i, ...)
         if type(v) == "table" then
@@ -147,6 +149,7 @@ function resp_exit(code, ...)
             if err then
                 error("failed to encode data: " .. err, -2)
             else
+                has_json_body = true
                 idx = idx + 1
                 t[idx] = body
                 idx = idx + 1
@@ -157,6 +160,9 @@ function resp_exit(code, ...)
             idx = idx + 1
             t[idx] = v
         end
+    end
+    if has_json_body then
+        set_json_content_type_if_absent()
     end
 
     if idx > 0 then
@@ -223,6 +229,18 @@ function _M.set_header(...)
     set_header(false, ...)
 end
 
+
+set_json_content_type_if_absent = function()
+    if ngx.headers_sent then
+        return
+    end
+
+    if ngx_header["Content-Type"] or ngx_header["content-type"] then
+        return
+    end
+
+    set_header(false, "Content-Type", "application/json")
+end
 ---
 -- Add a header to the client response.
 --
