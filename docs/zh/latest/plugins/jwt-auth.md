@@ -41,6 +41,12 @@ import TabItem from '@theme/TabItem';
 
 启用后，该插件会暴露一个端点，供 [消费者](../terminology/consumer.md) 创建 JWT 凭据。该过程会生成一个令牌，客户端请求应携带该令牌以向 APISIX 标识自身。令牌可以包含在请求 URL 查询字符串、请求头或 Cookie 中。APISIX 随后会验证该令牌，以判断是否允许或拒绝请求访问上游资源。
 
+:::caution
+
+通过查询字符串发送的令牌是请求 URL 的一部分。默认访问日志会记录完整的请求行，因此令牌会被写入 `logs/access.log`，途经的代理也可能记录它。`hide_credentials` 只会从转发给上游的请求中移除令牌。请改为通过请求头或 Cookie 发送令牌。如需在访问日志中脱敏令牌，可使用 [data-mask](./data-mask.md) 插件，并在 `nginx_config.http.access_log_format` 中使用 `$request_line` 代替 `$request`。
+
+:::
+
 当消费者成功通过身份验证后，APISIX 会在将请求代理到上游服务之前，向请求添加额外的请求头，例如 `X-Consumer-Username`、`X-Credential-Identifier` 以及其他已配置的消费者自定义请求头。上游服务可据此区分消费者并根据需要实现额外逻辑。若某个值不可用，则不会添加对应的请求头。
 
 ## 属性

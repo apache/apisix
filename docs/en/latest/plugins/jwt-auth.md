@@ -41,6 +41,12 @@ The `jwt-auth` Plugin supports the use of [JSON Web Token (JWT)](https://jwt.io/
 
 Once enabled, the Plugin exposes an endpoint to create JWT credentials by [Consumers](../terminology/consumer.md). The process generates a token that client requests should carry to identify themselves to APISIX. The token can be included in the request URL query string, request header, or cookie. APISIX will then verify the token to determine if a request should be allowed or denied to access Upstream resources.
 
+:::caution
+
+A token sent in the query string is part of the request URL. The default access log records the full request line, so the token is written to `logs/access.log`, and proxies along the way may record it too. `hide_credentials` only removes the token from the request forwarded to the Upstream. Send the token in a header or cookie instead. To mask the token in the access log, use the [data-mask](./data-mask.md) Plugin and log `$request_line` instead of `$request` in `nginx_config.http.access_log_format`.
+
+:::
+
 When a Consumer is successfully authenticated, APISIX adds additional headers, such as `X-Consumer-Username`, `X-Credential-Identifier`, and other Consumer custom headers if configured, to the request, before proxying it to the Upstream service. The Upstream service will be able to differentiate between consumers and implement additional logics as needed. If any of these values is not available, the corresponding header will not be added.
 
 ## Attributes

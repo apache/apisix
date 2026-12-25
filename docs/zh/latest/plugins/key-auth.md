@@ -41,6 +41,12 @@ import TabItem from '@theme/TabItem';
 
 要使用该插件，你需要在[消费者](../terminology/consumer.md)上配置身份验证密钥，并在路由或服务上启用该插件。密钥可以包含在请求 URL 查询字符串或请求标头中。APISIX 将验证密钥以确定是否应允许或拒绝请求访问上游资源。
 
+:::caution
+
+通过查询字符串发送的密钥是请求 URL 的一部分。默认访问日志会记录完整的请求行，因此密钥会被写入 `logs/access.log`，途经的代理也可能记录它。`hide_credentials` 只会从转发给上游的请求中移除密钥。请改为通过请求头发送密钥。如需在访问日志中脱敏密钥，可使用 [data-mask](./data-mask.md) 插件，并在 `nginx_config.http.access_log_format` 中使用 `$request_line` 代替 `$request`。
+
+:::
+
 当消费者成功通过身份验证后，APISIX 会在将请求代理到上游服务之前向请求添加其他标头，例如 `X-Consumer-Username`、`X-Credential-Identifier` 和其他消费者自定义标头（如果已配置）。上游服务将能够区分消费者并根据需要实现其他逻辑。如果这些值中的任何一个不可用，则不会添加相应的标头。
 
 ## 属性
