@@ -631,6 +631,229 @@ You should receive a response similar to the following:
 }
 ```
 
+### Proxy to an OpenAI-Compatible Service
+
+The following example demonstrates how you can configure the `ai-proxy` Plugin to proxy requests to a service that has no dedicated `provider` value but offers an OpenAI-compatible API. Set `provider` to `openai-compatible` and `override.endpoint` to the full URL of the service's Chat Completions endpoint. This example uses [MartLLM](https://martllm.com/docs/quickstart), where model names include the model maker, such as `deepseek/deepseek-v4-flash`.
+
+Obtain the API key of the service and save it to an environment variable:
+
+```shell
+export MARTLLM_API_KEY='<your-api-key>'
+```
+
+<Tabs
+groupId="api"
+defaultValue="admin-api"
+values={[
+{label: 'Admin API', value: 'admin-api'},
+{label: 'ADC', value: 'adc'},
+{label: 'Ingress Controller', value: 'aic'}
+]}>
+
+<TabItem value="admin-api">
+
+Create a Route and configure the `ai-proxy` Plugin as such:
+
+```shell
+curl "http://127.0.0.1:9180/apisix/admin/routes" -X PUT \
+  -H "X-API-KEY: ${admin_key}" \
+  -d '{
+    "id": "ai-proxy-route",
+    "uri": "/anything",
+    "methods": ["POST"],
+    "plugins": {
+      "ai-proxy": {
+        "provider": "openai-compatible",
+        "auth": {
+          "header": {
+            "Authorization": "Bearer '"$MARTLLM_API_KEY"'"
+          }
+        },
+        "options": {
+          "model": "deepseek/deepseek-v4-flash"
+        },
+        "override": {
+          "endpoint": "https://api.martllm.com/v1/chat/completions"
+        }
+      }
+    }
+  }'
+```
+
+</TabItem>
+
+<TabItem value="adc">
+
+Create a Route with the `ai-proxy` Plugin configured as such:
+
+```yaml title="adc.yaml"
+services:
+  - name: openai-compatible-service
+    routes:
+      - name: openai-compatible-route
+        uris:
+          - /anything
+        methods:
+          - POST
+        plugins:
+          ai-proxy:
+            provider: openai-compatible
+            auth:
+              header:
+                Authorization: "Bearer ${MARTLLM_API_KEY}"
+            options:
+              model: deepseek/deepseek-v4-flash
+            override:
+              endpoint: https://api.martllm.com/v1/chat/completions
+```
+
+Synchronize the configuration to the gateway:
+
+```shell
+adc sync -f adc.yaml
+```
+
+</TabItem>
+
+<TabItem value="aic">
+
+<Tabs
+groupId="k8s-api"
+defaultValue="gateway-api"
+values={[
+{label: 'Gateway API', value: 'gateway-api'},
+{label: 'APISIX CRD', value: 'apisix-crd'}
+]}>
+
+<TabItem value="gateway-api">
+
+```yaml title="openai-compatible-ic.yaml"
+apiVersion: apisix.apache.org/v1alpha1
+kind: PluginConfig
+metadata:
+  namespace: aic
+  name: ai-proxy-plugin-config
+spec:
+  plugins:
+    - name: ai-proxy
+      config:
+        provider: openai-compatible
+        auth:
+          header:
+            Authorization: "Bearer your-api-key"
+        options:
+          model: deepseek/deepseek-v4-flash
+        override:
+          endpoint: https://api.martllm.com/v1/chat/completions
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  namespace: aic
+  name: openai-compatible-route
+spec:
+  parentRefs:
+    - name: apisix
+  rules:
+    - matches:
+        - path:
+            type: Exact
+            value: /anything
+          method: POST
+      filters:
+        - type: ExtensionRef
+          extensionRef:
+            group: apisix.apache.org
+            kind: PluginConfig
+            name: ai-proxy-plugin-config
+```
+
+</TabItem>
+
+<TabItem value="apisix-crd">
+
+```yaml title="openai-compatible-ic.yaml"
+apiVersion: apisix.apache.org/v2
+kind: ApisixRoute
+metadata:
+  namespace: aic
+  name: openai-compatible-route
+spec:
+  ingressClassName: apisix
+  http:
+    - name: openai-compatible-route
+      match:
+        paths:
+          - /anything
+        methods:
+          - POST
+      plugins:
+      - name: ai-proxy
+        enable: true
+        config:
+          provider: openai-compatible
+          auth:
+            header:
+              Authorization: "Bearer your-api-key"
+          options:
+            model: deepseek/deepseek-v4-flash
+          override:
+            endpoint: https://api.martllm.com/v1/chat/completions
+```
+
+</TabItem>
+
+</Tabs>
+
+Apply the configuration to your cluster:
+
+```shell
+kubectl apply -f openai-compatible-ic.yaml
+```
+
+</TabItem>
+
+</Tabs>
+
+Send a POST request to the Route with a sample question in the request body:
+
+```shell
+curl "http://127.0.0.1:9080/anything" -X POST \
+  -H "Content-Type: application/json" \
+  -d '{
+    "messages": [
+      {
+        "role": "system",
+        "content": "You are an AI assistant that helps people find information."
+      },
+      {
+        "role": "user",
+        "content": "Write me a 50-word introduction for Apache APISIX."
+      }
+    ]
+  }'
+```
+
+You should receive a response similar to the following:
+
+```json
+{
+  ...
+  "choices": [
+    {
+      "index": 0,
+      "message": {
+        "role": "assistant",
+        "content": "Apache APISIX is a dynamic, real-time, high-performance API gateway and cloud-native platform. It provides rich traffic management features like load balancing, dynamic upstream, canary release, circuit breaking, authentication, observability, and more. Designed for microservices and serverless architectures, APISIX ensures scalability, security, and seamless integration with modern DevOps workflows."
+      },
+      "logprobs": null,
+      "finish_reason": "stop"
+    }
+  ],
+  ...
+}
+```
+
 ### Proxy to Azure OpenAI
 
 The following example demonstrates how you can configure the `ai-proxy` Plugin to proxy requests to other LLM services, such as Azure OpenAI.
