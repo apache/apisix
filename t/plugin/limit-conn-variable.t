@@ -646,3 +646,74 @@ project: apisix
 503
 --- error_log
 skip limit conn rule
+
+
+
+=== TEST 27: rules: two rules whose keys resolve to the same value
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+            local code, body = t('/apisix/admin/routes/1',
+                 ngx.HTTP_PUT,
+                 [[{
+                        "methods": ["GET"],
+                        "plugins": {
+                            "limit-conn": {
+                                "default_conn_delay": 0.01,
+                                "rejected_code": 503,
+                                "rules": [
+                                    {
+                                        "conn": 4,
+                                        "burst": 3,
+                                        "key": "${http_user}"
+                                    },
+                                    {
+                                        "conn": 2,
+                                        "burst": 1,
+                                        "key": "${http_project}"
+                                    }
+                                ]
+                            }
+                        },
+                        "upstream": {
+                            "nodes": {
+                                "127.0.0.1:1980": 1
+                            },
+                            "type": "roundrobin"
+                        },
+                        "uri": "/limit_conn"
+                }]]
+                )
+
+            if code >= 300 then
+                ngx.status = code
+            end
+            ngx.say(body)
+        }
+    }
+--- request
+GET /t
+--- response_body
+passed
+
+
+
+=== TEST 28: rules: each rule counts on its own counter
+--- request
+GET /test_concurrency
+--- more_headers
+user: same
+project: same
+--- timeout: 10s
+--- response_body
+200
+200
+200
+503
+503
+503
+503
+503
+503
+503
