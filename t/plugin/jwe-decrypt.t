@@ -981,3 +981,30 @@ GET /hello-forward-header
 X-Decrypted-Auth: client-value
 --- response_body_unlike eval
 qr/x-decrypted-auth/
+
+
+
+=== TEST 40: a long token with too few parts is rejected quickly
+--- config
+    location /t {
+        content_by_lua_block {
+            local http = require("resty.http")
+            local httpc = http.new()
+            local uri = "http://127.0.0.1:" .. ngx.var.server_port .. "/hello-forward-header"
+            local part = string.rep("a", 1800)
+            local token = part .. "." .. part .. "." .. part .. "." .. part
+
+            local start = os.clock()
+            for _ = 1, 30 do
+                local res, err = httpc:request_uri(uri, {headers = {Authorization = token}})
+                assert(res, err)
+                assert(res.status == 400, "expected 400, got " .. res.status)
+            end
+            local elapsed = os.clock() - start
+            assert(elapsed < 1.5, "took " .. elapsed .. "s")
+            ngx.say("passed")
+        }
+    }
+--- response_body
+passed
+--- timeout: 60

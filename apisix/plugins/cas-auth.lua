@@ -340,6 +340,18 @@ local function validate_with_cas(conf, ctx, ticket)
     return ngx.HTTP_UNAUTHORIZED, {message = "invalid ticket"}
 end
 
+local function session_index(data)
+    local _, open_end = core.string.find(data, "<samlp:SessionIndex>")
+    if not open_end then
+        return nil
+    end
+    local close = core.string.find(data, "</samlp:SessionIndex>", open_end + 1)
+    if not close or close == open_end + 1 then
+        return nil
+    end
+    return data:sub(open_end + 1, close - 1)
+end
+
 local function logout(conf, ctx)
     local opts = session_opts(conf)
     local session_id = ctx.var["cookie_" .. opts.cookie_name]
@@ -366,7 +378,7 @@ function _M.access(conf, ctx)
 
     if method == "POST" and uri == cas_callback_path then
         local data = core.request.get_body(conf.max_req_body_size)
-        local ticket = data and data:match("<samlp:SessionIndex>(.+)</samlp:SessionIndex>")
+        local ticket = data and session_index(data)
         if ticket == nil then
             return ngx.HTTP_BAD_REQUEST,
                 {message = "invalid logout request from IdP, no ticket"}
