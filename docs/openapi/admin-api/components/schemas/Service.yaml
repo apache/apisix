@@ -264,6 +264,7 @@ properties:
                   - CONNECT
                   - TRACE
                   - PURGE
+                  - QUERY
                 type: string
               http_path:
                 default: /

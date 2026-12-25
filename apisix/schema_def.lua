@@ -142,7 +142,7 @@ local method_schema = {
     description = "HTTP method",
     type = "string",
     enum = {"GET", "POST", "PUT", "DELETE", "PATCH", "HEAD",
-        "OPTIONS", "CONNECT", "TRACE", "PURGE"},
+        "OPTIONS", "CONNECT", "TRACE", "PURGE", "QUERY"},
 }
 
 
