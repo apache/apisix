@@ -88,6 +88,7 @@ __DATA__
                                 "override": { "endpoint": "http://127.0.0.1:1980" }
                             },
                             "ai-cache": {
+                                "cache_key": { "auth_isolation": false },
                                 "redis_host": "127.0.0.1",
                                 "redis_port": 6379,
                                 "layers": ["exact", "semantic"],
