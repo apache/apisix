@@ -16,13 +16,15 @@
 --
 local core = require("apisix.core")
 local http = require("resty.http")
+local resty_random = require("resty.random")
 local session = require("resty.session")
 local resty_sha256 = require("resty.sha256")
 local str = require("resty.string")
 local ngx = ngx
-local rand = math.random
 local tostring = tostring
 local tonumber = tonumber
+
+local STATE_BYTES = 16
 
 
 local cookie_name_cache = {}
@@ -184,7 +186,13 @@ function _M.access(conf, ctx)
             and session_obj:get("client_id") == conf.client_id
             and (not token_expires_at or token_expires_at > ngx.time())) then
         -- session not exists, redirect to login page
-        local state = rand(0x7fffffff)
+        local bytes, err = resty_random.bytes(STATE_BYTES, true)
+        if not bytes then
+            core.log.error("failed to generate random state: ", err)
+            return 500, {message = "Failed to generate state"}
+        end
+
+        local state = str.to_hex(bytes)
         local session_obj_write = session.start(opts)
         session_obj_write:set("original_uri", current_uri)
         session_obj_write:set("state", state)
