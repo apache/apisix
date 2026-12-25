@@ -19,6 +19,7 @@
 --
 -- @module core.lrucache
 
+local cache_stats = require("apisix.core.lrucache_stats")
 local lru_new = require("resty.lrucache").new
 local resty_lock = require("resty.lock")
 local log = require("apisix.core.log")
@@ -149,6 +150,11 @@ local function new_lru_fun(opts)
     local serial_creating = opts and opts.serial_creating
     local lru_obj = lru_new(item_count)
 
+    local stats
+    if opts and opts.stats then
+        stats = cache_stats.new(lru_obj, opts.stats, item_count)
+    end
+
     local neg_lru_obj
     if opts and opts.neg_ttl and opts.neg_count then
         neg_lru_obj = lru_new(opts.neg_count)
@@ -170,7 +176,7 @@ local function new_lru_fun(opts)
         }
     end
 
-    return function (key, version, create_obj_fun, ...)
+    local function lru_get(key, version, create_obj_fun, ...)
         -- check negative cache first
         if neg_lru_obj then
             local neg_obj = neg_lru_obj:get(key)
@@ -183,12 +189,18 @@ local function new_lru_fun(opts)
             local cache_obj = fetch_valid_cache(lru_obj, invalid_stale, refresh_stale,
                                 item_ttl, key, version, create_obj_fun, ...)
             if cache_obj then
+                if stats then
+                    stats.hits = stats.hits + 1
+                end
                 if access_times then
                     access_times[key] = ngx_now()
                 end
                 return cache_obj.val
             end
 
+            if stats then
+                stats.misses = stats.misses + 1
+            end
             local obj, err = create_obj_fun(...)
             if obj ~= nil then
                 lru_obj:set(key, {val = obj, ver = version}, item_ttl)
@@ -207,6 +219,13 @@ local function new_lru_fun(opts)
 
         local cache_obj = fetch_valid_cache(lru_obj, invalid_stale, refresh_stale, item_ttl,
                             key, version, create_obj_fun, ...)
+        if stats then
+            if cache_obj then
+                stats.hits = stats.hits + 1
+            else
+                stats.misses = stats.misses + 1
+            end
+        end
         if cache_obj then
             if access_times then
                 access_times[key] = ngx_now()
@@ -254,6 +273,11 @@ local function new_lru_fun(opts)
 
         return obj, err
     end
+
+    if stats then
+        cache_stats.bind(lru_get, stats)
+    end
+    return lru_get
 end
 
 
@@ -481,6 +505,7 @@ local function init_worker()
     run_every_second("timer_refresh_stale", refresh_stale_objs)
     -- a separate timer, so a slow refresh does not hold up purging
     run_every_second("timer_purge_inactive", purge_inactive_objs)
+    run_every_second("timer_lrucache_stats", cache_stats.report)
 end
 
 
@@ -488,6 +513,7 @@ local _M = {
     version = 0.1,
     init_worker = init_worker,
     new = new_lru_fun,
+    get_stats = cache_stats.get,
     global = global_lru_fun,
     plugin_ctx = plugin_ctx,
     plugin_ctx_id = plugin_ctx_id,
