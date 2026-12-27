@@ -214,6 +214,12 @@ local function fetch_jwe_token(conf, ctx)
 end
 
 
+-- request headers this plugin sets for the upstream
+function _M.auth_headers(conf)
+    return {conf.forward_header}
+end
+
+
 function _M.rewrite(conf, ctx)
     -- fetch token and hide credentials if necessary
     local jwe_token, err = fetch_jwe_token(conf, ctx)

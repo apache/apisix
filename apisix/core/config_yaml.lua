@@ -280,7 +280,9 @@ local function sync_data(self)
 
             local exist_items = {}
             for _, item in ipairs(items) do
-                exist_items[tostring(item.id)] = true
+                -- Consumers can be identified by username alone. Keep the old
+                -- entry so the modifiedIndex check below also applies to them.
+                exist_items[tostring(item.id or item.username)] = true
             end
             -- remove objects that exist in the self.values but do not exist in the new items.
             for _, item in ipairs(self.values) do

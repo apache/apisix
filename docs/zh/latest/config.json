@@ -150,6 +150,7 @@
             "plugins/public-api",
             "plugins/gm",
             "plugins/chaitin-waf",
+            "plugins/coraza-waf",
             "plugins/data-mask"
           ]
         },

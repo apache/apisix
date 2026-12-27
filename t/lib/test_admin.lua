@@ -215,6 +215,43 @@ function _M.test(uri, method, body, pattern, headers)
 end
 
 
+-- Waits until the configuration of key ("/routes", "/services", ...) in this
+-- worker is the one in etcd: a write reaches the worker through its etcd
+-- watch, a while later on a slow machine. Raises an error after timeout
+-- seconds, by default 3, inside the 5s a test block gets by default.
+function _M.wait_config_sync(key, timeout)
+    ngx.update_time()
+    local deadline = ngx.now() + (timeout or 3)
+    local res = assert(core.etcd.get(key, true))
+    local want, n = {}, 0
+    for _, item in ipairs(res.body.list or {}) do
+        want[item.key] = item.modifiedIndex
+        n = n + 1
+    end
+    local config = assert(core.config.fetch_created_obj(key), "no configuration of " .. key)
+    while true do
+        local have, synced = 0, true
+        -- a deleted item leaves false in values
+        local values = config.values or {}
+        for i = 1, #values do
+            local item = values[i]
+            if item then
+                have = have + 1
+                synced = synced and want[item.key] == item.modifiedIndex
+            end
+        end
+        if synced and have == n then
+            return
+        end
+        ngx.update_time()
+        if ngx.now() >= deadline then
+            error("the configuration of " .. key .. " in this worker did not reach etcd's")
+        end
+        ngx.sleep(0.01)
+    end
+end
+
+
 function _M.read_file(path)
     local f = assert(io.open(path, "rb"))
     local cert = f:read("*all")

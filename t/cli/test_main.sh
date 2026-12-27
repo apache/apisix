@@ -177,6 +177,144 @@ fi
 
 echo "passed: support specific IP listen in http and https"
 
+# check support backlog in node_listen and ssl.listen
+
+git checkout conf/config.yaml
+
+echo "
+apisix:
+  node_listen:
+    - ip: 127.0.0.1
+      port: 9081
+      backlog: 8192
+    - ip: 127.0.0.2
+      port: 9082
+    - port: 9083
+      backlog: 4096
+  ssl:
+    enable: true
+    listen:
+      - ip: 127.0.0.1
+        port: 9444
+        backlog: 4096
+      - ip: 127.0.0.2
+        port: 9445
+      - port: 9446
+        backlog: 2048
+" > conf/config.yaml
+
+make init
+make verify
+
+count_backlog=`grep "listen 127.0.0.1:9081" conf/nginx.conf | grep -c "backlog=8192" || true`
+if [ $count_backlog -ne 1 ]; then
+    echo "failed: failed to support backlog in node_listen"
+    exit 1
+fi
+
+count_no_backlog=`grep "listen 127.0.0.2:9082" conf/nginx.conf | grep -c "backlog" || true`
+if [ $count_no_backlog -ne 0 ]; then
+    echo "failed: backlog should not be rendered when it is not configured"
+    exit 1
+fi
+
+count_dual_stack_http=`grep -E "listen (0\.0\.0\.0|\[::\]):9083" conf/nginx.conf | grep -c "backlog=4096" || true`
+if [ $count_dual_stack_http -ne 2 ]; then
+    echo "failed: backlog should be rendered on both IPv4 and IPv6 node_listen entries"
+    exit 1
+fi
+
+count_ssl_backlog=`grep "listen 127.0.0.1:9444 ssl" conf/nginx.conf | grep -c "backlog=4096" || true`
+if [ $count_ssl_backlog -ne 1 ]; then
+    echo "failed: failed to support backlog in ssl.listen"
+    exit 1
+fi
+
+count_ssl_no_backlog=`grep "listen 127.0.0.2:9445 ssl" conf/nginx.conf | grep -c "backlog" || true`
+if [ $count_ssl_no_backlog -ne 0 ]; then
+    echo "failed: ssl backlog should not be rendered when it is not configured"
+    exit 1
+fi
+
+count_dual_stack_https=`grep -E "listen (0\.0\.0\.0|\[::\]):9446 ssl" conf/nginx.conf | grep -c "backlog=2048" || true`
+if [ $count_dual_stack_https -ne 2 ]; then
+    echo "failed: backlog should be rendered on both IPv4 and IPv6 ssl.listen entries"
+    exit 1
+fi
+
+echo "passed: support backlog in node_listen and ssl.listen"
+
+# check backlog with enable_http3 in ssl.listen (applied to TCP ssl only, not quic)
+
+echo "
+apisix:
+  ssl:
+    enable: true
+    listen:
+      - ip: 127.0.0.1
+        port: 9447
+        enable_http3: true
+        backlog: 4096
+" > conf/config.yaml
+
+make init
+
+count_h3_ssl_backlog=`grep "listen 127.0.0.1:9447 ssl" conf/nginx.conf | grep -c "backlog=4096" || true`
+if [ $count_h3_ssl_backlog -ne 1 ]; then
+    echo "failed: backlog should be rendered on TCP ssl listen when enable_http3 is true"
+    exit 1
+fi
+
+count_h3_quic_backlog=`grep "listen 127.0.0.1:9447 quic" conf/nginx.conf | grep -c "backlog" || true`
+if [ $count_h3_quic_backlog -ne 0 ]; then
+    echo "failed: backlog must not be rendered on quic listen"
+    exit 1
+fi
+
+echo "passed: backlog in ssl.listen with enable_http3"
+
+# check invalid backlog in node_listen
+
+for bad_backlog in abc 0 -1 1.5 2147483648; do
+    echo "
+apisix:
+  node_listen:
+    - ip: 127.0.0.1
+      port: 9081
+      backlog: ${bad_backlog}
+" > conf/config.yaml
+
+    out=$(make init 2>&1 || true)
+    if ! echo "$out" | grep 'backlog in node_listen must be a positive integer'; then
+        echo "failed: failed to detect invalid backlog (${bad_backlog}) in node_listen"
+        exit 1
+    fi
+done
+
+echo "passed: check invalid backlog in node_listen"
+
+# check invalid backlog in ssl.listen
+
+for bad_backlog in abc 0 -1 1.5 2147483648; do
+    echo "
+apisix:
+  ssl:
+    enable: true
+    listen:
+      - ip: 127.0.0.1
+        port: 9444
+        backlog: ${bad_backlog}
+" > conf/config.yaml
+
+    out=$(make init 2>&1 || true)
+    if ! echo "$out" | grep 'property "backlog" validation failed'; then
+        echo "failed: failed to detect invalid backlog (${bad_backlog}) in ssl.listen"
+        exit 1
+    fi
+done
+
+echo "passed: check invalid backlog in ssl.listen"
+
 # check deprecated enable_http2 in node_listen
 echo "
 apisix:

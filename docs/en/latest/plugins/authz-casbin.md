@@ -48,6 +48,8 @@ You must either specify the `model_path`, `policy_path`, and the `username` attr
 
 If you wish to use a global Casbin configuration, you can first specify `model` and `policy` attributes in the Plugin metadata and only the `username` attribute in the Plugin configuration. All Routes will use the Plugin configuration this way.
 
+When `match_uri_encoded_slash` is enabled and the request path contains an encoded slash (`%2F`), the Plugin checks the policy against both the decoded URI and the URI with `%2F` kept, which is the form the Route is matched on and the Upstream receives. The request is allowed only when both checks pass.
+
 :::
 
 ## Metadata

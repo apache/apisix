@@ -59,6 +59,8 @@ Consumers are useful when different applications or users request the same API a
 
 Authentication plugins enabled in APISIX can be configured on a Consumer. Examples include `basic-auth`, `hmac-auth`, `jwt-auth`, `key-auth`, `ldap-auth`, and `wolf-rbac`.
 
+Keep lookup keys unique across Consumers and Credentials. If duplicates exist in the [literal key index](./secret.md#supported-scope), APISIX tries the entry with the highest `modifiedIndex` first. An update to the entry can change which Consumer matches, even when the key stays the same. A Credential uses its own revision. APISIX treats a missing revision as zero. The order of entries with equal revisions is unspecified.
+
 Refer to the documentation for the [key-auth](../plugins/key-auth.md) authentication Plugin to further understand the concept of a Consumer.
 
 :::note

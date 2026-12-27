@@ -582,7 +582,7 @@ Keeping tls disabled in tcp-logger configuration is a security risk
         }
     }
 --- response_body_like eval
-qr/\{"appid":"wolf-rbac-app","server":"http:\/\/127\.0\.0\.1:12180"\}/
+qr/\{"appid":"wolf-rbac-app","server":"http:\/\/127\.0\.0\.1:12180","ssl_verify":true\}/
 --- error_log
 Using wolf-rbac server with no TLS is a security risk
 

@@ -882,8 +882,20 @@ end
 
 
 local init_plugins_syncer
+local get_synced_plugins
 do
     local plugins_conf
+
+    function get_synced_plugins()
+        if not plugins_conf then
+            return nil
+        end
+
+        local item = plugins_conf:get(plugins_conf.key)
+        if item and item.value then
+            return item
+        end
+    end
 
     function init_plugins_syncer()
         local err
@@ -901,6 +913,27 @@ do
             error("failed to create etcd instance for fetching /plugins : " .. err)
         end
     end
+end
+
+
+-- Hot reload. Where the /plugins syncer holds a list, that list is what this
+-- process runs: rebuilding from the local file would replace it until /plugins
+-- changes again. Without a syncer, or before its first value, the local file
+-- is the only source.
+function _M.reload()
+    local synced = get_synced_plugins()
+    if not synced then
+        return _M.load()
+    end
+
+    -- the local file is still re-read: the wasm plugin list comes from it
+    local err
+    local_conf, err = core.config.local_conf(true)
+    if not local_conf then
+        error("failed to load the configuration file: " .. err)
+    end
+
+    return _M.load(synced)
 end
 
 

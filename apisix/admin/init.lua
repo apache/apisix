@@ -420,12 +420,23 @@ local function sync_local_conf_to_etcd(reset)
 end
 
 
--- /v1/plugins/reload bumps the shared version and control/router.lua loads the
--- plugins in its own handler for that event. Record the version it applied, or
--- the reconciliation timer below sees a mismatch and loads them a second time.
-local function ack_plugins_reload()
+-- Load the plugins and record the version applied, which the reconciliation
+-- timer below compares with the shared one. Both the Admin API reload and
+-- /v1/plugins/reload (control/router.lua) load through here.
+function _M.load_plugins()
+    -- sample the version before loading: if another reload is accepted while
+    -- plugin.reload() runs, the versions stay unequal and the reconciliation
+    -- timer applies one more round. Nothing is recorded when the load raises,
+    -- so the timer retries it.
+    local ver
     if plugins_conf_ver_dict then
-        applied_plugins_conf_version = plugins_conf_ver_dict:get(PLUGINS_CONF_VERSION_KEY)
+        ver = plugins_conf_ver_dict:get(PLUGINS_CONF_VERSION_KEY)
+    end
+
+    plugin.reload()
+
+    if ver then
+        applied_plugins_conf_version = ver
     end
 end
 
@@ -433,19 +444,7 @@ end
 local function reload_plugins(data, event, source, pid)
     core.log.info("start to hot reload plugins")
 
-    -- sample the version before loading: if another reload is accepted while
-    -- plugin.load() runs, the versions stay unequal and the reconciliation
-    -- timer applies one more round
-    local ver
-    if plugins_conf_ver_dict then
-        ver = plugins_conf_ver_dict:get(PLUGINS_CONF_VERSION_KEY)
-    end
-
-    plugin.load()
-
-    if ver then
-        applied_plugins_conf_version = ver
-    end
+    _M.load_plugins()
 
     if ngx_worker_id() == 0 then
         sync_local_conf_to_etcd()
@@ -578,7 +577,6 @@ function _M.init_worker()
     -- register reload plugin handler
     events = require("apisix.events")
     events:register(reload_plugins, reload_event, "PUT")
-    events:register(ack_plugins_reload, require("apisix.control.v1").RELOAD_EVENT, "PUT")
 
     if plugins_conf_ver_dict then
         -- The events broadcast has no delivery guarantee: a process that is

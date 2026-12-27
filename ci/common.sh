@@ -32,7 +32,19 @@ export_or_prefix() {
 create_lua_deps() {
     echo "Create lua deps"
 
-    make deps
+    # luarocks gives up on the first failed download. Installed rocks are
+    # skipped on the next run, so a retry resumes where the failure stopped.
+    local attempt
+    for attempt in 1 2 3; do
+        if make deps; then
+            break
+        fi
+        if [ "$attempt" -eq 3 ]; then
+            return 1
+        fi
+        echo "make deps failed (attempt $attempt/3), retrying in 10s"
+        sleep 10
+    done
 
     # just for jwt-auth test
     luarocks install lua-resty-openssl --tree deps

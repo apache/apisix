@@ -48,6 +48,8 @@ description: 本文介绍了关于 Apache APISIX `authz-casbin` 插件的基本�
 
 如果你想要使所有的 Route 共享 Casbin 配置，你可以先在插件元数据中指定 `model` 和 `policy`，在插件配置中仅指定 `username`，这样所有 Route 都可以使用 Casbin 插件配置。
 
+当启用 `match_uri_encoded_slash` 且请求路径包含编码斜杠（`%2F`）时，插件会同时使用解码后的 URI 和保留 `%2F` 的 URI 检查策略，后者是匹配 Route 时使用、并由上游收到的形式。只有两次检查都通过时，请求才会被放行。
+
 ::::
 
 ## 元数据

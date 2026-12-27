@@ -513,7 +513,11 @@ local function timer_working_pool_check()
                 waiting_pool[resource_path] = nil
                 clear_retry_error(resource_path)
                 item.checker.dead = true
-                item.checker:delayed_clear(DELAYED_CLEAR_TIMEOUT)
+                local ok, err = item.checker:delayed_clear(DELAYED_CLEAR_TIMEOUT)
+                if not ok then
+                    core.log.error("failed to delayed_clear checker for resource: ",
+                                   resource_path, ", error: ", err)
+                end
                 item.checker:stop()
                 releasing_pool[item.checker] = ngx_now() + DELAYED_CLEAR_ANCHOR_TIMEOUT
                 core.log.info("try to release checker: ", tostring(item.checker),

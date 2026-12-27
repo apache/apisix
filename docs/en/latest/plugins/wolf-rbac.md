@@ -40,7 +40,7 @@ The `wolf-rbac` Plugin provides a [role-based access control](https://en.wikiped
 | --- | --- | --- | --- | --- |
 | appid | string | True | | App id added in wolf console. This field supports saving the value in Secret Manager using the [APISIX Secret](../terminology/secret.md) resource. |
 | server | string | False | "http://127.0.0.1:12180" | Service address of wolf server. |
-| ssl_verify | boolean | False | false | If true, verify the TLS certificate of the wolf server. |
+| ssl_verify | boolean | False | true | If true, verify the TLS certificate of the wolf server when `server` uses `https`. Add a private CA to `apisix.ssl.ssl_trusted_certificate` in the configuration file. |
 
 ### Route or Service
 
@@ -125,6 +125,10 @@ You can also use the [APISIX Dashboard](/docs/dashboard/USER_GUIDE) to complete 
 ## Upgrade
 
 `header_prefix` is configured on the Route or Service and is no longer accepted on the Consumer. Before upgrading, move a custom `header_prefix` from each Consumer to every Route or Service that uses `wolf-rbac`, including `wolf-rbac` configured inside `multi-auth`, and remove it from the Consumer. A Consumer that still sets a value other than the default `"X-"` fails validation. `appid`, `server`, and `ssl_verify` stay on the Consumer.
+
+`ssl_verify` now defaults to `true`, so a Consumer with an `https` `server` verifies the wolf server certificate. If the wolf server uses a certificate from a private CA, add that CA to `apisix.ssl.ssl_trusted_certificate`, or set `ssl_verify` to `false` on the Consumer to keep the previous behavior.
+
+The access check now requires `ok: true` in a `200` response from the wolf server. A `200` response with `ok: false`, or one that is not valid JSON, rejects the request.
 
 <!--
 ![add a consumer](https://raw.githubusercontent.com/apache/apisix/master/docs/assets/images/plugin/wolf-rbac-1.png)

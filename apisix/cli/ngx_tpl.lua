@@ -584,7 +584,7 @@ http {
     {% end %}
     uninitialized_variable_warn off;
 
-    access_log {* http.access_log *} main buffer={* http.access_log_buffer or 16384 *} flush=3;
+    access_log {* http.access_log *} main buffer={* http.access_log_buffer or 16384 *} flush=3{% if http.access_log_if and http.access_log_if ~= "" then %} if={* http.access_log_if *}{% end %};
     {% end %}
     open_file_cache  max=1000 inactive=60;
     client_max_body_size {* http.client_max_body_size *};
@@ -701,6 +701,19 @@ http {
     server {
         listen unix:{*apisix_lua_home*}/logs/worker_events.sock;
         access_log off;
+
+        # declares the variables of coraza-waf in every deployment role, so
+        # that access_log_format can refer to them; the proxy server sets
+        # them for each request
+        set $coraza_waf_status         '';
+        set $coraza_waf_rule_ids       '';
+        set $coraza_waf_anomaly_score  '';
+        set $coraza_waf_matches        '';
+        set $coraza_waf_body           '';
+        set $coraza_waf_limits         '';
+        set $coraza_waf_error          '';
+        set $coraza_waf_tx_id          '';
+
         location / {
             content_by_lua_block {
                 require("resty.events.compat").run()
@@ -872,15 +885,15 @@ http {
         http3 on;
         {% end %}
         {% for _, item in ipairs(node_listen) do %}
-        listen {* item.ip *}:{* item.port *} default_server {% if enable_reuseport then %} reuseport {% end %};
+        listen {* item.ip *}:{* item.port *} default_server {% if enable_reuseport then %} reuseport {% end %}{% if item.backlog then %} backlog={* item.backlog *}{% end %};
         {% end %}
         {% if ssl.enable then %}
         {% for _, item in ipairs(ssl.listen) do %}
         {% if item.enable_http3 then %}
         listen {* item.ip *}:{* item.port *} quic default_server {% if enable_reuseport then %} reuseport {% end %};
-        listen {* item.ip *}:{* item.port *} ssl default_server;
+        listen {* item.ip *}:{* item.port *} ssl default_server{% if item.backlog then %} backlog={* item.backlog *}{% end %};
         {% else %}
-        listen {* item.ip *}:{* item.port *} ssl default_server {% if enable_reuseport then %} reuseport {% end %};
+        listen {* item.ip *}:{* item.port *} ssl default_server {% if enable_reuseport then %} reuseport {% end %}{% if item.backlog then %} backlog={* item.backlog *}{% end %};
         {% end %}
         {% end %}
         {% end %}
@@ -1002,6 +1015,18 @@ http {
             set $llm_content_risk_level         '';
             set $apisix_upstream_response_time  $upstream_response_time;
             set $request_type               'traditional_http';
+
+            # declared unconditionally, so that access_log_format can refer to
+            # them whether or not coraza-waf is enabled
+            set $coraza_waf_status         '';
+            set $coraza_waf_rule_ids       '';
+            set $coraza_waf_anomaly_score  '';
+            set $coraza_waf_matches        '';
+            set $coraza_waf_body           '';
+            set $coraza_waf_limits         '';
+            set $coraza_waf_error          '';
+            set $coraza_waf_tx_id          '';
+
             set $request_llm_model              '';
 
             set $llm_time_to_first_token        '0';

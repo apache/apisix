@@ -201,7 +201,7 @@ end -- do
 
 local function reload_plugins()
     core.log.info("start to hot reload plugins")
-    plugin_mod.load()
+    require("apisix.admin.init").load_plugins()
 end
 
 

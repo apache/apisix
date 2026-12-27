@@ -550,7 +550,7 @@ Please modify "admin_key" in conf/config.yaml .
     local ip_port_to_check = {}
 
     local function listen_table_insert(listen_table, scheme, ip, port,
-                                enable_http3, enable_ipv6)
+                                enable_http3, enable_ipv6, backlog)
         if type(ip) ~= "string" then
             util.die(scheme, " listen ip format error, must be string", "\n")
         end
@@ -571,7 +571,8 @@ Please modify "admin_key" in conf/config.yaml .
                     {
                         ip = ip,
                         port = port,
-                        enable_http3 = enable_http3
+                        enable_http3 = enable_http3,
+                        backlog = backlog
                     })
             ip_port_to_check[addr] = scheme
         end
@@ -585,10 +586,20 @@ Please modify "admin_key" in conf/config.yaml .
                         {
                             ip = ip,
                             port = port,
-                            enable_http3 = enable_http3
+                            enable_http3 = enable_http3,
+                            backlog = backlog
                         })
                 ip_port_to_check[addr] = scheme
             end
+        end
+    end
+
+    local function validate_backlog(backlog, field)
+        if backlog ~= nil and (type(backlog) ~= "number"
+                or backlog <= 0 or backlog > 2147483647
+                or backlog % 1 ~= 0) then
+            util.die("ERROR: backlog in ", field,
+                     " must be a positive integer (1..2147483647).", "\n")
         end
     end
 
@@ -607,6 +618,7 @@ Please modify "admin_key" in conf/config.yaml .
                 local port = value.port
                 local enable_ipv6 = false
                 local enable_http2 = value.enable_http2
+                local backlog = value.backlog
 
                 if ip == nil then
                     ip = "0.0.0.0"
@@ -625,8 +637,10 @@ Please modify "admin_key" in conf/config.yaml .
                             .. "apisix level.", "\n")
                 end
 
+                validate_backlog(backlog, "node_listen")
+
                 listen_table_insert(node_listen, "http", ip, port,
-                        false, enable_ipv6)
+                        false, enable_ipv6, backlog)
             end
         end
     end
@@ -641,6 +655,7 @@ Please modify "admin_key" in conf/config.yaml .
         local enable_ipv6 = false
         local enable_http2 = value.enable_http2
         local enable_http3 = value.enable_http3
+        local backlog = value.backlog
 
         if ip == nil then
             ip = "0.0.0.0"
@@ -666,8 +681,10 @@ Please modify "admin_key" in conf/config.yaml .
             enable_http3_in_server_context = true
         end
 
+        validate_backlog(backlog, "ssl.listen")
+
         listen_table_insert(ssl_listen, "https", ip, port,
-                enable_http3, enable_ipv6)
+                enable_http3, enable_ipv6, backlog)
     end
 
     yaml_conf.apisix.ssl.listen = ssl_listen

@@ -257,7 +257,7 @@ GET /early-plugin/test;jsessionid=x?foo=1
 --- more_headers
 Host: servlet-uri.test
 --- response_body eval
-"observed-upstream-uri=/early-plugin/test;jsessionid=x\nrequest-uri=/early-plugin/test;jsessionid=x?foo=1\n"
+"observed-upstream-uri=/early-plugin/test;jsessionid=x?foo=1\nrequest-uri=/early-plugin/test;jsessionid=x?foo=1\n"
 --- no_error_log
 [error]
 

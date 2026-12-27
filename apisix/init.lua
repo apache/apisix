@@ -574,7 +574,13 @@ local function verify_https_client(ctx)
             return false, 421
         end
 
+        -- a resumed session does not go through the handshake verification
         local verified = apisix_base_flags.client_cert_verified_in_handshake
+                         and ctx.var.ssl_session_reused ~= "r"
+        if not verified and matched_ssl.value.client.skip_mtls_uri_regex then
+            -- exempt URIs need no client certificate
+            verified = skip_mtls(matched_ssl, ctx)
+        end
         if not verified then
             -- vanilla OpenResty requires to check the verification result
             local res = ctx.var.ssl_client_verify
@@ -641,11 +647,17 @@ end
 --
 -- We set api_ctx.var.upstream_uri early so early plugins (like ext-plugin,
 -- graphql-limit-count) observe the servlet path parameters.
--- Query arguments are appended after rewrite and access plugin phases complete.
+-- The initial value keeps the original query, so that a plugin that writes
+-- ngx.var.upstream_uri directly, which ctx.var cannot track, still differs from
+-- it when it drops the query. After the rewrite and access phases, an unchanged
+-- value is rebuilt with the current query arguments.
 local function set_servlet_upstream_uri(api_ctx, uri)
     local servlet_uri = core.utils.uri_safe_encode(uri)
-    api_ctx.var.upstream_uri = servlet_uri
+    local initial_uri = servlet_uri .. (api_ctx.var.is_args or "")
+                        .. (api_ctx.var.args or "")
+    api_ctx.var.upstream_uri = initial_uri
     api_ctx.servlet_upstream_uri = servlet_uri
+    api_ctx.servlet_upstream_uri_initial = initial_uri
     api_ctx.servlet_upstream_uri_overridden = false
 end
 
@@ -692,6 +704,13 @@ local function common_phase(phase_name)
 end
 
 
+-- The upstream schemes whose connection presents `api_ctx.upstream_ssl`: in
+-- http, https and grpcs in set_http_upstream_tls (apisix/upstream.lua) and wss
+-- in websocket_content_phase below; in stream, tls in
+-- set_stream_upstream_client_cert (apisix/upstream.lua).
+local CLIENT_CERT_SCHEMES = is_http and {https = true, grpcs = true, wss = true}
+                            or {tls = true}
+
 -- Resolve the upstream client certificate referenced by `tls.client_cert_id`
 -- into `api_ctx.upstream_ssl`. Shared by the http and stream subsystems.
 -- Returns false on error (invalid/missing referenced ssl object).
@@ -715,10 +734,15 @@ local function resolve_upstream_client_cert(api_ctx)
     core.log.info("matched upstream client ssl object, id: ", cert_id,
                   ", type: ", upstream_ssl.type)
 
-    -- avoid the per-request deepcopy done by fetch_secrets when the ssl object
-    -- holds plain cert/key
-    if apisix_secret.has_secret_ref(upstream_ssl) then
-        upstream_ssl = apisix_secret.fetch_secrets(upstream_ssl, true) or upstream_ssl
+    if not CLIENT_CERT_SCHEMES[up_conf.scheme] then
+        return true
+    end
+
+    local err
+    upstream_ssl, err = apisix_secret.fetch_ssl_secrets(upstream_ssl)
+    if not upstream_ssl then
+        core.log.error("failed to get ssl cert: ", err)
+        return false
     end
 
     api_ctx.upstream_ssl = upstream_ssl
@@ -1050,6 +1074,8 @@ function _M.http_access_phase()
         router.router_http.match(api_ctx)
         -- restore so downstream phases never observe the encoded-slash uri
         api_ctx.var.uri = normalized_uri
+        -- kept for path based authz plugins to check this form too
+        api_ctx.encoded_slash_uri = match_uri
     else
         router.router_http.match(api_ctx)
     end
@@ -1166,12 +1192,18 @@ function _M.http_access_phase()
     span:finish(ngx_ctx)
 
     if api_ctx.servlet_upstream_uri then
+        -- read nginx's value: a plugin may have set it through ngx.var,
+        -- which leaves the cached ctx.var value outdated
+        local upstream_uri = ngx_var.upstream_uri
         if (not api_ctx.servlet_upstream_uri_overridden and
-            api_ctx.var.upstream_uri == api_ctx.servlet_upstream_uri) or
-           not api_ctx.var.upstream_uri or api_ctx.var.upstream_uri == "" then
+            upstream_uri == api_ctx.servlet_upstream_uri_initial) or
+           not upstream_uri or upstream_uri == "" then
             api_ctx.var.upstream_uri = api_ctx.servlet_upstream_uri
                                        .. (api_ctx.var.is_args or "")
                                        .. (api_ctx.var.args or "")
+        elseif upstream_uri ~= api_ctx.var.upstream_uri then
+            -- refresh the cached value for later readers, such as data-mask
+            api_ctx.var.upstream_uri = upstream_uri
         end
     end
 

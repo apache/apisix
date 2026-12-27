@@ -50,6 +50,10 @@ It will match the path with the prefix `/blog/bar`. For example, `/blog/bar/a`,
 
 Full match has a higher priority than deep prefix matching.
 
+With the default `radixtree_host_uri` router, this path comparison happens within one router group. APISIX first searches Routes whose `host` or `hosts` match the request, then falls back to Routes without a host only when the host-bound search has no match. A Route with `service_id` and no host of its own inherits the Service's `hosts` value and is included in the host-bound search.
+
+For example, a Route for host `api.example.com` and URI `/anything/*` handles `GET /anything/demo` with that host before a hostless Route for the exact URI `/anything/demo`. With another request host, the host-bound Route does not match, so APISIX falls back to the hostless exact Route. Therefore, path specificity is not compared globally across host-bound and URI-only Routes.
+
 Here are the rules:
 
 ```

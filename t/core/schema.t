@@ -150,3 +150,39 @@ passed
 GET /t
 --- response_body eval
 qr/ok: false err: .* invalid JSON type: invalid type/
+
+
+
+=== TEST 5: check_data applies every constraint to secret reference strings
+--- config
+    location /t {
+        content_by_lua_block {
+            local core = require("apisix.core")
+            local schema = {
+                type = "object",
+                properties = {
+                    id = {type = "string", pattern = "^[0-9]+$", maxLength = 5},
+                    role = {enum = {"user"}},
+                },
+            }
+
+            for _, data in ipairs({
+                {id = "$env://abcdefgh"},
+                {id = "$secret://vault/1/x"},
+                {role = "$ENV://admin"},
+            }) do
+                local ok = core.schema.check(schema, data)
+                local data_ok, err = core.schema.check_data(schema, data)
+                ngx.say("check: ", ok, ", check_data: ", data_ok, " ", err)
+            end
+
+            ngx.say("valid: ", core.schema.check_data(schema, {id = "123", role = "user"}))
+        }
+    }
+--- request
+GET /t
+--- response_body
+check: true, check_data: false property "id" validation failed: string too long, expected at most 5, got 15
+check: true, check_data: false property "id" validation failed: string too long, expected at most 5, got 19
+check: true, check_data: false property "role" validation failed: matches none of the enum values
+valid: true

@@ -103,6 +103,17 @@ apisix:
     ssl_trusted_certificate: /path/to/certs/ca-certificates.crt       # path of CA certificate used by the etcd server
 ```
 
+When `etcd.tls.verify` is enabled (the default), APISIX also checks that the etcd server certificate matches `etcd.tls.sni`, or the host of the etcd endpoint when `sni` is not set. An IP address is matched against the IP address entries of the certificate's subject alternative names. If the endpoint address is not covered by the certificate, set `sni` to a name the certificate contains:
+
+```yaml title="conf/config.yaml"
+deployment:
+  etcd:
+    host:
+      - "https://127.0.0.1:2379"
+    tls:
+      sni: etcd.example.com       # a name in the etcd server certificate
+```
+
 ## Protect Route
 
 ### Why use it

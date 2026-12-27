@@ -62,7 +62,7 @@ __DATA__
         }
     }
 --- response_body_like eval
-qr/\{"header_prefix":"X-"\}\n\{"appid":"wolf-rbac-app","server":"http:\/\/127\.0\.0\.1:12180"\}/
+qr/\{"header_prefix":"X-"\}\n\{"appid":"wolf-rbac-app","server":"http:\/\/127\.0\.0\.1:12180","ssl_verify":true\}/
 
 
 
@@ -1033,7 +1033,7 @@ qr/header_prefix is no longer supported in consumer configuration/
         }
     }
 --- response_body
-{"appid":"wolf-rbac-app","server":"http://127.0.0.1:12180"}
+{"appid":"wolf-rbac-app","server":"http://127.0.0.1:12180","ssl_verify":true}
 
 
 

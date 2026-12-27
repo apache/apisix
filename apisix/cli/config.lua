@@ -85,6 +85,9 @@ local _M = {
         count = 512,
         neg_ttl = 60,
         neg_count = 512
+      },
+      consumer = {
+        count = 4096
       }
     },
     tracing = false
@@ -217,6 +220,7 @@ local _M = {
     "proxy-control",
     "request-id",
     "zipkin",
+    "coraza-waf",
     "ext-plugin-pre-req",
     "fault-injection",
     "mocking",

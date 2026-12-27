@@ -40,6 +40,8 @@ The `aws-lambda` Plugin eases the integration of APISIX with [AWS Lambda](https:
 
 The Plugin supports authentication and authorization with AWS via IAM user credentials and API Gateway's API key.
 
+The Plugin reads the whole request body before it calls the function, so the `Expect` header is not forwarded. Headers that only apply to the client connection (`Connection`, `Keep-Alive`, `Proxy-Connection`, `TE`, `Trailer`, `Transfer-Encoding`, `Upgrade` and `HTTP2-Settings`) are not forwarded either. Interim (`1xx`) responses from the function are skipped, and only the final response is returned to the client. If the function answers with `101 Switching Protocols` or sends more than 10 interim responses, the Plugin returns `502 Bad Gateway`.
+
 ## Attributes
 
 | Name                         | Type    | Required | Default       | Valid values | Description                                                                                                                                                        |

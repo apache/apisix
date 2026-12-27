@@ -681,3 +681,118 @@ apisix:
 --- response_body
 Basic ZWxhc3RpYzoxMjM0NTY=
 encrypted
+
+
+
+=== TEST 23: ssl_verify defaults to true
+--- config
+    location /t {
+        content_by_lua_block {
+            local plugin = require("apisix.plugins.loki-logger")
+            local conf = {endpoint_addrs = {"https://127.0.0.1:1983"}}
+            local ok, err = plugin.check_schema(conf)
+            if not ok then
+                ngx.say(err)
+                return
+            end
+            ngx.say("ssl_verify: ", conf.ssl_verify)
+        }
+    }
+--- response_body
+ssl_verify: true
+
+
+
+=== TEST 24: set https endpoint whose certificate does not match the host, ssl_verify unset
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+            local code, body = t('/apisix/admin/routes/1',
+                ngx.HTTP_PUT,
+                [[{
+                    "plugins": {
+                        "loki-logger": {
+                            "endpoint_addrs": ["https://127.0.0.1:1983"],
+                            "endpoint_uri": "/echo",
+                            "batch_max_size": 1
+                        }
+                    },
+                    "upstream": {
+                        "nodes": {
+                            "127.0.0.1:1980": 1
+                        },
+                        "type": "roundrobin"
+                    },
+                    "uri": "/hello"
+                }]]
+            )
+
+            if code >= 300 then
+                ngx.status = code
+            end
+            ngx.say(body)
+        }
+    }
+--- response_body
+passed
+
+
+
+=== TEST 25: the log server certificate is verified by default
+--- request
+GET /hello
+--- response_body
+hello world
+--- error_log
+certificate host mismatch
+--- wait: 2
+
+
+
+=== TEST 26: set ssl_verify to false on the same endpoint
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+            local code, body = t('/apisix/admin/routes/1',
+                ngx.HTTP_PUT,
+                [[{
+                    "plugins": {
+                        "loki-logger": {
+                            "endpoint_addrs": ["https://127.0.0.1:1983"],
+                            "endpoint_uri": "/echo",
+                            "batch_max_size": 1,
+                            "ssl_verify": false
+                        }
+                    },
+                    "upstream": {
+                        "nodes": {
+                            "127.0.0.1:1980": 1
+                        },
+                        "type": "roundrobin"
+                    },
+                    "uri": "/hello"
+                }]]
+            )
+
+            if code >= 300 then
+                ngx.status = code
+            end
+            ngx.say(body)
+        }
+    }
+--- response_body
+passed
+
+
+
+=== TEST 27: the log is delivered when ssl_verify is false
+--- request
+GET /hello
+--- response_body
+hello world
+--- no_error_log
+certificate host mismatch
+failed to process entries
+--- wait: 2
