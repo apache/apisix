@@ -106,12 +106,13 @@ function _M.access(conf, ctx)
     -- parse the results of the decision
     local data, err = core.json.decode(res.body)
 
-    if not data then
-        core.log.error("invalid response body: ", res.body, " err: ", err)
+    if type(data) ~= "table" then
+        core.log.error("invalid response body: ", res.body,
+                       " err: ", err or "expected JSON object")
         return 503
     end
 
-    if not data.result then
+    if type(data.result) ~= "table" then
         core.log.error("invalid OPA decision format: ", res.body,
                        " err: `result` field does not exist")
         return 503
@@ -120,25 +121,25 @@ function _M.access(conf, ctx)
     local result = data.result
 
     if not result.allow then
-        if result.headers then
+        if type(result.headers) == "table" then
             core.response.set_header(result.headers)
         end
 
         local status_code = 403
-        if result.status_code then
+        if type(result.status_code) == "number" then
             status_code = result.status_code
         end
 
         local reason = nil
-        if result.reason then
+        if result.reason and result.reason ~= core.json.null then
             reason = type(result.reason) == "table"
                 and core.json.encode(result.reason)
                 or result.reason
         end
 
         return status_code, reason
-    else if conf.send_headers_upstream then
-        local headers = result.headers or {}
+    elseif conf.send_headers_upstream then
+        local headers = type(result.headers) == "table" and result.headers or {}
         -- set headers from the OPA response, clearing any client-supplied
         -- values for configured headers not present in the OPA response
         for _, name in ipairs(conf.send_headers_upstream) do
@@ -148,7 +149,6 @@ function _M.access(conf, ctx)
         end
         -- discard cached request headers so downstream readers observe the update
         ctx.headers = nil
-        end
     end
 end
 

@@ -82,3 +82,87 @@ X-Foo: client-value
 --- error_code: 200
 --- response_body_unlike eval
 qr/x-foo/
+
+
+
+=== TEST 3: handle non-table OPA JSON responses and null fields without crashing
+--- config
+    location /v1/data/null_body {
+        content_by_lua_block {
+            ngx.say("null")
+        }
+    }
+    location /v1/data/scalar_body {
+        content_by_lua_block {
+            ngx.say("123")
+        }
+    }
+    location /v1/data/null_result {
+        content_by_lua_block {
+            ngx.say([[{"result":null}]])
+        }
+    }
+    location /v1/data/null_headers {
+        content_by_lua_block {
+            ngx.say([[{"result":{"allow":true,"headers":null}}]])
+        }
+    }
+    location /v1/data/null_deny {
+        content_by_lua_block {
+            ngx.say([[{"result":{"allow":false,"headers":null,"status_code":null,"reason":null}}]])
+        }
+    }
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+            local http = require("resty.http")
+            local host = "http://127.0.0.1:" .. ngx.var.server_port
+            local cases = {
+                { id = "1", uri = "/opa_null_body", policy = "null_body" },
+                { id = "2", uri = "/opa_scalar_body", policy = "scalar_body" },
+                { id = "3", uri = "/opa_null_result", policy = "null_result" },
+                { id = "4", uri = "/opa_null_headers", policy = "null_headers", send_headers = true },
+                { id = "5", uri = "/opa_null_deny", policy = "null_deny" },
+            }
+
+            for _, c in ipairs(cases) do
+                local opa_conf = {
+                    host = host,
+                    policy = c.policy,
+                }
+                if c.send_headers then
+                    opa_conf.send_headers_upstream = { "X-User" }
+                end
+                local code, body = t("/apisix/admin/routes/" .. c.id, ngx.HTTP_PUT, {
+                    uri = c.uri,
+                    plugins = {
+                        ["proxy-rewrite"] = { uri = "/hello" },
+                        opa = opa_conf,
+                    },
+                    upstream = {
+                        type = "roundrobin",
+                        nodes = { ["127.0.0.1:1980"] = 1 },
+                    },
+                })
+                assert(code < 300, body)
+            end
+
+            ngx.sleep(0.5)
+            local httpc = http.new()
+            for _, c in ipairs(cases) do
+                local res = assert(httpc:request_uri(host .. c.uri, {
+                    headers = { ["X-User"] = "spoofed" },
+                }))
+                ngx.say(c.policy, ": ", res.status)
+            end
+        }
+    }
+--- response_body
+null_body: 503
+scalar_body: 503
+null_result: 503
+null_headers: 200
+null_deny: 403
+--- no_error_log
+attempt to index local
+lua entry thread aborted
