@@ -2791,3 +2791,102 @@ qr/127\.0\.0\.1:1980 200 [\d.]+ \"\S+\" \S+ \S+ [\d.]+ 30 15 45 true false 0 \S*
 OK
 --- no_error_log
 [error]
+
+
+
+=== TEST 76: streaming - interleaved tool call arguments stay within their own content block
+--- config
+    location /t {
+        content_by_lua_block {
+            local core = require("apisix.core")
+            local converter = require("apisix.plugins.ai-protocols.converters.anthropic-messages-to-openai-chat")
+
+            -- Each step is a chunk: a list of { tool index, arguments } pairs, or a text
+            local function trace(steps, finish_reason)
+                local state = { is_first = true }
+                local seen = {}
+                local out = {}
+
+                local function run(parsed)
+                    for _, event in ipairs(converter.convert_sse_events(parsed, {}, state) or {}) do
+                        local data = core.json.decode(event.data)
+                        if data.type == "content_block_start" then
+                            local block = data.content_block
+                            core.table.insert(out, "start" .. data.index .. ":"
+                                                   .. (block.id or block.type))
+                        elseif data.type == "content_block_delta" then
+                            core.table.insert(out, data.index .. ":"
+                                                   .. (data.delta.partial_json or data.delta.text))
+                        elseif data.type == "content_block_stop" then
+                            core.table.insert(out, "stop" .. data.index)
+                        end
+                    end
+                end
+
+                for _, step in ipairs(steps) do
+                    local delta = {}
+                    if type(step) == "string" then
+                        delta.content = step
+                    else
+                        delta.tool_calls = {}
+                        for _, part in ipairs(step) do
+                            local call = { index = part[1], ["function"] = { arguments = part[2] } }
+                            if not seen[part[1]] then
+                                seen[part[1]] = true
+                                call.id = "call_" .. part[1]
+                                call["function"].name = "f"
+                            end
+                            core.table.insert(delta.tool_calls, call)
+                        end
+                    end
+                    run({ type = "data", data = { id = "x", model = "m",
+                                                  choices = {{ delta = delta }} } })
+                end
+                if finish_reason then
+                    run({ type = "data", data = {
+                        choices = {{ delta = {}, finish_reason = finish_reason }} } })
+                end
+                run({ type = "done" })
+                return core.table.concat(out, " ")
+            end
+
+            local interleaved = [[start0:call_0 0:{"a": 0:1} stop0 ]]
+                                .. [[start1:call_1 1:{"b":2} stop1]]
+            local cases = {
+                { "one call per chunk",
+                  { {{0, '{"a":'}}, {{1, '{"b":'}}, {{0, '1}'}}, {{1, '2}'}} },
+                  [[start0:call_0 0:{"a": 0:1} stop0 start1:call_1 1:{"b": 1:2} stop1]] },
+                { "both calls in each chunk",
+                  { {{0, '{"a":'}, {1, '{"b":'}}, {{0, '1}'}, {1, '2}'}} },
+                  [[start0:call_0 0:{"a": 0:1} stop0 start1:call_1 1:{"b": 1:2} stop1]] },
+                { "second call completes first",
+                  { {{0, '{"a":'}}, {{1, '{"b":'}}, {{1, '2}'}}, {{0, '1}'}} },
+                  interleaved },
+                { "sequential calls are streamed as they come",
+                  { {{0, '{"a":'}}, {{0, '1}'}}, {{1, '{"b":'}}, {{1, '2}'}} },
+                  [[start0:call_0 0:{"a": 0:1} stop0 start1:call_1 1:{"b": 1:2} stop1]] },
+                { "braces and split escapes inside strings",
+                  { {{0, [[{"a":"}\]]}}, {{1, '{"b":2}'}}, {{0, [["}"]]}}, {{0, '}'}} },
+                  [[start0:call_0 0:{"a":"}\ 0:"}" 0:} stop0 start1:call_1 1:{"b":2} stop1]] },
+                { "text after the calls",
+                  { {{0, '{"a":'}}, {{1, '{"b":2}'}}, {{0, '1}'}}, "hi" },
+                  interleaved .. [[ start2:text 2:hi stop2]] },
+                { "arguments that never complete",
+                  { {{0, '{"a":'}}, {{1, '{"b":2}'}} },
+                  [[start0:call_0 0:{"a": stop0 start1:call_1 1:{"b":2} stop1]] },
+            }
+
+            for _, case in ipairs(cases) do
+                for _, finish_reason in ipairs({ "tool_calls", false }) do
+                    local got = trace(case[2], finish_reason)
+                    assert(got == case[3], case[1] .. ": " .. got)
+                end
+            end
+
+            ngx.say("OK")
+        }
+    }
+--- response_body
+OK
+--- no_error_log
+[error]
