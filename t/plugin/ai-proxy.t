@@ -1333,21 +1333,29 @@ Content-Type: application/json
     location /t {
         content_by_lua_block {
             local http = require("apisix.plugins.ai-transport.http")
-            local headers = http.construct_forward_headers({
+            local ext_headers = {
                 authorization = "Bearer x",
-            }, {
+                ["Transfer-Encoding"] = "chunked",
+            }
+            local client_headers = {
                 Host = "client.example",
                 ["Content-Length"] = "12",
-                ["Transfer-Encoding"] = "chunked",
+                ["Transfer-Encoding"] = {"gzip", "chunked"},
                 ["Accept-Encoding"] = "gzip",
                 ["X-Request-Id"] = "abc",
-            })
-            local function has(name)
-                return headers[name] ~= nil
+            }
+            local headers = http.construct_forward_headers(ext_headers, client_headers)
+            for k in pairs(headers) do
+                local lower = k:lower()
+                if lower == "host" or lower == "content-length"
+                   or lower == "transfer-encoding" or lower == "accept-encoding" then
+                    ngx.say("blacklist leak: ", k)
+                    return
+                end
             end
-            if has("host") or has("content-length") or has("transfer-encoding")
-               or has("accept-encoding") then
-                ngx.say("blacklist leak")
+            if client_headers["Transfer-Encoding"] == nil
+               or ext_headers["Transfer-Encoding"] ~= "chunked" then
+                ngx.say("input mutated")
                 return
             end
             if headers["authorization"] ~= "Bearer x" then
@@ -1370,39 +1378,66 @@ passed
 
 
 
-=== TEST 41: set route for chunked request forwarding
+=== TEST 41: set routes for chunked request forwarding (shaped and raw body paths)
 --- config
     location /t {
         content_by_lua_block {
             local t = require("lib.test_admin").test
-            local code, body = t('/apisix/admin/routes/1',
-                 ngx.HTTP_PUT,
-                 [[{
-                    "uri": "/anything",
-                    "plugins": {
-                        "ai-proxy": {
-                            "provider": "openai-compatible",
-                            "auth": {
-                                "header": {
-                                    "Authorization": "Bearer token"
-                                }
-                            },
-                            "options": {
-                                "model": "custom"
-                            },
-                            "override": {
-                                "endpoint": "http://127.0.0.1:6726/v1/chat/completions"
-                            },
-                            "ssl_verify": false
+            local routes = {
+                {
+                    path = "/apisix/admin/routes/chunked_shaped",
+                    body = [[{
+                        "uri": "/chunked-shaped",
+                        "plugins": {
+                            "ai-proxy": {
+                                "provider": "openai-compatible",
+                                "auth": {
+                                    "header": {
+                                        "Authorization": "Bearer token"
+                                    }
+                                },
+                                "options": {
+                                    "model": "custom"
+                                },
+                                "override": {
+                                    "endpoint": "http://127.0.0.1:6737/v1/chat/completions"
+                                },
+                                "ssl_verify": false
+                            }
                         }
-                    }
-                }]]
-            )
+                    }]],
+                },
+                {
+                    path = "/apisix/admin/routes/chunked_raw",
+                    body = [[{
+                        "uri": "/chunked-raw",
+                        "plugins": {
+                            "ai-proxy": {
+                                "provider": "openai-compatible",
+                                "auth": {
+                                    "header": {
+                                        "Authorization": "Bearer token"
+                                    }
+                                },
+                                "override": {
+                                    "endpoint": "http://127.0.0.1:6737/v1/chat/completions"
+                                },
+                                "ssl_verify": false
+                            }
+                        }
+                    }]],
+                },
+            }
 
-            if code >= 300 then
-                ngx.status = code
+            for _, r in ipairs(routes) do
+                local code, body = t(r.path, ngx.HTTP_PUT, r.body)
+                if code >= 300 then
+                    ngx.status = code
+                    ngx.say(body)
+                    return
+                end
             end
-            ngx.say(body)
+            ngx.say("passed")
         }
     }
 --- response_body
@@ -1410,11 +1445,11 @@ passed
 
 
 
-=== TEST 42: chunked client request reaches the upstream with consistent framing
+=== TEST 42: chunked client requests (shaped and raw body) reach upstream with consistent framing
 --- http_config
     server {
         server_name chunked_check;
-        listen 6726;
+        listen 6737;
         default_type 'application/json';
         location / {
             content_by_lua_block {
@@ -1425,11 +1460,14 @@ passed
                 local decoded = json.decode(body) or {}
                 local msg = decoded.messages and decoded.messages[1] or {}
                 ngx.say(json.encode({
-                    result = string.format("te=%s cl_match=%s content=%s app=%s",
-                        tostring(headers["transfer-encoding"] or "none"),
-                        tostring(tonumber(headers["content-length"]) == #body),
-                        tostring(msg.content),
-                        tostring(headers["x-app-header"])),
+                    te = tostring(headers["transfer-encoding"] or "none"),
+                    cl_type = type(headers["content-length"]),
+                    cl_match = tonumber(headers["content-length"]) == #body,
+                    model = tostring(decoded.model),
+                    role = tostring(msg.role),
+                    content = tostring(msg.content),
+                    raw = body,
+                    app = tostring(headers["x-app-header"]),
                 }))
             }
         }
@@ -1437,46 +1475,68 @@ passed
 --- config
     location /t {
         content_by_lua_block {
-            local body = [[{"messages":[{"role":"user","content":"What is 1+1?"}]}]]
-            local sock = ngx.socket.tcp()
-            sock:settimeout(5000)
-            local ok, err = sock:connect("127.0.0.1", 1984)
-            if not ok then
-                ngx.say("connect: ", err)
-                return
+            local json = require("cjson.safe")
+            local cases = {
+                {
+                    uri = "/chunked-shaped",
+                    body = [[{"messages":[{"role":"user","content":"What is 1+1?"}]}]],
+                    check_raw = false,
+                },
+                {
+                    uri = "/chunked-raw",
+                    body = [[{ "model": "custom", "messages": [ { "role": "user", "content": "What is 1+1?" } ] }]],
+                    check_raw = true,
+                },
+            }
+
+            for _, tc in ipairs(cases) do
+                local sock = ngx.socket.tcp()
+                sock:settimeout(5000)
+                local ok, err = sock:connect("127.0.0.1", 1984)
+                if not ok then
+                    ngx.say("connect: ", err)
+                    return
+                end
+                local half = math.floor(#tc.body / 2)
+                local req = "POST " .. tc.uri .. " HTTP/1.1\r\n"
+                    .. "Host: 127.0.0.1\r\n"
+                    .. "Content-Type: application/json\r\n"
+                    .. "X-App-Header: keep-me\r\n"
+                    .. "Transfer-Encoding: chunked\r\n"
+                    .. "Connection: close\r\n\r\n"
+                    .. string.format("%x\r\n", half) .. tc.body:sub(1, half) .. "\r\n"
+                    .. string.format("%x\r\n", #tc.body - half) .. tc.body:sub(half + 1) .. "\r\n"
+                    .. "0\r\n\r\n"
+                local bytes, err = sock:send(req)
+                if not bytes then
+                    ngx.say("send: ", err)
+                    return
+                end
+                local resp, err = sock:receive("*a")
+                sock:close()
+                if not resp then
+                    ngx.say("receive: ", err)
+                    return
+                end
+                local status = resp:match("^HTTP/1%.1 (%d+)")
+                local body_part = resp:match("\r\n\r\n(.*)$") or ""
+                local resp_json = body_part:match("(%b{})")
+                local data = resp_json and json.decode(resp_json) or {}
+                ngx.say(string.format("%s status=%s te=%s cl_single=%s cl_match=%s model=%s role=%s content=%s raw_match=%s app=%s",
+                    tc.uri, tostring(status), tostring(data.te),
+                    tostring(data.cl_type == "string"), tostring(data.cl_match),
+                    tostring(data.model), tostring(data.role), tostring(data.content),
+                    tostring(not tc.check_raw or data.raw == tc.body), tostring(data.app)))
             end
-            local half = math.floor(#body / 2)
-            local req = "POST /anything HTTP/1.1\r\n"
-                .. "Host: 127.0.0.1\r\n"
-                .. "Content-Type: application/json\r\n"
-                .. "X-App-Header: keep-me\r\n"
-                .. "Transfer-Encoding: chunked\r\n"
-                .. "Connection: close\r\n\r\n"
-                .. string.format("%x\r\n", half) .. body:sub(1, half) .. "\r\n"
-                .. string.format("%x\r\n", #body - half) .. body:sub(half + 1) .. "\r\n"
-                .. "0\r\n\r\n"
-            local bytes, err = sock:send(req)
-            if not bytes then
-                ngx.say("send: ", err)
-                return
-            end
-            local resp, err = sock:receive("*a")
-            sock:close()
-            if not resp then
-                ngx.say("receive: ", err)
-                return
-            end
-            ngx.say(resp:match("^HTTP/1%.1 (%d+)"))
-            ngx.say(resp:match('"result":"([^"]*)"'))
         }
     }
 --- response_body
-200
-te=none cl_match=true content=What is 1+1? app=keep-me
+/chunked-shaped status=200 te=none cl_single=true cl_match=true model=custom role=user content=What is 1+1? raw_match=true app=keep-me
+/chunked-raw status=200 te=none cl_single=true cl_match=true model=custom role=user content=What is 1+1? raw_match=true app=keep-me
 
 
 
-=== TEST 43: same chunked request through the lua-resty-http client
+=== TEST 43: same chunked requests through the lua-resty-http client
 --- extra_yaml_config
 plugin_attr:
     ai-proxy:
@@ -1484,7 +1544,7 @@ plugin_attr:
 --- http_config
     server {
         server_name chunked_check;
-        listen 6726;
+        listen 6737;
         default_type 'application/json';
         location / {
             content_by_lua_block {
@@ -1495,11 +1555,15 @@ plugin_attr:
                 local decoded = json.decode(body) or {}
                 local msg = decoded.messages and decoded.messages[1] or {}
                 ngx.say(json.encode({
-                    result = string.format("te=%s cl_match=%s content=%s app=%s",
-                        tostring(headers["transfer-encoding"] or "none"),
-                        tostring(tonumber(headers["content-length"]) == #body),
-                        tostring(msg.content),
-                        tostring(headers["x-app-header"])),
+                    te = tostring(headers["transfer-encoding"] or "none"),
+                    cl_type = type(headers["content-length"]),
+                    cl_match = tonumber(headers["content-length"]) == #body,
+                    ua_resty = tostring(headers["user-agent"] or ""):find("lua-resty-http", 1, true) ~= nil,
+                    model = tostring(decoded.model),
+                    role = tostring(msg.role),
+                    content = tostring(msg.content),
+                    raw = body,
+                    app = tostring(headers["x-app-header"]),
                 }))
             }
         }
@@ -1507,39 +1571,66 @@ plugin_attr:
 --- config
     location /t {
         content_by_lua_block {
-            local body = [[{"messages":[{"role":"user","content":"What is 1+1?"}]}]]
-            local sock = ngx.socket.tcp()
-            sock:settimeout(5000)
-            local ok, err = sock:connect("127.0.0.1", 1984)
-            if not ok then
-                ngx.say("connect: ", err)
-                return
+            local json = require("cjson.safe")
+            local cases = {
+                {
+                    uri = "/chunked-shaped",
+                    body = [[{"messages":[{"role":"user","content":"What is 1+1?"}]}]],
+                    check_raw = false,
+                },
+                {
+                    uri = "/chunked-raw",
+                    body = [[{ "model": "custom", "messages": [ { "role": "user", "content": "What is 1+1?" } ] }]],
+                    check_raw = true,
+                },
+            }
+
+            for _, tc in ipairs(cases) do
+                local sock = ngx.socket.tcp()
+                sock:settimeout(5000)
+                local ok, err = sock:connect("127.0.0.1", 1984)
+                if not ok then
+                    ngx.say("connect: ", err)
+                    return
+                end
+                local half = math.floor(#tc.body / 2)
+                local req = "POST " .. tc.uri .. " HTTP/1.1\r\n"
+                    .. "Host: 127.0.0.1\r\n"
+                    .. "Content-Type: application/json\r\n"
+                    .. "X-App-Header: keep-me\r\n"
+                    .. "Transfer-Encoding: chunked\r\n"
+                    .. "Connection: close\r\n\r\n"
+                    .. string.format("%x\r\n", half) .. tc.body:sub(1, half) .. "\r\n"
+                    .. string.format("%x\r\n", #tc.body - half) .. tc.body:sub(half + 1) .. "\r\n"
+                    .. "0\r\n\r\n"
+                local bytes, err = sock:send(req)
+                if not bytes then
+                    ngx.say("send: ", err)
+                    return
+                end
+                local resp, err = sock:receive("*a")
+                sock:close()
+                if not resp then
+                    ngx.say("receive: ", err)
+                    return
+                end
+                local status = resp:match("^HTTP/1%.1 (%d+)")
+                local body_part = resp:match("\r\n\r\n(.*)$") or ""
+                local resp_json = body_part:match("(%b{})")
+                local data = resp_json and json.decode(resp_json) or {}
+                ngx.say(string.format("%s status=%s te=%s cl_single=%s cl_match=%s ua_resty=%s model=%s role=%s content=%s raw_match=%s app=%s",
+                    tc.uri, tostring(status), tostring(data.te),
+                    tostring(data.cl_type == "string"), tostring(data.cl_match),
+                    tostring(data.ua_resty),
+                    tostring(data.model), tostring(data.role), tostring(data.content),
+                    tostring(not tc.check_raw or data.raw == tc.body), tostring(data.app)))
             end
-            local half = math.floor(#body / 2)
-            local req = "POST /anything HTTP/1.1\r\n"
-                .. "Host: 127.0.0.1\r\n"
-                .. "Content-Type: application/json\r\n"
-                .. "X-App-Header: keep-me\r\n"
-                .. "Transfer-Encoding: chunked\r\n"
-                .. "Connection: close\r\n\r\n"
-                .. string.format("%x\r\n", half) .. body:sub(1, half) .. "\r\n"
-                .. string.format("%x\r\n", #body - half) .. body:sub(half + 1) .. "\r\n"
-                .. "0\r\n\r\n"
-            local bytes, err = sock:send(req)
-            if not bytes then
-                ngx.say("send: ", err)
-                return
-            end
-            local resp, err = sock:receive("*a")
-            sock:close()
-            if not resp then
-                ngx.say("receive: ", err)
-                return
-            end
-            ngx.say(resp:match("^HTTP/1%.1 (%d+)"))
-            ngx.say(resp:match('"result":"([^"]*)"'))
+
+            local t = require("lib.test_admin").test
+            t("/apisix/admin/routes/chunked_shaped", ngx.HTTP_DELETE)
+            t("/apisix/admin/routes/chunked_raw", ngx.HTTP_DELETE)
         }
     }
 --- response_body
-200
-te=none cl_match=true content=What is 1+1? app=keep-me
+/chunked-shaped status=200 te=none cl_single=true cl_match=true ua_resty=true model=custom role=user content=What is 1+1? raw_match=true app=keep-me
+/chunked-raw status=200 te=none cl_single=true cl_match=true ua_resty=true model=custom role=user content=What is 1+1? raw_match=true app=keep-me
