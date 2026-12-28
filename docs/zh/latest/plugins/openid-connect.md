@@ -391,7 +391,9 @@ Cookie 会话存储在客户端，APISIX 通常无法单独将其失效。要启
 }
 ```
 
-`revocation_fail_mode` 默认为 `open`，即接受无法检查的会话；`closed` 则拒绝这些会话。无论哪种模式，登录和登出都需要存储可写，否则返回 `503`；失败的登出仍会清除 Cookie。无法写入的刷新在 `closed` 模式下返回 `503`，在 `open` 模式下被跳过并保留旧 Cookie。各模式的行为请参见[选择会话模式](#选择会话模式)。要禁用吊销，请删除 `revocation` 和 `exchange_once`（后者由插件设置，Admin API 会返回它）。
+`revocation_fail_mode` 默认为 `open`，即接受无法检查的会话。`closed` 则拒绝这些会话。登录时如果无法写入 Redis，两种模式都会返回 `503`。刷新时如果无法写入 Redis，`closed` 模式会返回 `503`，`open` 模式会保留旧 Cookie。详见[选择会话模式](#选择会话模式)和[登出行为与限制](#登出行为与限制)。
+
+要禁用吊销，请删除 `session.revocation`，并删除 `session.revoke_reuse` 或将其设为 `false`。如果显式设置了 `session.exchange_once`，也要将其删除。插件会在运行时自动启用 `exchange_once`。只有显式配置该字段时，Admin API 才会返回它。
 
 每次刷新都会以新的会话 ID 保存会话，并发送新的 Cookie。启用吊销后，会话只能被保存一次：旧的 Cookie 在 `session.stale_ttl` 秒内仍可读取，因此并发请求可以继续工作，之后将被拒绝。登出会吊销当前提交的 Cookie，以及由它保存出的所有 Cookie。
 
@@ -412,7 +414,8 @@ Cookie 会话存储在客户端，APISIX 通常无法单独将其失效。要启
 | Redis 不可用，已吊销的 Cookie | 被接受 | 被拒绝 | 被拒绝 |
 | 登录，Redis 无法写入 | `503` | `503` | 失败 |
 | 会话刷新，Redis 无法写入 | 跳过，保留旧 Cookie | `503` | 通过 |
-| 登出，Redis 无法写入 | `503`，Cookie 被清除 | `503`，Cookie 被清除 | 会话被删除；Redis 不可用时保留 |
+| 使用有效 Cookie 登出，Redis 拒绝写入 | `503`，清除 Cookie | `503`，清除 Cookie | 如果 Redis 允许删除，则删除会话 |
+| 使用有效 Cookie 登出，无法连接 Redis | `503`，清除 Cookie | `503`，清除 Cookie | 保留会话和 Cookie |
 | 登出后的 Cookie 副本 | 被拒绝，其他 worker 最多在 `revocation_cache_ttl` 之后 | 被拒绝，其他 worker 最多在 `revocation_cache_ttl` 之后 | 被拒绝 |
 | 会话有效期间的 Cookie 副本 | 有效；`session.revoke_reuse` 可检测重用 | 有效；`session.revoke_reuse` 可检测重用 | 有效；没有重用检测 |
 | Redis 丢失数据 | 已吊销的 Cookie 再次有效 | 已吊销的 Cookie 再次有效 | 所有用户被登出 |
@@ -422,7 +425,7 @@ Cookie 会话存储在客户端，APISIX 通常无法单独将其失效。要启
 * **无状态，`closed`：** 与有状态会话一样，请求需要 Redis，但令牌仍在 Cookie 中，故障不会丢失任何数据。
 * **有状态：** 令牌保存在服务器上，登出会删除会话。每个请求都需要 Redis。
 
-只要登出无法吊销某个 Cookie，它的副本在超时之前就一直有效，因此请将超时设置得较短。更改 `session.secret` 会使所有用户登出。参见[登出行为与限制](#登出行为与限制)。
+登出失败后，Cookie 副本可能仍然有效，因此请将超时时间设得较短。更改 `session.secret` 会使所有用户登出。参见[登出行为与限制](#登出行为与限制)。
 
 #### 并发刷新
 
@@ -446,7 +449,8 @@ Cookie 会话存储在客户端，APISIX 通常无法单独将其失效。要启
 
 - **登出会吊销当前提交的 Cookie，以及由它保存出的 Cookie。** 在它之前由其他人保存的 Cookie（例如最先被使用的副本），只有启用 `revoke_reuse`，或登出发生在该次保存后的 `stale_ttl` 秒内时才会被吊销。
 - **启用吊销不会使现有会话失效。** 在未启用吊销时保存的 Cookie 仍然有效，登出时会像其他 Cookie 一样被吊销。
-- **无法写入 Redis 的登出，在两种失败模式下都会返回 `503` 并清除 Cookie。** 登出不会继续到身份提供方。被复制的 Cookie 在超时之前仍然有效，除非使用仍然持有的 Cookie 再次登出；再次登出会完成上一次失败尝试遗留的吊销。
+- **吊销失败时返回 `503`。** 如果无法连接 Redis，或 Redis 拒绝写入吊销记录，两种模式下 APISIX 都会清除浏览器中有效的会话 Cookie 及其分片。在 `closed` 模式下，即使在打开会话前读取 Redis 失败，也会清除 Cookie。APISIX 不会将浏览器重定向到身份提供商的登出页面。清除浏览器 Cookie 无法吊销其他副本。
+- **使用原 Cookie 重试。** 等待 Redis 恢复且缓存的读取错误过期后，仍持有完整原 Cookie 的客户端可以携带它再次请求 `logout_path`，完成吊销。浏览器清除 Cookie 后，刷新页面无法重试吊销。尚未吊销的副本可能在过期前一直有效。
 - **吊销标记只保存在 Redis 中。** 如果 Redis 丢失数据，已吊销的 Cookie 在过期之前会再次被接受。如果登出必须在重启后仍然有效，请启用持久化。
 
 ### 使用 PAR 和 DPoP 的授权码流程

@@ -392,7 +392,9 @@ Cookie sessions are stored by the client and cannot normally be invalidated indi
 }
 ```
 
-`revocation_fail_mode` defaults to `open`, which accepts a session that cannot be checked. `closed` rejects it. Login and logout need a writable store in both modes and return `503` when it is not; a failed logout still clears the cookie. A refresh that cannot write is rejected with `503` in `closed` mode and skipped in `open` mode, which keeps the old cookie. See [Choosing a session mode](#choosing-a-session-mode) for what each mode does. To disable revocation, remove `revocation` and `exchange_once`, which the Plugin sets and the Admin API returns.
+`revocation_fail_mode` defaults to `open`, which accepts a session that cannot be checked. `closed` rejects it. A login that cannot write to Redis returns `503` in both modes. A refresh that cannot write to Redis returns `503` in `closed` mode and keeps the old cookie in `open` mode. See [Choosing a session mode](#choosing-a-session-mode) and [Logout behavior and limitations](#logout-behavior-and-limitations).
+
+To disable revocation, remove `session.revocation` and remove `session.revoke_reuse` or set it to `false`. If you explicitly set `session.exchange_once`, remove it too. The Plugin enables `exchange_once` automatically at runtime. The Admin API returns it only when you set it explicitly.
 
 Each refresh saves the session under a new ID and sends a new cookie. With revocation, a session can be saved only once: the old cookie is readable for `session.stale_ttl` seconds, so concurrent requests keep working, and rejected afterwards. Logout revokes the presented cookie and every cookie saved from it.
 
@@ -413,7 +415,8 @@ By default a cookie session lives in the cookie and needs no Redis. To revoke se
 | Redis down, revoked cookie | Accepted | Rejected | Rejected |
 | Login, Redis unwritable | `503` | `503` | Fails |
 | Session refresh, Redis unwritable | Skipped, old cookie kept | `503` | Goes through |
-| Logout, Redis unwritable | `503`, cookie cleared | `503`, cookie cleared | Deleted; with Redis down, kept |
+| Logout with a valid cookie, Redis rejects writes | `503`, cookie cleared | `503`, cookie cleared | Deleted if Redis permits deletion |
+| Logout with a valid cookie, Redis unreachable | `503`, cookie cleared | `503`, cookie cleared | Session and cookie retained |
 | Cookie copy after a logout | Rejected, on other workers after up to `revocation_cache_ttl` | Rejected, on other workers after up to `revocation_cache_ttl` | Rejected |
 | Cookie copy while active | Valid; `session.revoke_reuse` detects reuse | Valid; `session.revoke_reuse` detects reuse | Valid; no reuse detection |
 | Redis loses its data | Revoked cookies are valid again | Revoked cookies are valid again | Everyone is logged out |
@@ -423,7 +426,7 @@ By default a cookie session lives in the cookie and needs no Redis. To revoke se
 * **Stateless, `closed`:** Requests need Redis, as with stateful sessions, but the tokens stay in the cookie and an outage loses nothing.
 * **Stateful:** The tokens stay on the server, and a logout deletes the session. Every request needs Redis.
 
-A copy of a cookie stays valid until it times out whenever a logout cannot revoke it, so keep the timeouts short. Changing `session.secret` logs everyone out. See [Logout behavior and limitations](#logout-behavior-and-limitations).
+A copy of a cookie can remain valid after a failed logout, so keep the timeouts short. Changing `session.secret` logs everyone out. See [Logout behavior and limitations](#logout-behavior-and-limitations).
 
 #### Concurrent refreshes
 
@@ -447,7 +450,8 @@ With `session.revoke_reuse` set to `true`, the rejected old cookie is treated as
 
 - **Logout revokes the presented cookie and the cookies saved from it.** A cookie saved by someone else before it, such as a copy that was used first, is revoked only with `revoke_reuse`, or when the logout comes within `stale_ttl` seconds of that save.
 - **Enabling revocation does not end existing sessions.** A cookie saved while revocation was disabled stays valid, and a logout revokes it like any other.
-- **A logout that cannot write to Redis returns `503` in both fail modes and clears the cookie.** The logout does not continue to the identity provider. A copied cookie stays valid until it times out, or until the logout is repeated with a cookie that is still held; a repeat finishes revoking the cookies that the failed attempt left.
+- **A failed revocation returns `503`.** If Redis is unreachable or rejects the revocation write, APISIX expires the valid session cookie and its chunks in both modes. In `closed` mode, this also applies when a read fails before the session opens. APISIX does not redirect the browser to the identity provider for logout. Clearing the browser cookie does not revoke other copies.
+- **Retry with the original cookie.** After Redis recovers and any cached read error expires, a client that still holds the complete original cookie can send it to `logout_path` again to finish revocation. A browser that has already removed the cookie cannot retry by reloading the page. Unrevoked copies can remain valid until they expire.
 - **Revocation markers live only in Redis.** If Redis loses its data, revoked cookies are accepted again until they expire. Use persistence if logouts must survive a restart.
 
 ### Authorization Code Flow with PAR and DPoP
