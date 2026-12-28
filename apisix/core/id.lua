@@ -25,7 +25,9 @@ local profile          = require("apisix.core.profile")
 local log              = require("apisix.core.log")
 local uuid             = require("resty.jit-uuid")
 local lyaml            = require("lyaml")
-local resty_random     = require("resty.random")
+local ffi              = require("ffi")
+
+pcall(ffi.cdef, "int RAND_bytes(unsigned char *buf, int num);")
 local resty_str        = require("resty.string")
 local smatch           = string.match
 local open             = io.open
@@ -104,11 +106,20 @@ local function autogenerate_admin_key(default_conf)
         if admin_keys and type(admin_keys) == "table" then
             for i, admin_key in ipairs(admin_keys) do
                 if admin_key.role == "admin" and admin_key.key == "" then
-                    changed = true
-                    local random_bytes = resty_random.bytes(16, true)
-                    if not random_bytes then
-                        random_bytes = resty_random.bytes(16)
+                    -- Call RAND_bytes directly: only a return value of 1 means the
+                    -- buffer holds cryptographically strong random bytes.
+                    local buf = ffi.new("unsigned char[?]", 16)
+                    local random_bytes
+                    if ffi.C.RAND_bytes(buf, 16) == 1 then
+                        random_bytes = ffi.string(buf, 16)
                     end
+                    if not random_bytes then
+                        log.error("failed to generate admin key: ",
+                                  "the system CSPRNG (RAND_bytes) failed")
+                        error("failed to generate admin key: " ..
+                              "the system CSPRNG (RAND_bytes) failed", 0)
+                    end
+                    changed = true
                     admin_keys[i].key = resty_str.to_hex(random_bytes)
                 end
             end
