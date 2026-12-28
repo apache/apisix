@@ -33,6 +33,8 @@ description: 本文介绍了关于 API 网关 Apache APISIX azure-functions 插�
 
 启用 `azure-functions` 插件后，该插件会终止对已配置 URI 的请求，并代表客户端向 Azure Functions 发起一个新的请求。该新请求中携带了之前配置的授权详细信息，包括请求头、请求体和参数（以上参数都是从原始请求中传递的）。之后便会通过 `azure-functions` 插件，将带有响应头、状态码和响应体的信息返回给使用 APISIX 发起请求的客户端。
 
+该插件会先读完整个请求体再调用函数，因此不会转发 `Expect` 请求头。只对客户端连接有效的请求头（`Connection`、`Keep-Alive`、`Proxy-Connection`、`TE`、`Trailer`、`Transfer-Encoding`、`Upgrade` 和 `HTTP2-Settings`）也不会转发。函数返回的临时响应（`1xx`）会被跳过，只有最终响应会返回给客户端。如果函数返回 `101 Switching Protocols`，或者返回的临时响应超过 10 个，插件会返回 `502 Bad Gateway`。
+
 ## 属性
 
 | 名称                   | 类型    | 必选项 | 默认值 | 有效值     | 描述                                                         |

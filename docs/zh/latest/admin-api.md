@@ -65,7 +65,7 @@ deployment:
             port: 9180                  # Admin API 监听的 端口，必须使用与 node_listen 不同的端口。
 ```
 
-每个 key 的 `role` 取值为 `admin`（可以读取和修改配置）或 `viewer`（只能读取配置）。除非 `admin_key_required` 为 `false`（即关闭 key 校验），否则 加载配置时会拒绝其他取值，也会拒绝没有 `role` 的 key。启用 key 校验时，每个条目必须是映射，提供的 key 必须是字符串或 `null`。空字符串、缺失或 `null` 的 key 都不会匹配任何请求。只有 `admin` 角色且 key 为 `''` 时，APISIX 才会在启动时生成 key，并写入配置文件。
+每个 key 的 `role` 取值为 `admin`（可以读取和修改配置）或 `viewer`（只能读取配置）。`viewer` key 读取的数据与 `admin` key 相同，包括明文的消费者凭证和密钥管理配置，因此只应分配给可以接触这些值的运维人员。除非 `admin_key_required` 为 `false`（即关闭 key 校验），否则 加载配置时会拒绝其他取值，也会拒绝没有 `role` 的 key。启用 key 校验时，每个条目必须是映射，提供的 key 必须是字符串或 `null`。空字符串、缺失或 `null` 的 key 都不会匹配任何请求。只有 `admin` 角色且 key 为 `''` 时，APISIX 才会在启动时生成 key，并写入配置文件。
 
 ### 使用环境变量 {#using-environment-variables}
 
@@ -1381,7 +1381,7 @@ SSL 资源请求地址：/apisix/admin/ssls/{id}
 | keys        | 否   | 私钥字符串数组 | `certs` 对应的证书私钥，需要与 `certs` 一一对应。该字段支持使用 [APISIX Secret](./terminology/secret.md) 资源，将值保存在 Secret Manager 中。                                                          |                                                  |
 | client.ca   | 否   | 证书 |  设置将用于客户端证书校验的 `CA` 证书。该特性需要 OpenResty 为 1.19 及以上版本。  |                                                  |
 | client.depth | 否   | 辅助 |  设置客户端证书校验的深度，默认为 1。该特性需要 OpenResty 为 1.19 及以上版本。 |                                             |
-| client.skip_mtls_uri_regex | 否   | PCRE 正则表达式数组 |  用来匹配请求的 URI，如果匹配，则该请求将绕过客户端证书的检查，也就是跳过 MTLS。启用 `match_uri_encoded_slash` 时，包含编码斜杠（`%2F`）的 URI 需要在解码形式和保留 `%2F` 的形式下都匹配。 | ["/hello[0-9]+", "/foobar"]                                            |
+| client.skip_mtls_uri_regex | 否   | PCRE 正则表达式数组 |  用来匹配请求的 URI，如果匹配，则该请求将绕过客户端证书的检查，也就是跳过 MTLS。启用 `match_uri_encoded_slash` 时，包含编码斜杠（`%2F`）的 URI 需要在解码形式和保留 `%2F` 的形式下都匹配。启用 `normalize_uri_like_servlet` 或 `delete_uri_tail_slash` 时，用于路由匹配的 URI 也需要匹配。 | ["/hello[0-9]+", "/foobar"]                                            |
 | snis        | 是   | 匹配规则       | 非空数组形式，可以匹配多个 SNI。                                                                         |                                                  |
 | desc        | 否   | 辅助          | 证书描述。        | certs for production env                                               |
 | labels      | 否   | 匹配规则       | 标识附加属性的键值对。                                                                                   | {"version":"v2","build":"16","env":"production"} |

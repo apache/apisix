@@ -48,11 +48,12 @@ end
 function _M.before_proxy(conf, ctx)
     local labels = ctx.consumer and ctx.consumer.labels
 
-    -- no labels to map: just drop client-supplied copies of the configured headers
+    -- drop client-supplied copies of the configured headers
+    for header in pairs(conf.headers) do
+        core.request.clear_header(ctx, header)
+    end
+
     if not labels then
-        for header in pairs(conf.headers) do
-            core.request.set_header(ctx, header, nil)
-        end
         return
     end
 
@@ -60,7 +61,7 @@ function _M.before_proxy(conf, ctx)
             core.json.delay_encode(labels))
 
     for header, label_key in pairs(conf.headers) do
-        -- remove leading $ character, set value (nil clears any client-supplied copy)
+        -- remove leading $ character, set value
         local label_value = labels[label_key:sub(2)]
         core.request.set_header(ctx, header, label_value)
     end

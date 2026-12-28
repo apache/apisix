@@ -1282,11 +1282,11 @@ local function authenticate(plugin_conf, ctx)
     -- plugin advertises as outputs so client-supplied values cannot bleed
     -- through to the upstream.
     ctx.openid_connect_client_x_access_token = core.request.header(ctx, "X-Access-Token")
-    core.request.set_header(ctx, "X-Access-Token", nil)
-    core.request.set_header(ctx, "X-Userinfo", nil)
-    core.request.set_header(ctx, "X-ID-Token", nil)
-    core.request.set_header(ctx, "X-Refresh-Token", nil)
-    core.request.set_header(ctx, "X-Raw-ID-Token", nil)
+    core.request.clear_header(ctx, "X-Access-Token")
+    core.request.clear_header(ctx, "X-Userinfo")
+    core.request.clear_header(ctx, "X-ID-Token")
+    core.request.clear_header(ctx, "X-Refresh-Token")
+    core.request.clear_header(ctx, "X-Raw-ID-Token")
 
     -- Previously, we multiply conf.timeout before storing it in etcd.
     -- If the timeout is too large, we should not multiply it again.
@@ -1648,6 +1648,9 @@ function _M.rewrite(plugin_conf, ctx)
     if upstream_headers then
         local values = upstream_header_values(upstream_headers,
                                               ctx.openid_connect_claim_sources or {})
+        for _, mapping in ipairs(upstream_headers) do
+            core.request.clear_header(ctx, mapping.header)
+        end
         for _, mapping in ipairs(upstream_headers) do
             core.request.set_header(ctx, mapping.header, values[mapping.header])
         end

@@ -33,6 +33,8 @@ The `openfunction` Plugin is used to integrate APISIX with [CNCF OpenFunction](h
 
 This Plugin can be configured on a Route and requests will be sent to the configured OpenFunction API endpoint as the upstream.
 
+The Plugin reads the whole request body before it calls the function, so the `Expect` header is not forwarded. Headers that only apply to the client connection (`Connection`, `Keep-Alive`, `Proxy-Connection`, `TE`, `Trailer`, `Transfer-Encoding`, `Upgrade` and `HTTP2-Settings`) are not forwarded either. Interim (`1xx`) responses from the function are skipped, and only the final response is returned to the client. If the function answers with `101 Switching Protocols` or sends more than 10 interim responses, the Plugin returns `502 Bad Gateway`.
+
 ## Attributes
 
 | Name                        | Type    | Required | Default | Valid values | Description                                                                                                |

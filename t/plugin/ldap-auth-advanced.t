@@ -415,6 +415,7 @@ WWW-Authenticate: Basic realm="ldap"
             local headers = {
                 "X-Authenticated-Groups", "X-Consumer-Username",
                 "X-Credential-Identifier", "X-Consumer-Custom-ID",
+                "x_consumer_username",
             }
             local ctx = { var = {} }
             local before = {}
@@ -436,9 +437,10 @@ X-Authenticated-Groups: injected
 X-Consumer-Username: spoofed-user
 X-Credential-Identifier: spoofed-cred
 X-Consumer-Custom-ID: spoofed-id
+X_Consumer_Username: spoofed-alias
 --- response_body
-before: injected spoofed-user spoofed-cred spoofed-id
-after: nil nil nil nil
+before: injected spoofed-user spoofed-cred spoofed-id spoofed-alias
+after: nil nil nil nil nil
 
 
 

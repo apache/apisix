@@ -60,6 +60,8 @@ The URI-specific rules run before the body-only rules. This prevents Bedrock Con
 
 Requests that include `Content-Type` must use `application/json`. If the header is omitted, the Plugin treats the body as JSON. The request body cannot exceed `max_req_body_size`, which defaults to 67,108,864 bytes; a larger body is rejected with HTTP `413`.
 
+When `override.endpoint` has no path, passthrough sends the request to the client's request path. The path is percent-encoded again before it is sent, so characters the client sent encoded, such as `%3F` or `%25`, reach the LLM upstream encoded.
+
 Passthrough does not provide a named AI protocol to downstream AI-aware Plugins. Usage extraction, prompt decoration, content-moderation text extraction, and protocol conversion therefore do not run for a passthrough body. The `ai-prompt-template` Plugin runs earlier in the rewrite phase and can replace the body before protocol detection, so the rendered body can match a named protocol or remain passthrough.
 
 For a named protocol, the Plugin uses it directly when the selected provider supports it. Otherwise, it uses a registered converter to a protocol supported by the provider. The request is rejected when neither native support nor a compatible converter is available.

@@ -553,3 +553,37 @@ X-Consumer-Role: admin
 qr/(?s)^(?!.*x-consumer-role).*x-consumer-username: bob/
 --- no_error_log
 [error]
+
+
+
+=== TEST 18: other spellings of the consumer headers are dropped, consumer without labels
+--- request
+GET /print_request_received
+--- more_headers
+apikey: key-bob
+X-Consumer-Username: forged
+X_Consumer_Username: forged
+X-Credential_Identifier: forged
+x_consumer_custom_id: forged
+X_Consumer_Role: forged
+--- response_body_like eval
+qr/(?s)^(?!.*forged).*x-consumer-username: bob/
+--- no_error_log
+[error]
+
+
+
+=== TEST 19: other spellings of the consumer headers are dropped, consumer with labels
+--- request
+GET /print_request_received
+--- more_headers
+apikey: key-a
+X-Consumer-Username: forged
+X_Consumer_Username: forged
+X-Credential_Identifier: forged
+x_consumer_custom_id: forged
+X_Consumer_Role: forged
+--- response_body_like eval
+qr/(?s)^(?!.*forged).*x-consumer-username: jack/
+--- no_error_log
+[error]

@@ -86,7 +86,7 @@ local function extract_auth_header(authorization)
     local decoded = ngx.decode_base64(m[1])
 
     if not decoded then
-        return nil, "Failed to decode authentication header: " .. m[1]
+        return nil, "Failed to decode authentication header"
     end
 
     local res
@@ -95,7 +95,7 @@ local function extract_auth_header(authorization)
         return nil, "Split authorization err:" .. err
     end
     if #res < 2 then
-        return nil, "Split authorization err: invalid decoded data: " .. decoded
+        return nil, "Split authorization err: invalid decoded data"
     end
 
     obj.username = ngx.re.gsub(res[1], "\\s+", "", "jo")

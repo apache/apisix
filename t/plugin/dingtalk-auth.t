@@ -593,6 +593,40 @@ passed
             assert(res3.body ~= "none\n",
                 "verified X-Userinfo should be set, got: " .. (res3.body or "nil"))
 
+            -- other spellings of X-Userinfo must not reach the upstream either
+            local code4 = t('/apisix/admin/routes/4',
+                ngx.HTTP_PUT,
+                [[{
+                    "methods": ["GET"],
+                    "upstream": {
+                        "nodes": {"127.0.0.1:1980": 1},
+                        "type": "roundrobin"
+                    },
+                    "plugins": {
+                        "dingtalk-auth": {
+                            "app_key": "testappkey",
+                            "app_secret": "testappsecret",
+                            "secret": "my-session-secret",
+                            "access_token_url": "http://127.0.0.1:10421/v1.0/oauth2/accessToken",
+                            "userinfo_url": "http://127.0.0.1:10421/topapi/v2/user/getuserinfo",
+                            "set_userinfo_header": false,
+                            "redirect_uri": "/login"
+                        }
+                    },
+                    "uri": "/print_request_received"
+                }]]
+            )
+            assert(code4 <= 201, "setup print route failed: " .. tostring(code4))
+
+            local res4, err4 = httpc:request_uri(base .. "/print_request_received", {
+                method = "GET",
+                headers = {["Cookie"] = cookie, ["X_Userinfo"] = forged},
+            })
+            assert(res4, err4)
+            assert(res4.status == 200, "expected 200 on print route, got " .. res4.status)
+            assert(not res4.body:find("userinfo", 1, true),
+                "forged X_Userinfo must not reach upstream, got: " .. res4.body)
+
             ngx.say("passed")
         }
     }

@@ -33,6 +33,8 @@ The `azure-functions` Plugin is used to integrate APISIX with [Azure Serverless 
 
 When enabled, the Plugin terminates the ongoing request to the configured URI and initiates a new request to Azure Functions on behalf of the client with configured authorization details, request headers, body and parameters (all three passed from the original request). It returns back the response with headers, status code and the body to the client that initiated the request with APISIX.
 
+The Plugin reads the whole request body before it calls the function, so the `Expect` header is not forwarded. Headers that only apply to the client connection (`Connection`, `Keep-Alive`, `Proxy-Connection`, `TE`, `Trailer`, `Transfer-Encoding`, `Upgrade` and `HTTP2-Settings`) are not forwarded either. Interim (`1xx`) responses from the function are skipped, and only the final response is returned to the client. If the function answers with `101 Switching Protocols` or sends more than 10 interim responses, the Plugin returns `502 Bad Gateway`.
+
 ## Attributes
 
 | Name                   | Type    | Required | Default | Valid values | Description                                                                                                                           |

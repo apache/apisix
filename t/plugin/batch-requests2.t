@@ -495,3 +495,107 @@ timeout
 --- response_body
 1th response code: 200
 2th response code: 504
+
+
+
+=== TEST 12: share the common headers and query between the pipeline requests
+--- config
+    location = /t {
+        content_by_lua_block {
+            local json = require("toolkit.json")
+            local t = require("lib.test_admin").test
+
+            local batch = {headers = {}, query = {}, pipeline = {}}
+            for i = 1, 500 do
+                batch.headers["common-" .. i] = "v"
+                batch.query["common-" .. i] = "v"
+            end
+            for i = 1, 500 do
+                batch.pipeline[i] = {path = "/noop"}
+            end
+            -- runs in the same worker while the batch is still being processed
+            batch.pipeline[500].path = "/live-memory"
+
+            collectgarbage()
+            local before = collectgarbage("count")
+            local code, message, body = t("/apisix/batch-requests", ngx.HTTP_POST, batch)
+            if code ~= 200 then
+                ngx.say(code, " ", message)
+                return
+            end
+
+            local responses = json.decode(body)
+            local used = tonumber(responses[500].body) - before
+            if used > 4 * 1024 then
+                ngx.say("memory in use while processing the batch: ", used, " KiB")
+                return
+            end
+            ngx.say("responses: ", #responses, ", first: ", responses[1].status,
+                    ", last: ", responses[500].status)
+        }
+    }
+    location = /noop {
+        content_by_lua_block {
+            ngx.print("ok")
+        }
+    }
+    location = /live-memory {
+        content_by_lua_block {
+            collectgarbage()
+            ngx.print(collectgarbage("count"))
+        }
+    }
+--- request
+GET /t
+--- response_body
+responses: 500, first: 200, last: 200
+
+
+
+=== TEST 13: a pipeline request does not affect the headers and query of the next one
+--- config
+    location = /t {
+        content_by_lua_block {
+            local json = require("toolkit.json")
+            local t = require("lib.test_admin").test
+            local code, message, body = t("/apisix/batch-requests", ngx.HTTP_POST, {
+                headers = {["X-Common"] = "common", ["X-Both"] = "common"},
+                query = {common = "common", both = "common"},
+                pipeline = {
+                    {
+                        path = "/echo",
+                        headers = {["X-Both"] = "own", ["X-Outer"] = "own", ["X-Own"] = "own"},
+                        query = {both = "own", own = "own"},
+                    },
+                    {path = "/echo"},
+                    {path = "/echo", headers = {["X-Own"] = "third"}, query = {own = "third"}},
+                },
+            }, nil, {["X-Outer"] = "outer", ["X-Both"] = "outer"})
+            if code ~= 200 then
+                ngx.say(code, " ", message)
+                return
+            end
+
+            for _, response in ipairs(json.decode(body)) do
+                ngx.say(response.body)
+            end
+        }
+    }
+    location = /echo {
+        content_by_lua_block {
+            local fields = {}
+            for _, name in ipairs({"x-common", "x-both", "x-outer", "x-own"}) do
+                fields[#fields + 1] = name .. "=" .. (ngx.req.get_headers()[name] or "")
+            end
+            for _, name in ipairs({"common", "both", "own"}) do
+                fields[#fields + 1] = name .. "=" .. (ngx.req.get_uri_args()[name] or "")
+            end
+            ngx.print(table.concat(fields, " "))
+        }
+    }
+--- request
+GET /t
+--- response_body
+x-common=common x-both=own x-outer=own x-own=own common=common both=own own=own
+x-common=common x-both=common x-outer=outer x-own= common=common both=common own=
+x-common=common x-both=common x-outer=outer x-own=third common=common both=common own=third

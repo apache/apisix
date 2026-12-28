@@ -46,7 +46,7 @@ description: 本文介绍了关于 Apache APISIX `wolf-rbac` 插件的基本信�
 
 | 名称 | 类型 | 必选项 | 默认值 | 描述 |
 | --- | --- | --- | --- | --- |
-| header_prefix | string | 否 | "X-" | 身份 HTTP 头的前缀。`wolf-rbac` 在鉴权成功后，会在请求头 (用于传给后端) 及响应头 (用于传给前端) 中添加 3 个 header：`{prefix}UserId`、`{prefix}Username`、`{prefix}Nickname`。客户端传入的同名请求头会在鉴权前被移除。 |
+| header_prefix | string | 否 | "X-" | 身份 HTTP 头的前缀。`wolf-rbac` 在鉴权成功后，会在请求头 (用于传给后端) 及响应头 (用于传给前端) 中添加 3 个 header：`{prefix}UserId`、`{prefix}Username`、`{prefix}Nickname`。客户端传入的同名请求头会在鉴权前被移除，包括仅大小写或 `-` 与 `_` 不同的写法。 |
 
 ## 接口
 

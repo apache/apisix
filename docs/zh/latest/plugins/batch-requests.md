@@ -71,7 +71,7 @@ plugins:
 
 ## 配置插件
 
-默认情况下，可以发送到 `/apisix/batch-requests` 的最大请求体和每个 pipeline 请求的最大响应体均为 1 MiB，单个 pipeline 的响应体总大小上限为 10 MiB。你可以通过 `/apisix/admin/plugin_metadata/batch-requests` 更改这些全局插件元数据配置：
+默认情况下，可以发送到 `/apisix/batch-requests` 的最大请求体和每个 pipeline 请求的最大响应体均为 1 MiB，单个 pipeline 的响应体总大小上限为 10 MiB，单个 pipeline 中所有请求的请求头和查询字符串的总大小上限为 64 MiB。你可以通过 `/apisix/admin/plugin_metadata/batch-requests` 更改这些全局插件元数据配置：
 
 :::note
 
@@ -101,8 +101,17 @@ curl http://127.0.0.1:9180/apisix/admin/plugin_metadata/batch-requests \
 | ---------------------------- | ------- | ------ | -------- | -------- | ------------------------------------------------ |
 | max_body_size                | integer | 是     | 1048576  | [1, ...] | 请求体的最大大小，单位：bytes。                  |
 | max_pipeline_items           | integer | 是     | 1000     | [1, ...] | 单个 pipeline 中允许的最大请求数量。             |
+| max_request_header_size_total | integer | 否    | 67108864 | [1, ...] | 单个 pipeline 中所有请求的请求头和查询字符串的最大总大小，单位：bytes。参见[请求头和查询字符串的总大小](#请求头和查询字符串的总大小)。 |
 | max_response_body_size       | integer | 否     | 1048576  | [1, ...] | 每个 pipeline 请求的最大响应体大小，单位：bytes。 |
 | max_response_body_size_total | integer | 否     | 10485760 | [1, ...] | 单个 pipeline 的最大响应体总大小，单位：bytes。  |
+
+### 请求头和查询字符串的总大小
+
+APISIX 会将批次级别的 `headers` 和 `query`，以及从外层请求继承的请求头，应用到 pipeline 中的每个请求，因此它们的总大小会随请求数量增长。
+
+`max_request_header_size_total` 限制 pipeline 中所有请求最终携带的请求头和查询字符串的总大小，包括各个请求自身设置的部分。每个请求头或查询参数按其名称与值的长度之和再加 4 字节计算。如果批量请求超出该限制，APISIX 会返回 `400`，且不会发送 pipeline 中的任何请求。
+
+在 NGINX 默认配置下，APISIX 对每个请求最多接受约 33 KB 的请求头，每个连接最多处理 1000 个请求，因此 APISIX 能够完整处理的批量请求不会达到默认上限。如果你调大了 NGINX 的限制，例如 `large_client_header_buffers` 或 `keepalive_requests`，可能也需要调大 `max_request_header_size_total`。
 
 ## 请求和响应格式
 
