@@ -1459,6 +1459,15 @@ passed
                 local headers = ngx.req.get_headers()
                 local decoded = json.decode(body) or {}
                 local msg = decoded.messages and decoded.messages[1] or {}
+                local leaked = {}
+                for _, name in ipairs({"connection", "keep-alive", "proxy-connection", "te",
+                                       "trailer", "upgrade", "http2-settings", "expect"}) do
+                    -- "Connection: keep-alive" is what the HTTP client itself may send
+                    if headers[name] and not (name == "connection"
+                                              and headers[name] == "keep-alive") then
+                        table.insert(leaked, name .. "=" .. tostring(headers[name]))
+                    end
+                end
                 ngx.say(json.encode({
                     te = tostring(headers["transfer-encoding"] or "none"),
                     cl_type = type(headers["content-length"]),
@@ -1468,6 +1477,8 @@ passed
                     content = tostring(msg.content),
                     raw = body,
                     app = tostring(headers["x-app-header"]),
+                    proxy_auth = tostring(headers["proxy-authorization"]),
+                    leaked = #leaked == 0 and "none" or table.concat(leaked, ","),
                 }))
             }
         }
@@ -1503,7 +1514,15 @@ passed
                     .. "Content-Type: application/json\r\n"
                     .. "X-App-Header: keep-me\r\n"
                     .. "Transfer-Encoding: chunked\r\n"
-                    .. "Connection: close\r\n\r\n"
+                    .. "Proxy-Authorization: Basic Zm9vOmJhcg==\r\n"
+                    .. "Keep-Alive: timeout=5\r\n"
+                    .. "Proxy-Connection: keep-alive\r\n"
+                    .. "TE: trailers\r\n"
+                    .. "Trailer: X-Checksum\r\n"
+                    .. "Upgrade: h2c\r\n"
+                    .. "HTTP2-Settings: AAMAAABkAAQAAP__\r\n"
+                    .. "Expect: 100-continue\r\n"
+                    .. "Connection: close, TE, Upgrade, HTTP2-Settings\r\n\r\n"
                     .. string.format("%x\r\n", half) .. tc.body:sub(1, half) .. "\r\n"
                     .. string.format("%x\r\n", #tc.body - half) .. tc.body:sub(half + 1) .. "\r\n"
                     .. "0\r\n\r\n"
@@ -1518,21 +1537,23 @@ passed
                     ngx.say("receive: ", err)
                     return
                 end
+                resp = resp:gsub("^HTTP/1%.1 100 Continue\r\n\r\n", "")
                 local status = resp:match("^HTTP/1%.1 (%d+)")
                 local body_part = resp:match("\r\n\r\n(.*)$") or ""
                 local resp_json = body_part:match("(%b{})")
                 local data = resp_json and json.decode(resp_json) or {}
-                ngx.say(string.format("%s status=%s te=%s cl_single=%s cl_match=%s model=%s role=%s content=%s raw_match=%s app=%s",
+                ngx.say(string.format("%s status=%s te=%s cl_single=%s cl_match=%s model=%s role=%s content=%s raw_match=%s app=%s proxy_auth=%s leaked=%s",
                     tc.uri, tostring(status), tostring(data.te),
                     tostring(data.cl_type == "string"), tostring(data.cl_match),
                     tostring(data.model), tostring(data.role), tostring(data.content),
-                    tostring(not tc.check_raw or data.raw == tc.body), tostring(data.app)))
+                    tostring(not tc.check_raw or data.raw == tc.body), tostring(data.app),
+                    tostring(data.proxy_auth), tostring(data.leaked)))
             end
         }
     }
 --- response_body
-/chunked-shaped status=200 te=none cl_single=true cl_match=true model=custom role=user content=What is 1+1? raw_match=true app=keep-me
-/chunked-raw status=200 te=none cl_single=true cl_match=true model=custom role=user content=What is 1+1? raw_match=true app=keep-me
+/chunked-shaped status=200 te=none cl_single=true cl_match=true model=custom role=user content=What is 1+1? raw_match=true app=keep-me proxy_auth=Basic Zm9vOmJhcg== leaked=none
+/chunked-raw status=200 te=none cl_single=true cl_match=true model=custom role=user content=What is 1+1? raw_match=true app=keep-me proxy_auth=Basic Zm9vOmJhcg== leaked=none
 
 
 
@@ -1554,6 +1575,15 @@ plugin_attr:
                 local headers = ngx.req.get_headers()
                 local decoded = json.decode(body) or {}
                 local msg = decoded.messages and decoded.messages[1] or {}
+                local leaked = {}
+                for _, name in ipairs({"connection", "keep-alive", "proxy-connection", "te",
+                                       "trailer", "upgrade", "http2-settings", "expect"}) do
+                    -- "Connection: keep-alive" is what the HTTP client itself may send
+                    if headers[name] and not (name == "connection"
+                                              and headers[name] == "keep-alive") then
+                        table.insert(leaked, name .. "=" .. tostring(headers[name]))
+                    end
+                end
                 ngx.say(json.encode({
                     te = tostring(headers["transfer-encoding"] or "none"),
                     cl_type = type(headers["content-length"]),
@@ -1564,6 +1594,8 @@ plugin_attr:
                     content = tostring(msg.content),
                     raw = body,
                     app = tostring(headers["x-app-header"]),
+                    proxy_auth = tostring(headers["proxy-authorization"]),
+                    leaked = #leaked == 0 and "none" or table.concat(leaked, ","),
                 }))
             }
         }
@@ -1599,7 +1631,15 @@ plugin_attr:
                     .. "Content-Type: application/json\r\n"
                     .. "X-App-Header: keep-me\r\n"
                     .. "Transfer-Encoding: chunked\r\n"
-                    .. "Connection: close\r\n\r\n"
+                    .. "Proxy-Authorization: Basic Zm9vOmJhcg==\r\n"
+                    .. "Keep-Alive: timeout=5\r\n"
+                    .. "Proxy-Connection: keep-alive\r\n"
+                    .. "TE: trailers\r\n"
+                    .. "Trailer: X-Checksum\r\n"
+                    .. "Upgrade: h2c\r\n"
+                    .. "HTTP2-Settings: AAMAAABkAAQAAP__\r\n"
+                    .. "Expect: 100-continue\r\n"
+                    .. "Connection: close, TE, Upgrade, HTTP2-Settings\r\n\r\n"
                     .. string.format("%x\r\n", half) .. tc.body:sub(1, half) .. "\r\n"
                     .. string.format("%x\r\n", #tc.body - half) .. tc.body:sub(half + 1) .. "\r\n"
                     .. "0\r\n\r\n"
@@ -1614,16 +1654,18 @@ plugin_attr:
                     ngx.say("receive: ", err)
                     return
                 end
+                resp = resp:gsub("^HTTP/1%.1 100 Continue\r\n\r\n", "")
                 local status = resp:match("^HTTP/1%.1 (%d+)")
                 local body_part = resp:match("\r\n\r\n(.*)$") or ""
                 local resp_json = body_part:match("(%b{})")
                 local data = resp_json and json.decode(resp_json) or {}
-                ngx.say(string.format("%s status=%s te=%s cl_single=%s cl_match=%s ua_resty=%s model=%s role=%s content=%s raw_match=%s app=%s",
+                ngx.say(string.format("%s status=%s te=%s cl_single=%s cl_match=%s ua_resty=%s model=%s role=%s content=%s raw_match=%s app=%s proxy_auth=%s leaked=%s",
                     tc.uri, tostring(status), tostring(data.te),
                     tostring(data.cl_type == "string"), tostring(data.cl_match),
                     tostring(data.ua_resty),
                     tostring(data.model), tostring(data.role), tostring(data.content),
-                    tostring(not tc.check_raw or data.raw == tc.body), tostring(data.app)))
+                    tostring(not tc.check_raw or data.raw == tc.body), tostring(data.app),
+                    tostring(data.proxy_auth), tostring(data.leaked)))
             end
 
             local t = require("lib.test_admin").test
@@ -1632,5 +1674,5 @@ plugin_attr:
         }
     }
 --- response_body
-/chunked-shaped status=200 te=none cl_single=true cl_match=true ua_resty=true model=custom role=user content=What is 1+1? raw_match=true app=keep-me
-/chunked-raw status=200 te=none cl_single=true cl_match=true ua_resty=true model=custom role=user content=What is 1+1? raw_match=true app=keep-me
+/chunked-shaped status=200 te=none cl_single=true cl_match=true ua_resty=true model=custom role=user content=What is 1+1? raw_match=true app=keep-me proxy_auth=Basic Zm9vOmJhcg== leaked=none
+/chunked-raw status=200 te=none cl_single=true cl_match=true ua_resty=true model=custom role=user content=What is 1+1? raw_match=true app=keep-me proxy_auth=Basic Zm9vOmJhcg== leaked=none
