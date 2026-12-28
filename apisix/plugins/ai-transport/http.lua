@@ -77,17 +77,30 @@ end
 
 --- Build forwarded headers from client request + extra headers.
 -- Copies `client_headers`, merges ext_opts_headers (lowercased),
--- forces Content-Type to application/json, removes host/content-length.
+-- forces Content-Type to application/json, removes the blacklisted headers.
 -- `client_headers` is the downstream request's headers to forward (proxy path),
 -- or nil for a self-contained internal request (e.g. ai-request-rewrite calling
 -- an LLM to rewrite the body), which must not leak the client's Authorization,
 -- Cookie or other headers to a third-party endpoint. The caller passes them in
 -- explicitly, so the transport carries no `ctx` / downstream-request coupling.
+-- The body is sent as a plain Lua string with its own framing, so the client's
+-- content-length and transfer-encoding do not apply to it. The connection-level
+-- headers only describe the client's connection to APISIX; forwarding them can,
+-- for example, make the upstream switch protocols.
 function _M.construct_forward_headers(ext_opts_headers, client_headers)
     local blacklist = {
         "host",
         "content-length",
+        "transfer-encoding",
         "accept-encoding",
+        "connection",
+        "keep-alive",
+        "proxy-connection",
+        "te",
+        "trailer",
+        "upgrade",
+        "http2-settings",
+        "expect",
     }
 
     local headers = {}
