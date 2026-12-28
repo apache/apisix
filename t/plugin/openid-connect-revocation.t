@@ -28,6 +28,11 @@ add_block_preprocessor(sub {
         $block->set_value("no_error_log", "[error]");
     }
 
+    # as in a default installation, where the Plugin has this dictionary
+    if (!defined $block->http_config) {
+        $block->set_value("http_config", "lua_shared_dict refresh 1m;");
+    }
+
     if (!defined $block->request) {
         $block->set_value("request", "GET /t");
     }
@@ -281,6 +286,14 @@ done
                     error_field = "allOf",
                 },
                 {
+                    name = "exchange once without revocation",
+                    session = {
+                        secret = secret,
+                        exchange_once = true,
+                    },
+                    error_field = "allOf",
+                },
+                {
                     name = "reuse detection without revocation",
                     session = {
                         secret = secret,
@@ -509,7 +522,7 @@ OIDC session revocation store unavailable
                     return oidc.fail(get_err)
                 end
                 local first_status = res.status
-                local cookie_cleared = res.headers["Set-Cookie"] ~= nil
+                local cookie_cleared = oidc.cleared(res)
                 local marks_after_failure = oidc.marks(red, prefix)
 
                 -- the failed logout cleared the cookie, but the browser can still send its copy
@@ -622,7 +635,7 @@ failed to destroy session
                     return oidc.fail(get_err)
                 end
                 local first_status = res.status
-                local cookie_cleared = res.headers["Set-Cookie"] ~= nil
+                local cookie_cleared = oidc.cleared(res)
                 local second_revoked = (assert(red:get(second_key))):find("^1:") ~= nil
                 local first_still_points_on = assert(red:get(first_key)) == first_record
                 local leaf_untouched = assert(red:exists(leaf_key)) == 0
@@ -811,16 +824,18 @@ OIDC session revocation store unavailable
                 end
 
                 -- the login helper returns an error, or raises one, when the callback
-                -- does not end with a redirect
+                -- does not end with a redirect; the error holds the status of the callback
                 local called, cookie, _, login_err = pcall(oidc.login)
+                local callback_status = type(login_err) == "string"
+                                        and login_err:match("status (%d+)$")
                 ngx.say(fail_mode, ": logged_in=", tostring(called and cookie ~= nil
-                        and login_err == nil))
+                        and login_err == nil), " callback=", tostring(callback_status))
             end
         }
     }
 --- response_body
-open: logged_in=false
-closed: logged_in=false
+open: logged_in=false callback=503
+closed: logged_in=false callback=503
 --- error_log
 OIDC session revocation store unavailable
 
@@ -871,7 +886,7 @@ OIDC session revocation store unavailable
             res = oidc.get(httpc, "/logout", cookie)
             allow(true)
             say("unwritable_logout", res and res.status or "err")
-            say("logout_cookie_cleared", res and tostring(res.headers["Set-Cookie"] ~= nil) or "err")
+            say("logout_cookie_cleared", res and tostring(oidc.cleared(res)) or "err")
             say("copy_after_failed_logout", oidc.status(httpc, "/uri", cookie))
 
             -- a session that still exists, logout with Redis down
@@ -880,7 +895,7 @@ OIDC session revocation store unavailable
             assert(oidc.put_route(sess(1)))
             res = oidc.get(httpc4, "/logout", cookie4)
             say("down_logout", res and res.status or "err")
-            say("down_logout_cookie_cleared", res and tostring(res.headers["Set-Cookie"] ~= nil) or "err")
+            say("down_logout_cookie_cleared", res and tostring(oidc.cleared(res)) or "err")
             assert(oidc.put_route(sess(6379)))
             say("copy_after_down_logout", oidc.status(httpc4, "/uri", cookie4))
 
@@ -911,3 +926,50 @@ valid=200 down_existing=500 down_nocookie=500 unwritable_login_ok=false unwritab
     }
 --- response_body
 401 503 503 nil
+
+
+
+=== TEST 14: concurrent requests of a session without revocation share one refresh of the tokens
+--- timeout: 60
+--- config
+    location /t {
+        content_by_lua_block {
+            local oidc = require("lib.oidc_revocation")
+
+            -- no revocation: a cookie session, as every route had before. With the leeway every
+            -- request finds the access token about to expire, so every request wants to refresh
+            local cookie, httpc, err = oidc.start({
+                secret = "jwcE5v3pM9VhqLxmxFOH9uZaLo8u7KQK",
+                storage = "cookie",
+            }, {
+                access_token_expires_leeway = 3600,
+                renew_access_token_on_expiry = true,
+            })
+            if err then
+                return oidc.fail(err)
+            end
+
+            local refresh = ngx.shared.refresh
+            refresh:flush_all()
+
+            local threads = {}
+            for i = 1, 5 do
+                threads[i] = ngx.thread.spawn(function()
+                    return oidc.status(require("resty.http").new(), "/uri", cookie)
+                end)
+            end
+
+            local statuses = {}
+            for i = 1, 5 do
+                local ok, status = ngx.thread.wait(threads[i])
+                statuses[i] = ok and status or "error"
+            end
+            table.sort(statuses)
+
+            -- the refresh dictionary holds the tokens that the requests share
+            ngx.say("statuses=", table.concat(statuses, ","),
+                    " shared=", tostring(#refresh:get_keys() > 0))
+        }
+    }
+--- response_body
+statuses=200,200,200,200,200 shared=true

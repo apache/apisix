@@ -94,17 +94,17 @@ import TabItem from '@theme/TabItem';
 | session.cookie.lifetime | integer | 否 | | | 已弃用。当未设置 `session.absolute_timeout` 时，运行时会将该值映射到 `session.absolute_timeout`。请改用 `session.absolute_timeout`。 |
 | session.storage | string | 否 | cookie | ["cookie", "redis"] | 会话存储方式。 |
 | session.storage_cache_ttl | integer | 否 | 0 | >= 0 | 当 `storage` 为 `redis` 时，worker 缓存会话数据的秒数，这样并非每个请求都读取 Redis。`0` 表示禁用。登出在其他 worker 上会在其缓存条目过期后生效。 |
-| session.storage_cache_size | integer | 否 | 1024 | >= 1 | 与 `storage_cache_ttl` 配合使用，每个 worker 缓存的条目数。 |
+| session.storage_cache_size | integer | 否 | 1024 | >= 1 | 与 `storage_cache_ttl` 配合使用，每个 worker 缓存的条目数。该缓存由 worker 上的所有路由共享，由首个使用它的配置决定其大小，因此修改后需要重新加载才会生效。 |
 | session.revocation | string | 否 | | ["redis"] | 会话吊销后端。设置为 `redis` 可为 Cookie 会话启用吊销功能。必须配置 `session.redis`，且不能在 `session.storage` 为 `redis` 时使用。 |
 | session.revocation_fail_mode | string | 否 | open | ["open", "closed"] | 当吊销存储不可用时，`open` 将无法检查的会话视为未吊销，`closed` 则拒绝该会话以及会话的刷新。无论哪种模式，登录和登出都需要该存储。 |
 | session.revocation_cache_ttl | integer | 否 | 5 | | 成功吊销查询的 worker 本地缓存 TTL（秒）。`0` 禁用。 |
 | session.revocation_error_cache_ttl | integer | 否 | 5 | | 吊销存储错误的 worker 本地缓存 TTL（秒）。`0` 禁用。 |
 | session.touch_threshold | integer | 否 | 60 | >= 0 | 会话 Cookie 两次 touch 之间的间隔（秒）。启用吊销后，每次 touch 都会检查吊销存储。 |
 | session.hash_storage_key | boolean | 否 | 设置 `revocation` 时为 true | | 启用吊销后，在 Redis 中存储会话 ID 的哈希而不是会话 ID 本身，这样读取 Redis 也无法得知有效会话的 ID。 |
-| session.exchange_once | boolean | 否 | | [true] | 设置 `revocation` 时由插件设为 `true`：会话只能被保存一次，这样登出才能吊销刷新所产生的 Cookie。 |
+| session.exchange_once | boolean | 否 | | [true] | 设置 `revocation` 时由插件设为 `true`：会话只能被保存一次，这样登出才能吊销刷新所产生的 Cookie。没有 `revocation` 时不允许设置。 |
 | session.stale_ttl | integer | 否 | 10 | >= 1 | 启用吊销后，会话以新的会话 ID 保存之后，旧的会话 Cookie 仍可被读取的时间（秒），之后将被拒绝。 |
 | session.revoke_reuse | boolean | 否 | false | | 启用吊销后，将在 `stale_ttl` 之后再次使用的会话 Cookie 视为副本，并吊销由它保存出的所有 Cookie。详见 [Cookie 会话吊销](#cookie-会话吊销)。 |
-| session.revocation_cache_size | integer | 否 | 1024 | >= 1 | 启用吊销后，每个 worker 本地缓存的条目数，同时用于吊销查询结果的缓存和吊销存储错误的缓存。 |
+| session.revocation_cache_size | integer | 否 | 1024 | >= 1 | 启用吊销后，每个 worker 本地缓存的条目数，同时用于吊销查询结果的缓存和吊销存储错误的缓存。这些缓存由 worker 上的所有路由共享，由首个使用它们的配置决定其大小，因此修改后需要重新加载才会生效。 |
 | session.redis | object | 否 | | | Redis 连接配置。当 `storage` 为 `redis`，或 `revocation` 为 `redis` 时必填。 |
 | session.redis.host | string | 否 | 127.0.0.1 | | Redis 主机。 |
 | session.redis.port | integer | 否 | 6379 | | Redis 端口。 |
@@ -397,7 +397,7 @@ Cookie 会话存储在客户端，APISIX 通常无法单独将其失效。要启
 
 登出在处理该请求的 worker 上立即生效，在其他 worker 上则在缓存条目过期后生效，因此 `revocation_cache_ttl` 限定了已吊销的会话仍可能被接受的最长时间。若要在每个请求中都检查 Redis，请将 `revocation_cache_ttl` 和 `revocation_error_cache_ttl` 都设置为 `0`。使用相同 `session.redis` 配置的路由共享同一份缓存。缓存以 Cookie 名称和会话 ID 为键，因此使用不同 `session.redis` 配置的路由应使用不同的 `session.cookie_name`，否则两个路由都接受的 Cookie 可能在最多 `revocation_cache_ttl` 秒内由另一个路由的缓存给出结果。
 
-每个 worker 最多缓存 1024 条查询结果和 1024 条存储错误；`session.revocation_cache_size` 同时作用于两者。
+每个 worker 最多缓存 1024 条查询结果和 1024 条存储错误；`session.revocation_cache_size` 同时作用于两者。这些缓存由 worker 上的所有路由共享，由首个使用它们的配置决定其大小，因此在路由上修改 `revocation_cache_size` 后需要重新加载才会生效。
 
 #### 选择会话模式
 
@@ -428,7 +428,7 @@ Cookie 会话存储在客户端，APISIX 通常无法单独将其失效。要启
 
 当请求无法等待第一次刷新完成，或该刷新失败、未完成或结果未知时，请求返回 `503`。它不会使用可能已被消耗的刷新令牌，插件也不会为它调用身份提供商，这样第一个请求仍可保存新的会话 Cookie。当没有可用的缓存后继令牌时，带旧 Cookie 的请求也是如此；改用最新的 Cookie 即可恢复。已登出会话的请求返回 `401`。
 
-该字典会在会话保存之后将刷新得到的令牌保存 `session.stale_ttl` 秒。其大小由 `config.yaml` 中的 `nginx_config.http.lua_shared_dict.refresh` 设置，默认为 `1m`。
+该字典会在会话保存之后将刷新得到的令牌保存 `session.stale_ttl` 秒。其大小由 `config.yaml` 中的 `nginx_config.http.lua_shared_dict.refresh` 设置，默认为 `1m`。名为 `refresh` 的 `custom_lua_shared_dict` 会与它冲突并导致 nginx 无法启动，请重命名。
 
 **多实例的限制。** 该字典仅在单个 APISIX 实例内有效，因此共享同一会话 Cookie 的多个实例不会协调各自的刷新。如果同一会话的两个请求同时到达不同实例，两者会使用同一个刷新令牌。对于启用刷新令牌轮换和重用检测的身份提供商，第二次使用会被拒绝，或整个令牌族被吊销，用户需要重新登录。
 

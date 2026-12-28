@@ -95,17 +95,17 @@ The `openid-connect` Plugin supports the integration with [OpenID Connect (OIDC)
 | session.cookie.lifetime | integer | False | | | Deprecated. Mapped to `session.absolute_timeout` at runtime when `absolute_timeout` is not set. Use `session.absolute_timeout` instead. |
 | session.storage | string | False | cookie | ["cookie", "redis"] | Session storage method. |
 | session.storage_cache_ttl | integer | False | 0 | >= 0 | With `storage` set to `redis`, the seconds that a worker caches the data of a session, so that not every request reads Redis. `0` disables it. A logout reaches other workers when their cached entry expires. |
-| session.storage_cache_size | integer | False | 1024 | >= 1 | With `storage_cache_ttl`, the entries of the cache of each worker. |
+| session.storage_cache_size | integer | False | 1024 | >= 1 | With `storage_cache_ttl`, the entries of the cache of each worker. The cache is shared by all routes of a worker, and the first configuration that uses it fixes its size, so a change takes effect after a reload. |
 | session.revocation | string | False | | ["redis"] | Session revocation backend. Set to `redis` to enable revocation for cookie sessions. Requires `session.redis` and cannot be used when `session.storage` is `redis`. |
 | session.revocation_fail_mode | string | False | open | ["open", "closed"] | When the revocation store is unreachable, `open` treats a session that cannot be checked as not revoked, while `closed` rejects it, and the refresh of a session. Logging in and logging out need the store in both modes. |
 | session.revocation_cache_ttl | integer | False | 5 | | Worker-local TTL in seconds for successful revocation lookups. `0` disables. |
 | session.revocation_error_cache_ttl | integer | False | 5 | | Worker-local TTL in seconds for revocation store errors. `0` disables. |
 | session.touch_threshold | integer | False | 60 | >= 0 | Seconds between the touches of a session cookie. With revocation, a touch checks the revocation store. |
 | session.hash_storage_key | boolean | False | true with `revocation` | | With revocation, store hashes of the session IDs in Redis instead of the IDs themselves, so that reading Redis does not reveal the IDs of live sessions. |
-| session.exchange_once | boolean | False | | [true] | Set to `true` by the Plugin when `revocation` is set: a session can be saved only once, so that logout revokes the cookies of a refresh. |
+| session.exchange_once | boolean | False | | [true] | Set to `true` by the Plugin when `revocation` is set: a session can be saved only once, so that logout revokes the cookies of a refresh. Not allowed without `revocation`. |
 | session.stale_ttl | integer | False | 10 | >= 1 | With revocation, how long in seconds a session cookie can still be read after the session was saved under a new one. Afterwards the cookie is rejected. |
 | session.revoke_reuse | boolean | False | false | | With revocation, treat a session cookie that is used again after `stale_ttl` as a copy, and revoke every cookie saved from it. See [Cookie Session Revocation](#cookie-session-revocation). |
-| session.revocation_cache_size | integer | False | 1024 | >= 1 | With revocation, the entries of the worker-local cache of the revocation lookups, and of the cache of the revocation store errors. |
+| session.revocation_cache_size | integer | False | 1024 | >= 1 | With revocation, the entries of the worker-local cache of the revocation lookups, and of the cache of the revocation store errors. The caches are shared by all routes of a worker, and the first configuration that uses them fixes their size, so a change takes effect after a reload. |
 | session.redis | object | False | | | Redis connection. Required when `storage` is `redis`, or when `revocation` is `redis`. |
 | session.redis.host | string | False | 127.0.0.1 | | Redis host. |
 | session.redis.port | integer | False | 6379 | | Redis port. |
@@ -398,7 +398,7 @@ Each refresh saves the session under a new ID and sends a new cookie. With revoc
 
 A logout takes effect at once on the worker that handled it, and on the others when their cached entry expires, so `revocation_cache_ttl` bounds how long a revoked session can still be accepted. To check Redis on every request, set both `revocation_cache_ttl` and `revocation_error_cache_ttl` to `0`. Routes with the same `session.redis` settings share their cache. The cache is keyed by the cookie name and the session ID, so routes that use different `session.redis` settings should use different `session.cookie_name` values, or a cookie that both accept can be answered from the cache of the other route for up to `revocation_cache_ttl` seconds.
 
-Each worker caches up to 1024 lookups and 1024 store errors; `session.revocation_cache_size` sets both.
+Each worker caches up to 1024 lookups and 1024 store errors; `session.revocation_cache_size` sets both. These caches are shared by all routes of the worker, and the first configuration that uses them fixes their size, so a change of `revocation_cache_size` on a route takes effect after a reload.
 
 #### Choosing a session mode
 
@@ -429,7 +429,7 @@ Requests with the same session can refresh an expired access token at once. With
 
 A request fails with `503` when it cannot wait for the first refresh, or when that refresh failed, did not finish or has an unknown outcome. It does not use a refresh token that may already be spent, and the Plugin does not call the identity provider for it, so the first request can still save the new session cookie. The same applies to a request with an old cookie when no cached successor can be used; it works again with the latest cookie. A request of a session that is logged out fails with `401`.
 
-The dictionary holds the refreshed tokens for `session.stale_ttl` seconds after the session is saved. Its size is `nginx_config.http.lua_shared_dict.refresh` in `config.yaml`, `1m` by default.
+The dictionary holds the refreshed tokens for `session.stale_ttl` seconds after the session is saved. Its size is `nginx_config.http.lua_shared_dict.refresh` in `config.yaml`, `1m` by default. A `custom_lua_shared_dict` named `refresh` conflicts with it and stops nginx from starting, so rename it.
 
 **Limit with several instances.** The dictionary is local to an APISIX instance, so instances that share a session cookie do not coordinate their refreshes. If two requests of a session reach different instances at once, both use the same refresh token. An identity provider that rotates refresh tokens with reuse detection then rejects the second use, or revokes the whole token family, and the user has to log in again.
 

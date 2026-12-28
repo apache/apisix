@@ -108,6 +108,24 @@ function _M.cookie(res)
 end
 
 
+-- whether a response expires the session cookie, as a logout does: a response that sets a new
+-- cookie does not
+function _M.cleared(res)
+    local headers = res.headers["Set-Cookie"]
+    if type(headers) == "string" then
+        headers = { headers }
+    end
+
+    for _, header in ipairs(headers or {}) do
+        local value = header:match("^[^=]+=([^;]*)")
+        if value == "" or (value and header:find("Max-Age=0", 1, true)) then
+            return true
+        end
+    end
+    return false
+end
+
+
 -- requests a path with the cookie, returns the response, or nil and an error
 function _M.get(httpc, path, cookie)
     local res, err = httpc:request_uri(_M.url(path), {

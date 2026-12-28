@@ -457,6 +457,16 @@ local schema = {
                     },
                 },
                 {
+                    -- the session library fails every request when a session can be
+                    -- saved only once but nothing remembers the exchanges
+                    ["if"] = {
+                        required = {"exchange_once"},
+                    },
+                    ["then"] = {
+                        required = {"revocation"},
+                    },
+                },
+                {
                     ["if"] = {
                         required = {"revoke_reuse"},
                         properties = {

@@ -104,8 +104,8 @@ function _M.login_keycloak(uri, username, password)
             return nil, err
         elseif res.status ~= 302 then
             -- Not a redirect which we expect.
-            return nil, "Invoking redirect URI with authorization code" ..
-                "did not return redirect to original URI."
+            return nil, "Invoking redirect URI with authorization code " ..
+                "did not return redirect to original URI, status " .. res.status
         end
 
         return res, nil
