@@ -61,6 +61,8 @@ import TabItem from '@theme/TabItem';
 | rules.key | string | True | | | 用于计数请求的键。如果配置的键不存在，则不会执行该规则。`key` 被解释为变量组合。所有变量应以美元符号（`$`）为前缀。例如：`$http_custom_a $http_custom_b`。 |
 | rules.header_prefix | string | False | | | 速率限制响应头部的前缀。配置后，前缀插入到头部名称中 `X-AI-` 之后。例如，将 `header_prefix` 设置为 `test` 时，头部变为 `X-AI-Test-RateLimit-Limit`、`X-AI-Test-RateLimit-Remaining` 和 `X-AI-Test-RateLimit-Reset`。未配置时，使用规则在数组中的索引作为前缀。例如，第一条规则的头部为 `X-AI-1-RateLimit-Limit`、`X-AI-1-RateLimit-Remaining` 和 `X-AI-1-RateLimit-Reset`。 |
 
+同一份插件配置中的所有模型共用一个 `cost_expr`。如果需要按不同的模型单价扣减配额，请为各个价格分别配置路由和表达式。每条路由独立计数。
+
 ## 示例
 
 以下示例演示了如何为不同场景配置 `ai-rate-limiting`。
@@ -567,11 +569,9 @@ curl "http://127.0.0.1:9080/anything" -X POST \
 
 如果 `deepseek-instance-1` 实例在 30 秒窗口内消耗了 100 个令牌的速率限制配额，额外的请求将全部转发到未设置速率限制的 `deepseek-instance-2`。
 
-### 对所有实例应用相同配额
+### 在多个实例之间共享一个配额
 
 要让同一路由上的 OpenAI 和 DeepSeek 实例共享一个配额，请在 `rules` 中将 `key` 设为 `$route_id`。无论选中哪个实例，路由 ID 都相同。仅设置顶层的 `limit` 和 `time_window` 时，名称不同的实例各自计数。要为不同实例设置不同的配额或时间窗口，请使用 `instances`。
-
-同一份插件配置中的所有模型共用一个 `cost_expr`。如果需要按不同的模型单价扣减配额，请为各个价格分别配置路由和表达式。每条路由独立计数。
 
 以下示例为两个实例设置每 60 秒共享 100 个令牌的配额。请替换示例中的模型和凭据。默认的 `local` 策略在每个 APISIX 节点上独立计数，因此请将测试请求发送到同一节点。
 

@@ -84,6 +84,8 @@ The `ai-rate-limiting` Plugin enforces token-based rate limiting for requests se
 | rules.key | string | True | | | The key to count requests by. If the configured key does not exist, the rule will not be executed. The `key` is interpreted as a combination of variables. All variables should be prefixed by dollar signs (`$`). For example, `$http_custom_a $http_custom_b`. |
 | rules.header_prefix | string | False | | | Prefix for rate limiting response headers. When configured, the prefix is inserted after `X-AI-` in the header name. For example, with `header_prefix` set to `test`, the headers become `X-AI-Test-RateLimit-Limit`, `X-AI-Test-RateLimit-Remaining`, and `X-AI-Test-RateLimit-Reset`. When not configured, the index of the rule in the rules array is used as the prefix. For example, headers for the first rule will be `X-AI-1-RateLimit-Limit`, `X-AI-1-RateLimit-Remaining`, and `X-AI-1-RateLimit-Reset`. |
 
+One `cost_expr` applies to all models in a plugin configuration. To charge different prices per model, use separate Routes with their own expressions. Each Route has its own counter.
+
 ## Examples
 
 The examples below demonstrate how you can configure `ai-rate-limiting` for different scenarios.
@@ -647,11 +649,9 @@ You should receive a response similar to the following:
 
 If `deepseek-instance-1` instance rate limiting quota of 100 tokens has been consumed in a 30-second window, the additional requests will all be forwarded to `deepseek-instance-2`, which is not rate limited.
 
-### Apply the Same Quota to All Instances
+### Share One Quota Across Instances
 
 To share one quota between the OpenAI and DeepSeek instances on a Route, set the rule key to `$route_id`. Both instances resolve the same key. With only a top-level `limit` and `time_window`, differently named instances have separate counters. Use `instances` to set different limits or time windows per instance.
-
-One `cost_expr` applies to all models in a plugin configuration. To charge different prices per model, use separate Routes with their own expressions. Each Route has its own counter.
 
 The following Route gives both instances a combined quota of 100 tokens every 60 seconds. Substitute your models and credentials. The default `local` policy keeps counters on each APISIX node, so send the test requests to the same node.
 
