@@ -1292,7 +1292,9 @@ passed
             sha256:update("http://127.0.0.1:8080/realms/test/protocol/cas|/cas_callback")
             local fp = str.to_hex(sha256:final())
             local key = fp .. ":ST-slo-test"
+            local other_key = fp .. ":ST-other"
             assert(ngx.shared.cas_sessions:set(key, fp .. "|alice", 60))
+            assert(ngx.shared.cas_sessions:set(other_key, fp .. "|bob", 60))
 
             local httpc = http.new()
             local base = "http://127.0.0.1:" .. ngx.var.server_port
@@ -1305,6 +1307,8 @@ passed
             assert(res, "request failed: " .. tostring(err))
             assert(res.status == 200, "expected 200, got " .. res.status)
             assert(ngx.shared.cas_sessions:get(key) == nil, "session still present")
+            assert(ngx.shared.cas_sessions:get(other_key) == fp .. "|bob", "other session changed")
+            ngx.shared.cas_sessions:delete(other_key)
             ngx.say("passed")
         }
     }

@@ -1515,12 +1515,19 @@ passed
             local name = rep("a", 64 * 1024)
             local spaces = rep(" ", 128 * 1024)
             local multipart = "--x\r\nContent-Disposition: form-data; name=\"%s\"\r\n\r\nv\r\n--x--\r\n"
+            local padded = "Content-Disposition: form-data; name=\"a" .. spaces .. "b\""
+            local file = "--x\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a"
+                         .. rep(" ", 64) .. "b\"%s" .. padded .. "\r\n--x--\r\n"
             local cases = {
                 {"text/xml", "<" .. name .. ">x</" .. name .. ">", 200},
                 {"text/xml", "<a>x" .. spaces .. "y</a>", 200},
                 {"text/xml", "<!DOCTYPE" .. spaces .. "><a>1</a>", 200},
                 {"multipart/form-data; boundary=x", multipart:format("a b"), 200},
                 {"multipart/form-data; boundary=x", multipart:format("a" .. spaces .. "b"), 400},
+                -- the same line is file content behind an empty CRLF line only
+                {"multipart/form-data; boundary=x", file:format("\r\n\r\n"), 200},
+                {"multipart/form-data; boundary=x", file:format("\n\n"), 400},
+                {"text/xml", rep("<a/>", 32 * 1024), 200},
             }
             for i, case in ipairs(cases) do
                 local start = os.clock()

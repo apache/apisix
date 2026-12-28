@@ -346,3 +346,43 @@ Content-Type: multipart/form-data; boundary=boundary
 --- response_body
 hello world
 --- error_code: 200
+
+
+
+=== TEST 13: multipart body with a padded part name is not parsed, route not matched
+--- config
+    location /t {
+        content_by_lua_block {
+            local http = require("resty.http")
+            local uri = "http://127.0.0.1:" .. ngx.var.server_port .. "/hello"
+            local padded = "Content-Disposition: form-data; name=\"a" .. (" "):rep(128 * 1024) .. "b\""
+            local model = "--x\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\ngpt-4\r\n--x\r\n"
+
+            local start = os.clock()
+            for _, body in ipairs({
+                model .. padded .. "\r\n\r\nv\r\n--x--\r\n",
+                -- file content
+                model .. "Content-Disposition: form-data; name=\"file\"\r\n\r\n" .. padded .. "\r\n--x--\r\n",
+            }) do
+                local httpc = http.new()
+                httpc:set_timeout(50000)
+                local res, err = httpc:request_uri(uri, {
+                    method = "POST",
+                    headers = {["Content-Type"] = "multipart/form-data; boundary=x"},
+                    body = body,
+                })
+                assert(res, err)
+                ngx.say(res.status)
+            end
+            local elapsed = os.clock() - start
+            assert(elapsed < 2, "took " .. elapsed .. "s")
+        }
+    }
+--- request
+GET /t
+--- timeout: 60
+--- response_body
+404
+200
+--- error_log
+invalid Content-Disposition header

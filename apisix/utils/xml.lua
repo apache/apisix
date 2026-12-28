@@ -42,7 +42,18 @@ local ENTITIES = {
     apos = "'",
 }
 
+-- brackets inside these parts of a DOCTYPE have no meaning
+local DOCTYPE_CLOSERS = {
+    ['"'] = '"',
+    ["'"] = "'",
+    ["<!--"] = "-->",
+    ["<?"] = "?>",
+}
+
 local _M = {}
+
+
+local function noop() end
 
 
 local function raise(msg, pos)
@@ -79,22 +90,42 @@ local function parse_attrs(s)
             attrs[name] = unescape(value)
         end
     end
+    if attrs then
+        -- xml2lua drops this name
+        attrs._ = nil
+    end
     return attrs
 end
 
 
--- position and value of the first character of the set outside quotes
-local function find_unquoted(data, set, pos)
+-- position of the ">" that ends a DOCTYPE; pos is behind its "<"
+local function find_doctype_end(data, pos)
+    local in_subset = false
     while true do
-        local at, _, c = str_find(data, set, pos)
-        if c ~= '"' and c ~= "'" then
-            return at, c
-        end
-        local close = str_find(data, c, at + 1, true)
-        if not close then
+        local at, _, token = str_find(data, "([\"'<>%[%]])", pos)
+        if not at then
             return nil
         end
-        pos = close + 1
+        if token == ">" and not in_subset then
+            return at
+        end
+
+        if token == "[" then
+            in_subset = true
+        elseif token == "]" then
+            in_subset = false
+        elseif token == "<" then
+            token = str_match(data, "^<!%-%-", at) or str_match(data, "^<%?", at)
+        end
+
+        local closer = token and DOCTYPE_CLOSERS[token]
+        if closer then
+            _, at = str_find(data, closer, at + #token, true)
+            if not at then
+                return nil
+            end
+        end
+        pos = at + 1
     end
 end
 
@@ -119,13 +150,7 @@ local function parse_special(data, tag, lt, handler)
         end
 
     elseif str_sub(tag, 1, 8) == "!DOCTYPE" then
-        local at, c = find_unquoted(data, "([%[>\"'])", lt)
-        if c == "[" then
-            -- internal subset
-            _, last = str_find(data, "]%s*>", at)
-        else
-            last = at
-        end
+        last = find_doctype_end(data, lt + 1)
     end
 
     if not last then
@@ -141,6 +166,9 @@ end
 function _M.parse(data)
     local handler = xmlhandler:new()
     handler.parseAttributes = true
+    -- the handler reduces the whole tree after each top-level element, so do it
+    -- once at the end instead
+    handler.reduce = noop
 
     local stack = {}
     local depth = 0
@@ -155,6 +183,8 @@ function _M.parse(data)
             if depth > 0 then
                 raise("Incomplete XML Document", pos)
             end
+            handler.reduce = nil
+            handler:reduce(handler.root)
             return handler.root
         end
 

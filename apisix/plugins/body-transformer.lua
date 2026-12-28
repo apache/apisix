@@ -28,7 +28,7 @@ local type              = type
 local pcall             = pcall
 local pairs             = pairs
 local next              = next
-local multipart         = require("multipart")
+local multipart         = require("apisix.utils.multipart")
 local setmetatable      = setmetatable
 
 local transform_schema = {
@@ -119,20 +119,6 @@ local function remove_namespace(tbl)
 end
 
 
--- the multipart module trims a part name with a backtracking pattern, so keep
--- long runs of spaces away from it
-local SPACE_RUN = ("%s"):rep(64)
-
-local function has_padded_part_name(data)
-    for line in data:gmatch("[^\r\n]+") do
-        if line:sub(1, 19):lower() == "content-disposition" and line:find(SPACE_RUN) then
-            return true
-        end
-    end
-    return false
-end
-
-
 local decoders = {
     xml = function(data)
         local ok, res = pcall(xml.parse, data)
@@ -152,14 +138,11 @@ local decoders = {
         return req_get_uri_args()
     end,
     multipart = function (data, content_type_header)
-        if data and has_padded_part_name(data) then
-            return nil, "invalid Content-Disposition header"
-        end
-        local ok, res = pcall(multipart, data, content_type_header)
+        local ok, res, err = pcall(multipart.parse, data, content_type_header)
         if not ok then
             return nil, res
         end
-        return res
+        return res, err
     end
 }
 

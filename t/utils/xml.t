@@ -53,6 +53,11 @@ __DATA__
                 [[<!DOCTYPE a SYSTEM "a>b.dtd"><a>1</a>]],
                 [[<!DOCTYPE a SYSTEM 'a[1].dtd' [ <!ELEMENT a ANY> ]><a>1</a>]],
                 "<!DOCTYPE a [ <!ELEMENT a ANY> ]>\n<a>1</a>",
+                "<!DOCTYPE a [ <!-- don't --> ]><a>1</a>",
+                [[<!DOCTYPE a SYSTEM "a.dtd" [ <!ENTITY b "[ ]>"> ]><a>1</a>]],
+                [[<a _="1"/>]],
+                [[<a _="1" b="2">3</a>]],
+                [[<a><b>1</b></a><a><b>2</b></a><c/>]],
                 "<s:a\n k=\"v\" ><s:b k='1' /></s:a >",
             }
             for _, doc in ipairs(docs) do
@@ -116,6 +121,9 @@ End Tag Attributes Invalid (/a) [char=4]
                 "<a>" .. rep("<![CDATA[", size / 8) .. "></a>",
                 "<!DOCTYPE" .. rep(" ", size) .. "><a>1</a>",
                 rep("<!DOCTYPE[", size / 8) .. ">",
+                "<!DOCTYPE a [" .. rep("[", size) .. rep("]", size) .. "><a>1</a>",
+                "<!DOCTYPE a [" .. rep("<!---->", size / 8) .. "]><a>1</a>",
+                rep("<a/>", size / 4),
                 "<!DOCTYPE" .. rep("\"", size + 1) .. "><a>1</a>",
                 "<a x=?\"" .. rep(">", size),
             }
@@ -126,6 +134,25 @@ End Tag Attributes Invalid (/a) [char=4]
             end
             local elapsed = os.clock() - start
             assert(elapsed < 2, "took " .. elapsed .. "s")
+            ngx.say("passed")
+        }
+    }
+--- response_body
+passed
+
+
+
+=== TEST 4: a DOCTYPE ends behind its internal subset
+--- config
+    location /t {
+        content_by_lua_block {
+            local xml = require("apisix.utils.xml")
+            for _, subset in ipairs({
+                [[<!ENTITY b "]>">]], "<!-- ]> ' -->", "<?b ]> ' ?>",
+            }) do
+                local doc = "<!DOCTYPE a [ " .. subset .. "]><a>1</a>"
+                assert(xml.parse(doc).a == "1", doc)
+            end
             ngx.say("passed")
         }
     }
