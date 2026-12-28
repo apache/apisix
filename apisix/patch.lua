@@ -421,31 +421,62 @@ function _M.patch()
         return patch_udp_socket(original_udp())
     end
 
-    -- Patch ngx.req.set_body_data to invalidate the parsed request body cache
-    -- in api_ctx. This ensures that body lookups and post_arg.* variable
-    -- lookups after a body rewrite always reflect the new body content.
-    local _orig_set_body_data = ngx.req.set_body_data
-    ngx.req.set_body_data = function(data)
+    -- Patch body-mutating ngx.req APIs to invalidate parsed request body,
+    -- form-args, post_arg, Content-Length, and pre-computed AI cache keys in
+    -- api_ctx, and notify AI plugins to refresh protocol detection.
+    local function invalidate_request_body()
         local api_ctx = ngx.ctx.api_ctx
-        if api_ctx and api_ctx._request_body_table then
-            api_ctx._request_body_table = nil
-            api_ctx._request_body_type = nil
-            local var = api_ctx.var
-            local cache = var and var._cache
-            if cache then
-                local keys_to_clear = {}
-                for key in pairs(cache) do
-                    if type(key) == "string" and key:sub(1, 9) == "post_arg." then
+        if not api_ctx then
+            return
+        end
+
+        api_ctx._request_body_table = nil
+        api_ctx._request_body_type = nil
+        api_ctx._request_body_size = nil
+        api_ctx._request_body_overridden = true
+        api_ctx.req_post_args = nil
+
+        if api_ctx.ai_client_protocol then
+            api_ctx.ai_request_body_changed = true
+            api_ctx._ai_body_needs_detection = true
+        end
+
+        if api_ctx.ai_cache_fingerprint then
+            api_ctx.ai_cache_status = "BYPASS"
+            api_ctx.ai_cache_fingerprint = nil
+            api_ctx.ai_cache_key = nil
+            api_ctx.ai_cache_embedding = nil
+            api_ctx.ai_cache_buf = nil
+        end
+
+        local var = api_ctx.var
+        local cache = var and var._cache
+        if cache then
+            cache.http_content_length = nil
+            local keys_to_clear = {}
+            for key in pairs(cache) do
+                if type(key) == "string" then
+                    local prefix = key:sub(1, 9)
+                    if prefix == "post_arg." or prefix == "post_arg_" then
                         keys_to_clear[#keys_to_clear + 1] = key
                     end
                 end
+            end
 
-                for i = 1, #keys_to_clear do
-                    cache[keys_to_clear[i]] = nil
-                end
+            for i = 1, #keys_to_clear do
+                cache[keys_to_clear[i]] = nil
             end
         end
-        return _orig_set_body_data(data)
+    end
+
+    for _, name in ipairs({"set_body_data", "set_body_file", "finish_body"}) do
+        local orig = ngx.req[name]
+        if orig then
+            ngx.req[name] = function(...)
+                invalidate_request_body()
+                return orig(...)
+            end
+        end
     end
 end
 

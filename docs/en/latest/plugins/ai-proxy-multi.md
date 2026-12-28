@@ -156,13 +156,13 @@ When an instance's `provider` is set to `bedrock`, the Plugin expects requests i
 
 ## Request Header Forwarding
 
-By default, `ai-proxy-multi` forwards the incoming client request headers to the selected LLM upstream. Only `Host`, `Content-Length`, and `Accept-Encoding` are dropped, and `Content-Type` is forced to `application/json`. Headers configured under an instance's `auth.header` are merged on top and take precedence over client headers of the same name.
+By default, `ai-proxy-multi` forwards the incoming client request headers to the selected LLM upstream. Connection-specific, proxy-hop, expectation, and framing headers from the client (`Host`, `Content-Length`, `Transfer-Encoding`, `Accept-Encoding`, `Connection`, `Keep-Alive`, `Proxy-Connection`, `Proxy-Authorization`, `Proxy-Authenticate`, `TE`, `Trailer`, `Upgrade`, `HTTP2-Settings`, and `Expect`) are dropped. Headers configured in an instance's `auth.header` override client headers of the same name, except `Content-Type` (which APISIX always sets to `application/json`) and `Content-Length`, `Transfer-Encoding`, and `Accept-Encoding` (which are always managed by the transport and ignored if configured in `auth.header`). AWS SigV4 signing normalizes the `Host` header to match the signed authority.
 
 Because the LLM upstream is often a third-party service, be aware that any header the client sends (for example `Authorization`, `Cookie`, or internal application headers) is forwarded to that provider unless it is overridden by `auth.header`. If the client should not expose certain headers to the LLM provider, strip them before the request reaches `ai-proxy-multi`, for example with the [`proxy-rewrite`](./proxy-rewrite.md) plugin.
 
 ## Upstream HTTP Client
 
-Requests to the LLM upstream go through `ngx_http_ffi_client`, a C HTTP client that costs around half the outbound CPU time of `lua-resty-http`. Both clients behave the same on the wire.
+Requests to the LLM upstream go through `ngx_http_ffi_client`, a C HTTP client that costs around half the outbound CPU time of `lua-resty-http`. While reading upstream response headers, both clients accept up to eight interim (`1xx`) responses within the remaining `timeout` budget (after the final response headers arrive, `timeout` applies per body read operation as usual), and map a `101` response, a status below `100`, or more than eight interim responses to `502 Bad Gateway` for that upstream attempt (eligible for `http_5xx` fallback when configured). When `Expect: 100-continue` is explicitly configured in `auth.header`, `lua-resty-http` waits for `100 Continue` before sending the request body, whereas `ngx_http_ffi_client` sends the request headers and buffered body together.
 
 `plugin_attr.ai-proxy.http_client` in `config.yaml` names the client:
 

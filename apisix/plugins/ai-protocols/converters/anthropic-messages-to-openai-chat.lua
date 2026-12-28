@@ -1093,26 +1093,29 @@ function _M.convert_headers(headers)
         return
     end
 
-    -- Convert x-api-key to Authorization Bearer (if no Authorization already set)
-    local api_key = headers["x-api-key"]
-    if type(api_key) == "string" and api_key ~= "" then
-        if not headers["authorization"] then
-            headers["authorization"] = "Bearer " .. api_key
-        end
-        headers["x-api-key"] = nil
-    end
-
-    -- Remove Anthropic-specific and SDK telemetry headers
+    local api_key
+    local has_auth = false
     local to_remove = {}
-    for k in pairs(headers) do
+    for k, v in pairs(headers) do
         if type(k) == "string" then
-            if k:sub(1, 10) == "anthropic-" or k:sub(1, 12) == "x-stainless-" then
+            local lower = k:lower()
+            if lower == "x-api-key" then
+                if api_key == nil then
+                    api_key = type(v) == "table" and v[1] or v
+                end
+                table.insert(to_remove, k)
+            elseif lower == "authorization" then
+                has_auth = true
+            elseif lower:sub(1, 10) == "anthropic-" or lower:sub(1, 12) == "x-stainless-" then
                 table.insert(to_remove, k)
             end
         end
     end
     for _, k in ipairs(to_remove) do
         headers[k] = nil
+    end
+    if type(api_key) == "string" and api_key ~= "" and not has_auth then
+        headers["authorization"] = "Bearer " .. api_key
     end
 end
 

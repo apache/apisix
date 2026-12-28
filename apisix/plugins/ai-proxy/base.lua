@@ -144,7 +144,7 @@ end
 -- Detect client protocol and stream mode early in access phase,
 -- so that plugins with lower priority can use ctx.ai_client_protocol
 -- and ctx.var.request_type before before_proxy runs.
-function _M.detect_request_type(ctx, max_req_body_size)
+function _M.detect_request_type(ctx, max_req_body_size, is_redetect)
     local ct = core.request.header(ctx, "Content-Type") or "application/json"
     if not core.string.has_prefix(ct, "application/json") then
         return "unsupported content-type: " .. ct
@@ -164,9 +164,16 @@ function _M.detect_request_type(ctx, max_req_body_size)
         end
         return err
     end
+    if type(body) ~= "table" then
+        return "JSON request body must be an object or array"
+    end
 
-    -- Extract model early so content moderation plugins can access it
-    if body.model then
+    ctx._ai_body_needs_detection = nil
+
+    -- Extract client request model early so moderation plugins and metrics see
+    -- the original inbound model; post-access body rewrites keep the original
+    -- request_llm_model while before_proxy updates llm_model to the effective one.
+    if not is_redetect and body.model then
         ctx.var.request_llm_model = body.model
     end
 
@@ -198,14 +205,25 @@ end
 -- when on_error function is passed, before_proxy will keep on retrying until
 -- on_error returns abort code
 function _M.before_proxy(conf, ctx, on_error)
+    if ctx._ai_body_needs_detection then
+        local err, code = _M.detect_request_type(ctx, conf.max_req_body_size, true)
+        if err then
+            return code or 400, err
+        end
+    end
+
     while true do
         local ai_instance = ctx.picked_ai_instance
 
         local ai_provider = require("apisix.plugins.ai-providers." .. ai_instance.provider)
 
-        local request_body, err = core.request.get_json_request_body_table()
+        local request_body, err =
+            core.request.get_json_request_body_table(conf.max_req_body_size)
         if not request_body then
             return 400, err
+        end
+        if type(request_body) ~= "table" then
+            return 400, "JSON request body must be an object or array"
         end
 
         request_body = core.table.deepcopy(request_body)
@@ -300,6 +318,7 @@ function _M.before_proxy(conf, ctx, on_error)
             end
         end
 
+        local current_res
         local do_request = function()
             ctx.llm_request_start_time = ngx.now()
             ctx.var.llm_request_body = request_body
@@ -323,11 +342,12 @@ function _M.before_proxy(conf, ctx, on_error)
             -- Step 3: shape the body for the target protocol, then decide which
             -- bytes actually go out. When nothing has touched the body -- no
             -- conversion above, no shaping just now, and no earlier plugin rewrite
-            -- (ai-request-rewrite marks that on ctx) -- the client's verbatim bytes
-            -- are reused, keeping a pure passthrough byte-identical.
+            -- (tracked on ctx by ai-request-rewrite and apisix.patch's ngx.req
+            -- body-setter wrappers) -- the client's verbatim bytes are reused,
+            -- keeping a pure passthrough byte-identical.
             local body, shaped = ai_provider:build_body(body_for_llm, extra_opts)
             if not shaped and not converted and not ctx.ai_request_body_changed then
-                local raw = core.request.get_body()
+                local raw = core.request.get_body(conf.max_req_body_size, ctx)
                 if type(raw) == "string" then
                     body = raw
                 end
@@ -362,6 +382,12 @@ function _M.before_proxy(conf, ctx, on_error)
 
             -- Step 4: Send via transport
             local res, transport_err, err_meta = transport_http.request(params, conf.timeout)
+            current_res = res
+            if res then
+                ctx.before_lua_response_exit = function()
+                    transport_http.close(res)
+                end
+            end
             if not res then
                 core.log.warn("failed to send request to LLM server: ", transport_err)
                 if err_meta then
@@ -425,9 +451,7 @@ function _M.before_proxy(conf, ctx, on_error)
                         response_length = res._upstream_bytes or 0,
                     })
                 end
-                if res._httpc then
-                    res._httpc:close()
-                end
+                transport_http.close(res)
                 set_error_latency_vars(ctx, true)
                 return res.status, error_body
             end
@@ -440,9 +464,7 @@ function _M.before_proxy(conf, ctx, on_error)
                         response_time = (ngx_now() - res._t0) * 1000,
                     })
                 end
-                if res._httpc then
-                    res._httpc:close()
-                end
+                transport_http.close(res)
                 set_error_latency_vars(ctx, true)
                 return 500
             end
@@ -465,6 +487,7 @@ function _M.before_proxy(conf, ctx, on_error)
             if is_streaming_resp then
                 if not target_proto_module then
                     core.log.error("no protocol module for streaming target: ", target_proto)
+                    transport_http.close(res)
                     return 500
                 end
 
@@ -489,9 +512,7 @@ function _M.before_proxy(conf, ctx, on_error)
                 })
             end
 
-            if conf.keepalive then
-                transport_http.set_keepalive(res, conf.keepalive_timeout, conf.keepalive_pool)
-            end
+            transport_http.release(res, conf, code ~= nil)
 
             return code, body
         end
@@ -499,6 +520,8 @@ function _M.before_proxy(conf, ctx, on_error)
         exporter.inc_llm_active_connections(ctx)
         ctx.llm_active_connections_tracked = true
         local ok, code_or_err, body = pcall(do_request)
+        ctx.before_lua_response_exit = nil
+        transport_http.close(current_res)
         if not ok then
             core.log.error("failed to send request to AI service: ", code_or_err)
             return 500

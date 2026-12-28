@@ -158,10 +158,11 @@ function _M.access(conf, ctx)
 
     local request_tab, err = core.request.get_json_request_body_table()
     if not request_tab then
+        local reason = type(err) == "table" and err.message or err
+        local message = "failed to read request body: "
+            .. tostring(reason or "unknown error")
         local handled, code, body = binding.on_unsupported(
-            conf.fail_mode, _M.name, ctx,
-            "failed to read request body: " .. (err or "unknown error"),
-            500, "failed to read request body: " .. (err or "unknown error"))
+            conf.fail_mode, _M.name, ctx, message, 400, message)
         if handled then
             return code, body
         end

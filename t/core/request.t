@@ -716,3 +716,84 @@ add: set, added set, added set, added set, added set, added
 clear: nil nil nil nil nil
 write: written written written written written
 rewrite: rewritten rewritten rewritten rewritten rewritten
+
+
+
+=== TEST 24: get_json_request_body_table rejects non-table JSON scalar values
+--- config
+    location /t {
+        content_by_lua_block {
+            local core = require("apisix.core")
+            local payloads = {"123", "true", "false", '"plain"', "null"}
+            for _, raw in ipairs(payloads) do
+                ngx.ctx.api_ctx = {}
+                ngx.req.read_body()
+                ngx.req.set_body_data(raw)
+                local tab, err, kind = core.request.get_json_request_body_table()
+                assert(tab == nil)
+                assert(type(err) == "table" and type(err.message) == "string")
+                assert(err.message:find("JSON body must be an object or array", 1, true),
+                       "unexpected error for " .. raw .. ": " .. err.message)
+                assert(kind == "json_scalar", "unexpected kind: " .. tostring(kind))
+                assert(ngx.ctx.api_ctx._request_body_table == nil)
+                ngx.say(raw, " => scalar rejected")
+            end
+
+            ngx.ctx.api_ctx = {}
+            ngx.req.set_body_data("{bad")
+            local bad_tab, bad_err, bad_kind = core.request.get_json_request_body_table()
+            assert(bad_tab == nil and bad_kind == nil)
+            assert(not bad_err.message:find("object or array", 1, true))
+            ngx.say("invalid => syntax rejected")
+
+            ngx.ctx.api_ctx = {}
+            ngx.req.set_body_data('{"ok":1,"pad":"123456"}')
+            local obj = core.request.get_json_request_body_table()
+            local over, over_err = core.request.get_json_request_body_table(8)
+            assert(over == nil and over_err.message:find("maximum size", 1, true))
+            ngx.say("object => ", type(obj), " ok=", obj and obj.ok, " cap_rechecked=true")
+
+            ngx.ctx.api_ctx = {}
+            ngx.req.set_body_data('[1,2]')
+            local arr = core.request.get_json_request_body_table()
+            ngx.say("array => ", type(arr), " len=", arr and #arr)
+
+            -- finish_body invalidates cached table and parses new body
+            ngx.req.init_body(64)
+            ngx.req.append_body('{"via":"finish"}')
+            ngx.req.finish_body()
+            local fin = core.request.get_json_request_body_table()
+            assert(type(fin) == "table" and fin.via == "finish")
+
+            -- Shrunk body after set_body_data is not rejected by stale Content-Length
+            ngx.ctx.api_ctx = {var = {http_content_length = "200", _cache = {
+                http_content_length = "200",
+                ["post_arg.a"] = "old",
+                post_arg_a = "old",
+            }}, req_post_args = {a = "old"}}
+            ngx.req.set_body_data('{"small":1}')
+            local shrunk, shrunk_err = core.request.get_json_request_body_table(32)
+            assert(type(shrunk) == "table" and shrunk.small == 1,
+                   shrunk_err and shrunk_err.message)
+            assert(ngx.ctx.api_ctx.req_post_args == nil)
+            assert(ngx.ctx.api_ctx.var._cache.http_content_length == nil)
+            assert(ngx.ctx.api_ctx.var._cache["post_arg.a"] == nil)
+            assert(ngx.ctx.api_ctx.var._cache.post_arg_a == nil)
+            ngx.say("invalidation => ok")
+        }
+    }
+--- request
+POST /t
+123
+--- more_headers
+Content-Type: application/json
+--- response_body
+123 => scalar rejected
+true => scalar rejected
+false => scalar rejected
+"plain" => scalar rejected
+null => scalar rejected
+invalid => syntax rejected
+object => table ok=1 cap_rechecked=true
+array => table len=2
+invalidation => ok

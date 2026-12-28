@@ -182,7 +182,8 @@ function _M.access(conf, ctx)
 
     local body, err = core.request.get_json_request_body_table()
     if not body then
-        core.log.warn("ai-cache: cannot read request body, bypassing: ", err)
+        core.log.warn("ai-cache: cannot read request body, bypassing: ",
+                      type(err) == "table" and err.message or err)
         ctx.ai_cache_status = "BYPASS"
         return
     end

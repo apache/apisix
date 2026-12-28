@@ -240,7 +240,7 @@ function _M.build_request(self, conf, body, opts)
     -- headers or query.
     local headers = transport_http.construct_forward_headers(auth.header or {},
                                                              opts.client_headers)
-    if opts.host_header then
+    if opts.host_header and not headers["host"] then
         headers["Host"] = opts.host_header
     end
     -- GCP tokens are fetched here: the lookup is keyed on the credentials, not on
@@ -327,10 +327,7 @@ function _M.parse_response(self, ctx, res, client_proto, converter, conf)
         if content_length and content_length > max_bytes then
             core.log.warn("aborting AI response: Content-Length ", content_length,
                           " exceeds max_response_bytes ", max_bytes)
-            if res._httpc then
-                res._httpc:close()
-                res._httpc = nil
-            end
+            transport_http.close(res)
             return nil, "max_response_bytes exceeded", 502
         end
     end
@@ -361,10 +358,7 @@ function _M.parse_response(self, ctx, res, client_proto, converter, conf)
                     core.log.warn("aborting AI response: body size exceeds",
                                   " max_response_bytes ", max_bytes,
                                   " (read ", total, " bytes)")
-                    if res._httpc then
-                        res._httpc:close()
-                        res._httpc = nil
-                    end
+                    transport_http.close(res)
                     res._upstream_bytes = total
                     return nil, "max_response_bytes exceeded", 502
                 end
@@ -381,6 +375,7 @@ function _M.parse_response(self, ctx, res, client_proto, converter, conf)
         core.log.warn("failed to read response body: ", err)
         return nil, err
     end
+    res._body_consumed = true
     res._upstream_bytes = #raw_res_body
     ngx.status = res.status
     ctx.var.llm_time_to_first_token = math.floor((ngx_now() - ctx.llm_request_start_time) * 1000)
@@ -390,7 +385,11 @@ function _M.parse_response(self, ctx, res, client_proto, converter, conf)
     if decode_err then
         core.log.warn("failed to decode response from ai service, err: ", decode_err,
             ", it will cause token usage not available")
-        plugin.lua_response_filter(ctx, headers, raw_res_body)
+        local ok, filter_err = plugin.lua_response_filter(ctx, headers, raw_res_body)
+        if not ok and filter_err ~= "nothing to flush" then
+            transport_http.close(res)
+            core.log.info("failed to deliver AI response: ", filter_err)
+        end
         return nil
     end
 
@@ -438,7 +437,12 @@ function _M.parse_response(self, ctx, res, client_proto, converter, conf)
         ctx.var.llm_has_tool_calls = "true"
     end
 
-    plugin.lua_response_filter(ctx, headers, raw_res_body)
+    local ok, filter_err = plugin.lua_response_filter(ctx, headers, raw_res_body)
+    if not ok and filter_err ~= "nothing to flush" then
+        transport_http.close(res)
+        core.log.info("failed to deliver AI response: ", filter_err)
+        return nil
+    end
     return res_body
 end
 
@@ -539,21 +543,23 @@ function _M.parse_streaming_response(self, ctx, res, target_proto, converter, co
         if not flush_thread then
             core.log.error("failed to spawn flush thread: ", spawn_err)
             async_flush = false
+        else
+            res._flush_thread = flush_thread
         end
     end
+
+    local function kill_flush_thread()
+        transport_http.stop_flush_thread(res)
+        flush_thread = nil
+    end
+
 
     local function abort_on_disconnect(flush_err)
         core.log.info("client disconnected during AI streaming, ",
                       "aborting upstream read: ", flush_err)
         ctx.ai_stream_aborted = "client_disconnect"
-        if flush_thread then
-            ngx.thread.kill(flush_thread)
-            flush_thread = nil
-        end
-        if res._httpc then
-            res._httpc:close()
-            res._httpc = nil
-        end
+        kill_flush_thread()
+        transport_http.close(res)
         res._upstream_bytes = bytes_read
         ctx.var.apisix_upstream_response_time = math.floor(
             (ngx_now() - ctx.llm_request_start_time) * 1000)
@@ -581,16 +587,10 @@ function _M.parse_streaming_response(self, ctx, res, target_proto, converter, co
                 (ngx_now() - ctx.llm_request_start_time) * 1000)
             core.log.warn("failed to read response chunk: ", err)
             res._upstream_bytes = bytes_read
-            if flush_thread then
-                ngx.thread.kill(flush_thread)
-                flush_thread = nil
-            end
+            kill_flush_thread()
             -- The connection broke mid-body, so it must never go back into the
-            -- keepalive pool: drop it before ai-proxy's set_keepalive() runs.
-            if res._httpc then
-                res._httpc:close()
-                res._httpc = nil
-            end
+            -- keepalive pool: drop it before ai-proxy's release() runs.
+            transport_http.close(res)
             if output_sent then
                 -- The downstream response is already committed as 200 and part of
                 -- the stream has reached the client, so the status can no longer
@@ -611,6 +611,7 @@ function _M.parse_streaming_response(self, ctx, res, target_proto, converter, co
             return transport_http.handle_error(err)
         end
         if not chunk then
+            res._body_consumed = true
             local sse_rem = table.concat(sse_parts)
             if #sse_rem > 0 then
                 ctx.ai_stream_aborted = "incomplete_frame"
@@ -622,9 +623,7 @@ function _M.parse_streaming_response(self, ctx, res, target_proto, converter, co
             ctx.var.apisix_upstream_response_time = math.floor(
                 (ngx_now() - ctx.llm_request_start_time) * 1000)
             if not output_sent then
-                if flush_thread then
-                    ngx.thread.kill(flush_thread)
-                end
+                kill_flush_thread()
                 local msg = converter
                     and "streaming response completed without producing "
                         .. "any output; the upstream likely returned a "
@@ -634,20 +633,27 @@ function _M.parse_streaming_response(self, ctx, res, target_proto, converter, co
                 return 502, msg
             end
             -- Final sync flush: ensure the last async-queued bytes reach the client.
-            -- flush_err means client already disconnected; skip to avoid a noisy log.
-            if flush_thread then
-                ngx.thread.kill(flush_thread)
-                flush_thread = nil
+            kill_flush_thread()
+            if flush_err then
+                abort_on_disconnect(flush_err)
+                return
             end
             if output_sent and not ctx.var.llm_request_done then
                 if #sse_rem == 0 then
                     ctx.var.llm_response_text = table.concat(contents, "")
                 end
                 ctx.var.llm_request_done = true
-                plugin.lua_response_filter(ctx, res.headers, "", nil, true)
+                local ok, filter_err = plugin.lua_response_filter(
+                    ctx, res.headers, "", nil, true)
+                if not ok and filter_err ~= "nothing to flush" then
+                    abort_on_disconnect(filter_err)
+                    return
+                end
             end
-            if not flush_err then
-                ngx.flush(true)
+            local ok, final_flush_err = ngx.flush(true)
+            if not ok and final_flush_err ~= "nothing to flush" then
+                abort_on_disconnect(final_flush_err)
+                return
             end
             return
         end
@@ -797,10 +803,7 @@ function _M.parse_streaming_response(self, ctx, res, target_proto, converter, co
         end
         if limit_hit then
             ctx.ai_stream_aborted = limit_hit
-            if flush_thread then
-                ngx.thread.kill(flush_thread)
-                flush_thread = nil
-            end
+            kill_flush_thread()
             local duration_ms = math.floor((ngx_now() -
                                             ctx.llm_request_start_time) * 1000)
             core.log.warn("aborting AI stream: ", limit_hit, " exceeded;",
@@ -808,10 +811,7 @@ function _M.parse_streaming_response(self, ctx, res, target_proto, converter, co
                           " duration_ms=", duration_ms,
                           " route_id=", ctx.var.route_id or "")
             -- Force-close upstream so we don't pool a half-drained connection.
-            if res._httpc then
-                res._httpc:close()
-                res._httpc = nil
-            end
+            transport_http.close(res)
             -- Signal downstream filters (e.g. moderation plugins that defer
             -- work until request completion) that no more content is coming.
             ctx.var.apisix_upstream_response_time = duration_ms
@@ -884,15 +884,16 @@ function _M.request(self, conf, request_table, extra_opts)
         return transport_http.handle_error(req_err), nil, req_err
     end
 
-    local raw_body, read_err = res:read_body()
-
-    if conf.keepalive then
-        transport_http.set_keepalive(res, conf.keepalive_timeout, conf.keepalive_pool)
+    local ok, raw_body, read_err = pcall(res.read_body, res)
+    if not ok or not raw_body or read_err then
+        transport_http.close(res)
+        local reason = ok and read_err or raw_body
+        return 500, nil, "failed to read response body: "
+            .. tostring(reason or "unknown")
     end
+    res._body_consumed = true
 
-    if not raw_body then
-        return 500, nil, "failed to read response body: " .. (read_err or "")
-    end
+    transport_http.release(res, conf, res.status ~= 200)
 
     return res.status, raw_body
 end

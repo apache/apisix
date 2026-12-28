@@ -246,9 +246,11 @@ local function handle_post(ctx, opts)
     -- issued: it is rejected before the session is looked up.
     if str_find(core.request.header(ctx, "content-type") or "", "application/json", 1, true)
        and ctx._request_body_table == nil
-       and core.request.get_json_request_body_table() == nil
     then
-        return core.response.exit(400, { error = "invalid message body" })
+        local body, _, kind = core.request.get_json_request_body_table()
+        if body == nil and kind ~= "json_scalar" then
+            return core.response.exit(400, { error = "invalid message body" })
+        end
     end
 
     local session_id = ctx.var.arg_sessionId
