@@ -25,16 +25,19 @@ local profile          = require("apisix.core.profile")
 local log              = require("apisix.core.log")
 local uuid             = require("resty.jit-uuid")
 local lyaml            = require("lyaml")
+local openssl_rand     = require("resty.openssl.rand")
+local resty_str        = require("resty.string")
 local smatch           = string.match
 local open             = io.open
 local type             = type
 local ipairs           = ipairs
-local string           = string
-local math             = math
+local tostring         = tostring
+local error            = error
 local prefix           = ngx.config.prefix()
 local pairs            = pairs
-local ngx_exit         = ngx.exit
 local apisix_uid
+
+local ADMIN_KEY_BYTES  = 16
 
 local _M = {version = 0.1}
 
@@ -57,13 +60,25 @@ end
 
 
 local function write_file(path, data)
-    local file = open(path, "w+")
+    local file, open_err = open(path, "w+")
     if not file then
-        return nil, "failed to open file[" .. path .. "] for writing"
+        return nil, "failed to open file[" .. path .. "] for writing: "
+                    .. tostring(open_err)
     end
 
-    file:write(data)
-    file:close()
+    local ok, write_err = file:write(data)
+    if not ok then
+        file:close()
+        return nil, "failed to write file[" .. path .. "]: "
+                    .. tostring(write_err)
+    end
+
+    local close_ok, close_err = file:close()
+    if not close_ok then
+        return nil, "failed to close file[" .. path .. "]: "
+                    .. tostring(close_err)
+    end
+
     return true
 end
 
@@ -95,40 +110,62 @@ _M.gen_uuid_v4 = uuid.generate_v4
 --- This will autogenerate the admin key if it's passed as an empty string in the configuration.
 local function autogenerate_admin_key(default_conf)
     local changed = false
-   -- Check if deployment.role is either traditional or control_plane
-    local deployment_role = default_conf.deployment and default_conf.deployment.role
-    if deployment_role and (deployment_role == "traditional" or
-       deployment_role == "control_plane") then
+    -- Check if deployment.role is either traditional or control_plane
+    local deployment_role = try_read_attr(default_conf, "deployment", "role")
+    if deployment_role == "traditional" or deployment_role == "control_plane" then
         -- Check if deployment.admin.admin_key is not nil and it's an empty string
         local admin_keys = try_read_attr(default_conf, "deployment", "admin", "admin_key")
-        if admin_keys and type(admin_keys) == "table" then
+        if type(admin_keys) == "table" then
+            local generated_keys
             for i, admin_key in ipairs(admin_keys) do
-                if admin_key.role == "admin" and admin_key.key == "" then
-                    changed = true
-                    admin_keys[i].key = ""
-                    for _ = 1, 32 do
-                        admin_keys[i].key = admin_keys[i].key ..
-                        string.char(math.random(65, 90) + math.random(0, 1) * 32)
+                if type(admin_key) == "table" and
+                   admin_key.role == "admin" and admin_key.key == "" then
+                    local random_bytes, err = openssl_rand.bytes(ADMIN_KEY_BYTES, true)
+                    if type(random_bytes) ~= "string" or #random_bytes ~= ADMIN_KEY_BYTES then
+                        return nil, false, "failed to generate random bytes for admin key: "
+                                           .. tostring(err or "unexpected output length")
                     end
+
+                    if not generated_keys then
+                        generated_keys = {}
+                    end
+                    generated_keys[i] = resty_str.to_hex(random_bytes)
                 end
+            end
+
+            if generated_keys then
+                for idx, hex_key in pairs(generated_keys) do
+                    admin_keys[idx].key = hex_key
+                end
+                changed = true
             end
         end
     end
-    return default_conf,changed
+    return default_conf, changed
 end
 
 
 function _M.init()
-    local local_conf = fetch_local_conf()
+    local local_conf, err = fetch_local_conf()
+    if not local_conf then
+        log.error("failed to fetch local configuration: ", err)
+        error("failed to fetch local configuration: " .. tostring(err))
+    end
 
-    local local_conf, changed = autogenerate_admin_key(local_conf)
+    local changed
+    local_conf, changed, err = autogenerate_admin_key(local_conf)
+    if not local_conf then
+        log.error("failed to auto-generate admin key: ", err)
+        error("failed to auto-generate admin key: " .. tostring(err))
+    end
+
     if changed then
         local yaml_conf = generate_yaml(local_conf)
         local local_conf_path = profile:yaml_path("config")
-        local ok, err = write_file(local_conf_path, yaml_conf)
+        local ok, write_err = write_file(local_conf_path, yaml_conf)
         if not ok then
-            log.error("failed to write updated local configuration: ", err)
-            ngx_exit(-1)
+            log.error("failed to write updated local configuration: ", write_err)
+            error("failed to write updated local configuration: " .. tostring(write_err))
         end
     end
 
