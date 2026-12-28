@@ -391,7 +391,7 @@ Cookie 会话存储在客户端，APISIX 通常无法单独将其失效。要启
 }
 ```
 
-`revocation_fail_mode` 默认为 `open`，即接受无法检查的会话；`closed` 则拒绝这些会话。无论哪种模式，登录和登出都需要存储可写，否则返回 `503`；失败的登出仍会清除 Cookie。无法写入的刷新在 `closed` 模式下返回 `503`，在 `open` 模式下被跳过并保留旧 Cookie。各模式的行为请参见[选择会话模式](#选择会话模式)。每个 worker 将查询结果缓存 `revocation_cache_ttl` 秒、存储错误缓存 `revocation_error_cache_ttl` 秒；将两者设为 `0` 即可让每个请求都查询 Redis。省略 `revocation` 即不启用吊销。
+`revocation_fail_mode` 默认为 `open`，即接受无法检查的会话；`closed` 则拒绝这些会话。无论哪种模式，登录和登出都需要存储可写，否则返回 `503`；失败的登出仍会清除 Cookie。无法写入的刷新在 `closed` 模式下返回 `503`，在 `open` 模式下被跳过并保留旧 Cookie。各模式的行为请参见[选择会话模式](#选择会话模式)。每个 worker 将查询结果缓存 `revocation_cache_ttl` 秒、存储错误缓存 `revocation_error_cache_ttl` 秒；将两者设为 `0` 即可让每个请求都查询 Redis。要禁用吊销，请删除 `revocation` 和 `exchange_once`（后者由插件设置，Admin API 会返回它）。
 
 每次刷新都会以新的会话 ID 保存会话，并发送新的 Cookie。启用吊销后，会话只能被保存一次：旧的 Cookie 在 `session.stale_ttl` 秒内仍可读取，因此并发请求可以继续工作，之后将被拒绝。登出会吊销当前提交的 Cookie，以及由它保存出的所有 Cookie。
 

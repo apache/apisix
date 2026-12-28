@@ -16,7 +16,8 @@
 --
 
 -- Helpers of t/plugin/openid-connect-revocation.t: a route with the openid-connect
--- Plugin and a revoked cookie session, a login with Keycloak, and requests with a cookie.
+-- Plugin and a session (with revocation unless the test says otherwise), a login with
+-- Keycloak, and requests with a cookie.
 local http = require("resty.http")
 local json = require("cjson.safe")
 local redis = require("resty.redis")

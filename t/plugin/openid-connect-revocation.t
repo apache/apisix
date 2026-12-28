@@ -936,8 +936,9 @@ valid=200 down_existing=500 down_nocookie=500 unwritable_login_ok=false unwritab
         content_by_lua_block {
             local oidc = require("lib.oidc_revocation")
 
-            -- no revocation: a cookie session, as every route had before. With the leeway every
-            -- request finds the access token about to expire, so every request wants to refresh
+            -- no revocation: a plain cookie session, which is what a route has by default. With
+            -- the leeway every request finds the access token about to expire, so every request
+            -- wants to refresh
             local cookie, httpc, err = oidc.start({
                 secret = "jwcE5v3pM9VhqLxmxFOH9uZaLo8u7KQK",
                 storage = "cookie",
