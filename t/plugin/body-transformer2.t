@@ -156,6 +156,8 @@ Unauthorized
         content_by_lua_block {
             local t = require("lib.test_admin")
             local http = require("resty.http")
+            local router = require("apisix.router")
+            local bt = require("apisix.plugins.body-transformer")
             -- base64("GOT={{ msg or (root and root.msg) }}")
             local resp_tmpl = "R09UPXt7IG1zZyBvciAocm9vdCBhbmQgcm9vdC5tc2cpIH19"
 
@@ -202,6 +204,15 @@ Unauthorized
                 return res.status .. ":" .. (res.body or "")
             end
 
+            local orig_hf = bt.header_filter
+            local shared_conf_mutated = false
+            bt.header_filter = function(conf, ctx)
+                orig_hf(conf, ctx)
+                if conf.response and conf.response.input_format ~= nil then
+                    shared_conf_mutated = true
+                end
+            end
+
             create_route(1, "/r1_a")
             create_route(2, "/r1_b")
             ngx.sleep(0.5)
@@ -228,6 +239,20 @@ Unauthorized
                 assert(ok)
                 ngx.say(res)
             end
+
+            bt.header_filter = orig_hf
+
+            -- Assert shared route config and cached plugin conf stayed immutable
+            local route_conf_mutated = false
+            for _, r in ipairs(router.http_routes() or {}) do
+                if r and r.value and (tostring(r.value.id) == "1" or tostring(r.value.id) == "2") then
+                    if r.value.plugins["body-transformer"].response.input_format ~= nil then
+                        route_conf_mutated = true
+                    end
+                end
+            end
+            ngx.say("shared_conf_mutated=", tostring(shared_conf_mutated),
+                    " route_conf_mutated=", tostring(route_conf_mutated))
         }
     }
 --- response_body
@@ -239,5 +264,6 @@ Unauthorized
 200:GOT=world-2
 200:GOT=hello-3
 200:GOT=world-4
+shared_conf_mutated=false route_conf_mutated=false
 --- no_error_log
 [error]
