@@ -569,11 +569,11 @@ curl "http://127.0.0.1:9080/anything" -X POST \
 
 ### 对所有实例应用相同配额
 
-以下示例在 `ai-rate-limiting` 中为所有 LLM 上游实例配置共享令牌配额。顶层的 `limit` 和 `time_window` 使用共享计数器。要为实例设置独立配额，请配置 `instances`。
+要让同一路由上的 OpenAI 和 DeepSeek 实例共享一个配额，请在 `rules` 中将 `key` 设为 `$route_id`。无论选中哪个实例，路由 ID 都相同。仅设置顶层的 `limit` 和 `time_window` 时，名称不同的实例各自计数。要为不同实例设置不同的配额或时间窗口，请使用 `instances`。
 
-为了演示和更容易区分，你将配置一个 OpenAI 实例和一个 DeepSeek 实例作为上游 LLM 服务。
+同一份插件配置中的所有模型共用一个 `cost_expr`。如果需要按不同的模型单价扣减配额，请为各个价格分别配置路由和表达式。每条路由独立计数。
 
-创建一个路由，在 60 秒窗口内为两个实例配置共享的 100 个总令牌配额，并更新你的 LLM 提供商、模型、API 密钥和端点（如适用）：
+以下示例为两个实例设置每 60 秒共享 100 个令牌的配额。请替换示例中的模型和凭据。默认的 `local` 策略在每个 APISIX 节点上独立计数，因此请将测试请求发送到同一节点。
 
 <Tabs groupId="api">
 <TabItem value="admin-api" label="Admin API">
@@ -591,7 +591,7 @@ curl "http://127.0.0.1:9180/apisix/admin/routes" -X PUT \
           {
             "name": "openai-instance",
             "provider": "openai",
-            "weight": 0,
+            "weight": 1,
             "auth": {
               "header": {
                 "Authorization": "Bearer '"$OPENAI_API_KEY"'"
@@ -604,7 +604,7 @@ curl "http://127.0.0.1:9180/apisix/admin/routes" -X PUT \
           {
             "name": "deepseek-instance",
             "provider": "deepseek",
-            "weight": 0,
+            "weight": 1,
             "auth": {
               "header": {
                 "Authorization": "Bearer '"$DEEPSEEK_API_KEY"'"
@@ -617,8 +617,13 @@ curl "http://127.0.0.1:9180/apisix/admin/routes" -X PUT \
         ]
       },
       "ai-rate-limiting": {
-        "limit": 100,
-        "time_window": 60,
+        "rules": [
+          {
+            "key": "$route_id",
+            "count": 100,
+            "time_window": 60
+          }
+        ],
         "rejected_code": 429,
         "limit_strategy": "total_tokens"
       }
@@ -643,7 +648,7 @@ services:
             instances:
               - name: openai-instance
                 provider: openai
-                weight: 0
+                weight: 1
                 auth:
                   header:
                     Authorization: "Bearer ${OPENAI_API_KEY}"
@@ -651,15 +656,17 @@ services:
                   model: gpt-4
               - name: deepseek-instance
                 provider: deepseek
-                weight: 0
+                weight: 1
                 auth:
                   header:
                     Authorization: "Bearer ${DEEPSEEK_API_KEY}"
                 options:
                   model: deepseek-chat
           ai-rate-limiting:
-            limit: 100
-            time_window: 60
+            rules:
+              - key: '$route_id'
+                count: 100
+                time_window: 60
             rejected_code: 429
             limit_strategy: total_tokens
 ```
@@ -689,7 +696,7 @@ spec:
         instances:
           - name: openai-instance
             provider: openai
-            weight: 0
+            weight: 1
             auth:
               header:
                 Authorization: "Bearer your-api-key"
@@ -697,7 +704,7 @@ spec:
               model: gpt-4
           - name: deepseek-instance
             provider: deepseek
-            weight: 0
+            weight: 1
             auth:
               header:
                 Authorization: "Bearer your-api-key"
@@ -705,8 +712,10 @@ spec:
               model: deepseek-chat
     - name: ai-rate-limiting
       config:
-        limit: 100
-        time_window: 60
+        rules:
+          - key: '$route_id'
+            count: 100
+            time_window: 60
         rejected_code: 429
         limit_strategy: total_tokens
 ---
@@ -757,7 +766,7 @@ spec:
             instances:
               - name: openai-instance
                 provider: openai
-                weight: 0
+                weight: 1
                 auth:
                   header:
                     Authorization: "Bearer your-api-key"
@@ -765,7 +774,7 @@ spec:
                   model: gpt-4
               - name: deepseek-instance
                 provider: deepseek
-                weight: 0
+                weight: 1
                 auth:
                   header:
                     Authorization: "Bearer your-api-key"
@@ -774,8 +783,10 @@ spec:
         - name: ai-rate-limiting
           enable: true
           config:
-            limit: 100
-            time_window: 60
+            rules:
+              - key: '$route_id'
+                count: 100
+                time_window: 60
             rejected_code: 429
             limit_strategy: total_tokens
 ```
@@ -858,14 +869,14 @@ curl -i "http://127.0.0.1:9080/anything" -X POST \
   }'
 ```
 
-你应该收到 `HTTP/1.1 429 Too Many Requests` 响应。配额头部使用所选实例的名称，但剩余配额是共享的。例如，选择 `openai-instance` 时：
+你应该收到 `HTTP/1.1 429 Too Many Requests` 响应。无论选中哪个实例，配额响应头中的 `1` 都表示第一条规则。
 
 ```text
-X-AI-RateLimit-Limit-openai-instance: 100
-X-AI-RateLimit-Remaining-openai-instance: 0
+X-AI-1-RateLimit-Limit: 100
+X-AI-1-RateLimit-Remaining: 0
 ```
 
-重置头部表示距离时间窗口重置的剩余时间。选择 `deepseek-instance` 不会获得新的配额。
+`X-AI-1-RateLimit-Reset` 响应头表示距离时间窗口重置的剩余时间。选择 `deepseek-instance` 不会获得新的配额。
 
 ### 配置实例优先级和速率限制
 
