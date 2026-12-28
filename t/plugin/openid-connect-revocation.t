@@ -85,6 +85,7 @@ authenticated=200 logout=302 replayed=302
                     check = function(opts)
                         assert(opts.revocation == "redis")
                         assert(opts.revocation_fail_mode == nil)
+                        assert(opts.revocation_error_cache_ttl == 0)
                         assert(opts.hash_storage_key == true)
                         assert(opts.redis.host == "127.0.0.1")
                         assert(opts.redis.prefix == "oidc:session:")
@@ -97,10 +98,14 @@ authenticated=200 logout=302 replayed=302
                         revocation = "redis",
                         redis = { host = "127.0.0.1" },
                         revocation_fail_mode = "open",
+                        revocation_cache_ttl = 5,
+                        revocation_error_cache_ttl = 30,
                     },
                     check = function(opts)
                         assert(opts.revocation == "redis")
                         assert(opts.revocation_fail_mode == "open")
+                        assert(opts.revocation_cache_ttl == 5)
+                        assert(opts.revocation_error_cache_ttl == 0)
                     end,
                 },
                 {
@@ -448,7 +453,7 @@ logout=302 replayed=302 refreshed=302
                 return oidc.fail(err)
             end
 
-            -- replay a few times: the worker that answers has the open-mode error cached
+            -- repeated read failures must follow the current fail mode
             local function replay()
                 local seen = {}
                 for _ = 1, 10 do
@@ -974,3 +979,43 @@ valid=200 down_existing=500 down_nocookie=500 unwritable_login_ok=false unwritab
     }
 --- response_body
 statuses=200,200,200,200,200 shared=true
+
+
+
+=== TEST 15: a successful logout outlives a previous fail-open lookup on the same worker
+--- timeout: 30
+--- config
+    location /t {
+        content_by_lua_block {
+            local oidc = require("lib.oidc_revocation")
+            local session = oidc.session("oidc:revocation:recovery:", {
+                revocation_fail_mode = "open",
+                revocation_cache_ttl = 5,
+                revocation_error_cache_ttl = 30,
+            })
+            local cookie, httpc, err = oidc.start(session)
+            if err then
+                return oidc.fail(err)
+            end
+
+            session.redis.port = 1
+            assert(oidc.put_route(session))
+            ngx.say("unavailable=", oidc.status(httpc, "/uri", cookie))
+
+            session.redis.port = 6379
+            assert(oidc.put_route(session))
+            ngx.say("logout=", oidc.status(httpc, "/logout", cookie))
+            ngx.say("immediate=", oidc.status(httpc, "/uri", cookie))
+
+            -- Past the normal lookup TTL, but within the configured error TTL.
+            ngx.sleep(6)
+            ngx.say("after expiry=", oidc.status(httpc, "/uri", cookie))
+        }
+    }
+--- response_body
+unavailable=200
+logout=302
+immediate=302
+after expiry=302
+--- error_log
+unable to check session revocation

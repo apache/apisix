@@ -390,8 +390,8 @@ local schema = {
                     type = "integer",
                     minimum = 0,
                     description =
-                        "Worker-local TTL in seconds for revocation store errors. "
-                        .. "0 disables. Default is 5.",
+                        "Worker-local TTL in seconds for revocation store errors in "
+                        .. "closed mode. Default is 5. 0 disables. Ignored in open mode.",
                 },
                 exchange_once = {
                     type = "boolean",
@@ -1124,6 +1124,11 @@ function _M.check_schema(conf)
     end
 
     if conf.session and conf.session.revocation then
+        -- lua-resty-session 4.5.1 keeps errors in a separate cache. A cached
+        -- fail-open result can outlive the revocation written by logout.
+        if conf.session.revocation_fail_mode ~= "closed" then
+            conf.session.revocation_error_cache_ttl = 0
+        end
         -- so that logout also revokes the cookies saved by a refresh
         conf.session.exchange_once = true
         -- hash the session IDs in the revocation store unless chosen otherwise
