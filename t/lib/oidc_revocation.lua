@@ -22,7 +22,7 @@ local http = require("resty.http")
 local json = require("cjson.safe")
 local redis = require("resty.redis")
 local keycloak = require("lib.keycloak")
-local test_admin = require("lib.test_admin").test
+local test_admin = require("lib.test_admin")
 
 local _M = {}
 
@@ -77,12 +77,12 @@ function _M.put_route(session, extra)
         conf.plugins["openid-connect"][key] = value
     end
 
-    local code, body = test_admin("/apisix/admin/routes/1", ngx.HTTP_PUT, json.encode(conf))
+    local code, body = test_admin.test("/apisix/admin/routes/1", ngx.HTTP_PUT, json.encode(conf))
     if code >= 300 then
         return nil, "failed to put the route: " .. tostring(body)
     end
 
-    ngx.sleep(0.1)
+    test_admin.wait_config_sync("/routes")
     return true
 end
 
