@@ -255,7 +255,7 @@ function _M.rewrite(conf, ctx)
     local userinfo, err
 
     -- clear any client-supplied X-Userinfo before authentication
-    core.request.set_header(ctx, "X-Userinfo", nil)
+    core.request.clear_header(ctx, "X-Userinfo")
 
     local opts = session_opts(conf)
     local sess, sess_err = session.open(opts)

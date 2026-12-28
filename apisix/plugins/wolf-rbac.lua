@@ -89,7 +89,7 @@ end
 
 function _M.clear_auth_headers(conf, ctx)
     for _, name in ipairs(identity_headers) do
-        core.request.set_header(ctx, conf.header_prefix .. name, nil)
+        core.request.clear_header(ctx, conf.header_prefix .. name)
     end
 end
 
