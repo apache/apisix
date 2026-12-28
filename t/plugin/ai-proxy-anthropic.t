@@ -2791,3 +2791,41 @@ qr/127\.0\.0\.1:1980 200 [\d.]+ \"\S+\" \S+ \S+ [\d.]+ 30 15 45 true false 0 \S*
 OK
 --- no_error_log
 [error]
+
+
+
+=== TEST 76: tool_use input is converted to arguments with a stable key order
+--- config
+    location /t {
+        content_by_lua_block {
+            local core = require("apisix.core")
+            local converter = require("apisix.plugins.ai-protocols.converters.anthropic-messages-to-openai-chat")
+
+            local inputs = {
+                [[{"replace_all":false,"old_string":"a","new_string":"b","file_path":"/src/a.py",]]
+                    .. [["edits":[{"text":null,"start":1,"end":2}],"limit":5}]],
+                [[{"limit":5,"edits":[{"end":2,"text":null,"start":1}],"file_path":"/src/a.py",]]
+                    .. [["new_string":"b","old_string":"a","replace_all":false}]],
+            }
+            for _, input in ipairs(inputs) do
+                local r = converter.convert_request({
+                    model = "m", max_tokens = 100,
+                    messages = {{
+                        role = "assistant",
+                        content = {{
+                            type = "tool_use",
+                            id = "call_1",
+                            name = "edit",
+                            input = core.json.decode(input),
+                        }},
+                    }},
+                }, { var = {} })
+                ngx.say(r.messages[1].tool_calls[1]["function"].arguments)
+            end
+        }
+    }
+--- response_body
+{"edits":[{"end":2,"start":1,"text":null}],"file_path":"/src/a.py","limit":5,"new_string":"b","old_string":"a","replace_all":false}
+{"edits":[{"end":2,"start":1,"text":null}],"file_path":"/src/a.py","limit":5,"new_string":"b","old_string":"a","replace_all":false}
+--- no_error_log
+[error]
