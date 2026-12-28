@@ -1812,6 +1812,11 @@ function _M.lua_response_filter(api_ctx, headers, body, no_flush, wait)
                 trace_plugin_exec_for_debug(api_ctx, plugins[i]["name"], "lua_body_filter")
                 local code, new_body = phase_func(conf, api_ctx, headers, body)
                 if code then
+                    local cleanup = api_ctx and api_ctx.before_lua_response_exit
+                    if cleanup then
+                        api_ctx.before_lua_response_exit = nil
+                        cleanup()
+                    end
                     if code ~= ngx_ok then
                         ngx.status = code
                     end

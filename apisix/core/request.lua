@@ -307,7 +307,7 @@ end
 -- On a body larger than `max_size` the third return value is `too_large`, so a
 -- caller can answer 413 rather than 500. A read failure is left unclassified.
 function _M.get_body(max_size, ctx)
-    if max_size then
+    if max_size and not (ctx and ctx._request_body_overridden) then
         local var = ctx and ctx.var or ngx.var
         local content_length = tonumber(var.http_content_length)
         if content_length then
@@ -379,12 +379,18 @@ local function get_request_body_table(ctx, content_type, max_size)
                         (ctx._request_body_type or "unknown") ..
                         ", expected " .. content_type
         end
+        if max_size and ctx._request_body_size then
+            local ok, size_err = check_size(ctx._request_body_size, max_size)
+            if not ok then
+                return nil, "could not get body: " .. size_err
+            end
+        end
         log.debug("reuse parsed request body from ctx cache")
         return ctx._request_body_table
     end
 
     local ct = content_type or _M.header(ctx, "Content-Type") or ""
-    local result, err, detected_type
+    local result, err, detected_type, body_size
 
     if core_str.find(ct, CONTENT_TYPE_JSON) then
         local body, body_err = _M.get_body(max_size, ctx)
@@ -392,10 +398,15 @@ local function get_request_body_table(ctx, content_type, max_size)
             return nil, "could not get body: " .. (body_err or "request body is empty")
         end
         result, err = json.decode(body)
-        if not result then
+        if result == nil then
             return nil, "could not parse JSON request body: " .. (err or "invalid JSON")
         end
+        if type(result) ~= "table" then
+            return nil, "could not parse JSON request body: "
+                        .. "JSON body must be an object or array", "json_scalar"
+        end
         detected_type = CONTENT_TYPE_JSON
+        body_size = #body
 
     elseif core_str.find(ct, CONTENT_TYPE_FORM_URLENCODED) then
         result, err = _M.get_post_args()
@@ -416,6 +427,7 @@ local function get_request_body_table(ctx, content_type, max_size)
         end
         result = res:get_all()
         detected_type = CONTENT_TYPE_MULTIPART_FORM
+        body_size = #body
 
     else
         return nil, "unsupported content-type: " .. ct ..
@@ -427,6 +439,7 @@ local function get_request_body_table(ctx, content_type, max_size)
 
     ctx._request_body_table = result
     ctx._request_body_type = detected_type
+    ctx._request_body_size = body_size
     return result
 end
 _M.get_request_body_table = get_request_body_table
@@ -434,9 +447,10 @@ _M.get_request_body_table = get_request_body_table
 
 function _M.get_json_request_body_table(max_size)
     local ctx = ngx.ctx.api_ctx
-    local body_tab, err = get_request_body_table(ctx, CONTENT_TYPE_JSON, max_size)
+    local body_tab, err, kind =
+        get_request_body_table(ctx, CONTENT_TYPE_JSON, max_size)
     if not body_tab then
-        return nil, { message = err }
+        return nil, { message = err }, kind
     end
     return body_tab
 end

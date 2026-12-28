@@ -97,21 +97,6 @@ function _M.check_schema(conf)
 end
 
 
-local function get_request_body_table(max_size)
-    local body, err = core.request.get_body(max_size)
-    if not body then
-        return nil, { message = "could not get body: " .. (err or "request body is empty") }
-    end
-
-    local body_tab, err = core.json.decode(body)
-    if not body_tab then
-        return nil, { message = "could not parse JSON request body: " .. (err or "invalid JSON") }
-    end
-
-    return body_tab
-end
-
-
 local function find_template(conf, template_name)
     for _, template in ipairs(conf.templates) do
         if template.name == template_name then
@@ -122,7 +107,7 @@ local function find_template(conf, template_name)
 end
 
 function _M.rewrite(conf, ctx)
-    local body_tab, err = get_request_body_table(conf.max_req_body_size)
+    local body_tab, err = core.request.get_json_request_body_table(conf.max_req_body_size)
     if not body_tab then
         return 400, err
     end

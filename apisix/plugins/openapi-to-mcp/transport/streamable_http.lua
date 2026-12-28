@@ -109,7 +109,8 @@ local function body_unparsable(ctx)
     if ctx._request_body_table ~= nil then
         return false
     end
-    return core.request.get_json_request_body_table() == nil
+    local body, _, kind = core.request.get_json_request_body_table()
+    return body == nil and kind ~= "json_scalar"
 end
 
 

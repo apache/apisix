@@ -164,7 +164,7 @@ import TabItem from '@theme/TabItem';
 
 ## 请求头转发
 
-默认情况下，`ai-proxy` 会将传入的客户端请求头转发到所配置的 LLM 上游。仅 `Host`、`Content-Length` 和 `Accept-Encoding` 会被丢弃，并且 `Content-Type` 会被强制设置为 `application/json`。配置在 `auth.header` 中的请求头会在其之上合并，并优先于同名的客户端请求头。
+默认情况下，`ai-proxy` 会将传入的客户端请求头转发到所配置的 LLM 上游。客户端的连接级、代理逐跳、请求预期与消息成帧请求头（`Host`、`Content-Length`、`Transfer-Encoding`、`Accept-Encoding`、`Connection`、`Keep-Alive`、`Proxy-Connection`、`Proxy-Authorization`、`Proxy-Authenticate`、`TE`、`Trailer`、`Upgrade`、`HTTP2-Settings` 和 `Expect`）会被丢弃。`auth.header` 中配置的请求头优先于同名客户端请求头，但 `Content-Type`（APISIX 始终设置为 `application/json`）以及 `Content-Length`、`Transfer-Encoding`、`Accept-Encoding`（始终由传输层统一管理，即使在 `auth.header` 中配置也会被忽略）除外。AWS SigV4 签名会将 `Host` 请求头规范化为签名所使用的目标主机。在读取上游响应头阶段，传输层在剩余 `timeout` 预算内最多接受八次临时（`1xx`）响应（收到最终响应头后，`timeout` 仍按单次响应体读取操作生效）；收到 `101`、小于 `100` 的状态码或超过八次临时响应时，网关返回 `502 Bad Gateway`。当在 `auth.header` 中显式配置 `Expect: 100-continue` 时，`lua-resty-http` 会等待 `100 Continue` 后再发送请求体，而 `ngx_http_ffi_client` 会将请求头与缓冲请求体一并发送。
 
 由于 LLM 上游通常是第三方服务，请注意客户端发送的任何请求头（例如 `Authorization`、`Cookie` 或内部应用请求头）都会被转发到该服务商，除非被 `auth.header` 覆盖。如果不希望客户端将某些请求头暴露给 LLM 服务商，请在请求到达 `ai-proxy` 之前将其移除，例如使用 [`proxy-rewrite`](./proxy-rewrite.md) 插件。
 
