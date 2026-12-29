@@ -48,7 +48,7 @@ The `ai-rate-limiting` Plugin enforces token-based rate limiting for requests se
 | time_window | integer | False | | >0 | The time interval corresponding to the rate limiting `limit` in seconds. At least one of `time_window` and `instances.time_window` should be configured. Required if `rules` is not configured. |
 | show_limit_quota_header | boolean | False | true | | If true, includes rate limiting response headers. When `rules` is not set, the headers are `X-AI-RateLimit-Limit-*`, `X-AI-RateLimit-Remaining-*`, and `X-AI-RateLimit-Reset-*`, where `*` is the instance name. When `rules` is set, see `rules.header_prefix` for details. |
 | limit_strategy | string | False | total_tokens | [`total_tokens`, `prompt_tokens`, `completion_tokens`, `expression`] | Type of token to apply rate limiting. `total_tokens` is the sum of `prompt_tokens` and `completion_tokens`. `prompt_tokens` includes tokens read from and written to the prompt cache, for the Anthropic Messages API as well as OpenAI-compatible APIs. When set to `expression`, the `cost_expr` field is used to dynamically calculate token cost. |
-| cost_expr | string | False | | | Lua arithmetic expression for dynamic token cost calculation. Variables are injected from the LLM API raw usage response fields. Nested fields are referenced by joining the parent and child keys with `__`, e.g. `input_tokens_details__cached_tokens` for `input_tokens_details.cached_tokens`. Arrays are skipped. Missing variables default to 0, so the expression must use the usage field names of the API format that the route's clients use. If the expression evaluates to 0, the request is not counted against the limit. Only valid when `limit_strategy` is `expression`. Example for the Anthropic Messages API: `input_tokens + cache_creation_input_tokens + output_tokens`. Example for the OpenAI Chat Completions API: `prompt_tokens + completion_tokens`. The OpenAI Responses API uses `input_tokens` and `output_tokens`. |
+| cost_expr | string | False | | | Lua arithmetic expression that calculates token cost when `limit_strategy` is `expression`. Use raw `usage` fields from the client API for non-streaming responses and from the upstream API for streaming responses. Missing variables default to 0. A cost of 0 does not consume quota. |
 | instances | array[object] | False | | | LLM instance rate limiting configurations. |
 | instances.name | string | True | | | Name of the LLM service instance. |
 | instances.limit | integer | True | | >0 | The maximum number of tokens allowed within a given time interval for an instance. |
@@ -83,6 +83,18 @@ The `ai-rate-limiting` Plugin enforces token-based rate limiting for requests se
 | rules.time_window | integer or string | True | | >0 or variable expression | The time interval corresponding to the rate limiting `count` in seconds. Can be a static integer or a variable expression. |
 | rules.key | string | True | | | The key to count requests by. If the configured key does not exist, the rule will not be executed. The `key` is interpreted as a combination of variables. All variables should be prefixed by dollar signs (`$`). For example, `$http_custom_a $http_custom_b`. |
 | rules.header_prefix | string | False | | | Prefix for rate limiting response headers. When configured, the prefix is inserted after `X-AI-` in the header name. For example, with `header_prefix` set to `test`, the headers become `X-AI-Test-RateLimit-Limit`, `X-AI-Test-RateLimit-Remaining`, and `X-AI-Test-RateLimit-Reset`. When not configured, the index of the rule in the rules array is used as the prefix. For example, headers for the first rule will be `X-AI-1-RateLimit-Limit`, `X-AI-1-RateLimit-Remaining`, and `X-AI-1-RateLimit-Reset`. |
+
+### Choose fields for `cost_expr`
+
+When APISIX converts between API formats, the available fields can differ on the same route. For example, with an Anthropic Messages client and an OpenAI Chat Completions upstream, APISIX reads `input_tokens` and `output_tokens` from the converted non-streaming response, but `prompt_tokens` and `completion_tokens` from upstream streaming events. If the route supports both modes, test the expression in each mode. An expression that counts tokens in one mode can evaluate to 0 in the other.
+
+| Usage format | Example `cost_expr` |
+| --- | --- |
+| Anthropic Messages | `input_tokens + cache_creation_input_tokens + output_tokens` |
+| OpenAI Chat Completions | `prompt_tokens + completion_tokens` |
+| OpenAI Responses | `input_tokens + output_tokens` |
+
+For nested fields, join the parent and child keys with `__`. For example, use `input_tokens_details__cached_tokens` for `input_tokens_details.cached_tokens`. APISIX skips arrays.
 
 ## Examples
 
