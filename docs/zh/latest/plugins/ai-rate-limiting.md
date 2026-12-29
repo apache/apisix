@@ -48,7 +48,7 @@ import TabItem from '@theme/TabItem';
 | time_window | integer | False | | >0 | 与速率限制 `limit` 对应的时间间隔（秒）。`time_window` 和 `instances.time_window` 中至少应配置一个。如果未配置 `rules`，则为必填项。 |
 | show_limit_quota_header | boolean | False | true | | 如果为 true，则在响应中包含速率限制头部。当未设置 `rules` 时，头部为 `X-AI-RateLimit-Limit-*`、`X-AI-RateLimit-Remaining-*` 和 `X-AI-RateLimit-Reset-*`，其中 `*` 是实例名称。当设置了 `rules` 时，详见 `rules.header_prefix`。 |
 | limit_strategy | string | False | total_tokens | [`total_tokens`, `prompt_tokens`, `completion_tokens`, `expression`] | 应用速率限制的令牌类型。`total_tokens` 是 `prompt_tokens` 和 `completion_tokens` 的总和。`prompt_tokens` 包含从缓存读取和写入缓存的令牌，Anthropic Messages API 与 OpenAI 兼容 API 均如此。当设置为 `expression` 时，使用 `cost_expr` 字段动态计算令牌消耗。 |
-| cost_expr | string | False | | | 用于动态计算令牌消耗的 Lua 算术表达式。变量从 LLM API 原始使用量响应字段注入。嵌套字段通过用 `__` 连接父字段名和子字段名来引用，例如用 `input_tokens_details__cached_tokens` 引用 `input_tokens_details.cached_tokens`。数组会被跳过。缺失的变量默认为 0，因此表达式必须使用该路由客户端所用 API 格式的使用量字段名。如果表达式计算结果为 0，该请求不计入限额。仅在 `limit_strategy` 为 `expression` 时有效。Anthropic Messages API 示例：`input_tokens + cache_creation_input_tokens + output_tokens`。OpenAI Chat Completions API 示例：`prompt_tokens + completion_tokens`。OpenAI Responses API 使用 `input_tokens` 和 `output_tokens`。 |
+| cost_expr | string | False | | | 当 `limit_strategy` 为 `expression` 时，用于计算令牌消耗的 Lua 算术表达式。对于非流式响应，使用客户端 API 格式的原始 `usage` 字段。对于流式响应，使用上游 API 格式的原始 `usage` 字段。缺失的变量默认为 0。计算结果为 0 时，请求不消耗配额。 |
 | instances | array[object] | False | | | LLM 实例速率限制配置。 |
 | instances.name | string | True | | | LLM 服务实例的名称。 |
 | instances.limit | integer | True | | >0 | 实例在给定时间间隔内允许的最大令牌数。 |
@@ -60,6 +60,18 @@ import TabItem from '@theme/TabItem';
 | rules.time_window | integer 或 string | True | | >0 或变量表达式 | 与速率限制 `count` 对应的时间间隔（秒）。可以是静态整数或变量表达式。 |
 | rules.key | string | True | | | 用于计数请求的键。如果配置的键不存在，则不会执行该规则。`key` 被解释为变量组合。所有变量应以美元符号（`$`）为前缀。例如：`$http_custom_a $http_custom_b`。 |
 | rules.header_prefix | string | False | | | 速率限制响应头部的前缀。配置后，前缀插入到头部名称中 `X-AI-` 之后。例如，将 `header_prefix` 设置为 `test` 时，头部变为 `X-AI-Test-RateLimit-Limit`、`X-AI-Test-RateLimit-Remaining` 和 `X-AI-Test-RateLimit-Reset`。未配置时，使用规则在数组中的索引作为前缀。例如，第一条规则的头部为 `X-AI-1-RateLimit-Limit`、`X-AI-1-RateLimit-Remaining` 和 `X-AI-1-RateLimit-Reset`。 |
+
+### 为 `cost_expr` 选择字段
+
+当 APISIX 在不同的 API 格式之间进行转换时，同一路由在两种响应模式下可用的字段可能不同。例如，客户端使用 Anthropic Messages API，上游使用 OpenAI Chat Completions API 时，APISIX 从转换后的非流式响应中读取 `input_tokens` 和 `output_tokens`，从上游流式事件中读取 `prompt_tokens` 和 `completion_tokens`。如果路由同时支持这两种模式，请分别测试表达式。同一表达式在一种模式下能正确计算令牌消耗，在另一种模式下却可能返回 0。
+
+| 使用量数据格式 | `cost_expr` 示例 |
+| --- | --- |
+| Anthropic Messages | `input_tokens + cache_creation_input_tokens + output_tokens` |
+| OpenAI Chat Completions | `prompt_tokens + completion_tokens` |
+| OpenAI Responses | `input_tokens + output_tokens` |
+
+对于嵌套字段，使用 `__` 连接父字段名和子字段名。例如，使用 `input_tokens_details__cached_tokens` 引用 `input_tokens_details.cached_tokens`。APISIX 会跳过数组。
 
 ## 示例
 
