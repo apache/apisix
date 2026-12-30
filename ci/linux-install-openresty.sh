@@ -61,7 +61,7 @@ else
     sudo apt-get -y update --fix-missing
     sudo apt-get install -y build-essential gcc g++ cpanminus libxml2-dev libxslt-dev
 
-    if [ "$APISIX_RUNTIME" != "1.5.2" ]; then
+    if [ "$APISIX_RUNTIME" != "1.5.3" ]; then
         echo "Please update the apisix-runtime-debug checksum for APISIX_RUNTIME=$APISIX_RUNTIME" >&2
         exit 1
     fi
@@ -69,11 +69,11 @@ else
     case "$ARCH" in
         x86_64|amd64)
             DEB_ARCH="amd64"
-            EXPECTED_SHA256="cb83f21bb8a0ff2b77f6e04a1d98d8e09f5b1716cee6643248bdd01e09e00e77"
+            EXPECTED_SHA256="816ee9eafa1402d494379e37c7b34d462c9f3f14e6ba4eefb895f054e1f2473a"
             ;;
         arm64|aarch64)
             DEB_ARCH="arm64"
-            EXPECTED_SHA256="7e11fefa3df1efa680832655a47a7d1fdf728da1ccd813d877e62e232d62d93d"
+            EXPECTED_SHA256="a8074ff548f7dee478d3d3b619648859e656cc580a8cc183b1ff23d252972ae1"
             ;;
         *)
             echo "Unsupported architecture: $ARCH" >&2

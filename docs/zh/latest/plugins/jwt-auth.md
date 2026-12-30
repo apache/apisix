@@ -73,6 +73,8 @@ import TabItem from '@theme/TabItem';
 | realm | string | 否 | jwt | | 身份验证失败时，在 `WWW-Authenticate` 响应头中包含的 realm 值。 |
 | key_claim_name | string | 否 | key | | JWT payload 中用于标识关联密钥的声明，例如 `iss`。 |
 
+令牌必须是规范的紧凑格式 JWT：由单个点号分隔的三个非空部分组成，每个部分均使用 base64url 编码。允许使用正确的 `=` 填充。如果令牌包含多余的点号、错误的填充或 base64url 字母表之外的字符，即使签名有效，也会被拒绝并返回 `401`。
+
 你可以将 `jwt-auth` 与 [HashiCorp Vault](https://www.vaultproject.io/) 结合使用，通过 [APISIX Secret](../terminology/secret.md) 资源从其[加密 KV 引擎](https://developer.hashicorp.com/vault/docs/secrets/kv)中存储和获取密钥及 RSA 密钥对。
 
 ## 示例

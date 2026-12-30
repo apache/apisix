@@ -17,6 +17,8 @@
 
 local core = require("apisix.core")
 local type = type
+local pcall = pcall
+local tostring = tostring
 local setmetatable = setmetatable
 
 local ngx_update_time = ngx.update_time
@@ -45,13 +47,20 @@ end
 
 
 function _M.refresh_access_token(self)
+    local jwt_token, err = self:generate_jwt_token()
+    if not jwt_token then
+        core.log.error("failed to refresh google oauth access token, ", err)
+        return
+    end
+
     local http_new = http.new()
-    local res, err = http_new:request_uri(self.token_uri, {
+    local res
+    res, err = http_new:request_uri(self.token_uri, {
         ssl_verify = self.ssl_verify,
         method = "POST",
         body = ngx_encode_args({
             grant_type = "urn:ietf:params:oauth:grant-type:jwt-bearer",
-            assertion = self:generate_jwt_token()
+            assertion = jwt_token
         }),
         headers = {
             ["Content-Type"] = "application/x-www-form-urlencoded",
@@ -90,12 +99,16 @@ function _M.generate_jwt_token(self)
         exp = get_timestamp() + (60 * 60)
     })
 
-    local jwt_token = jwt:sign(self.private_key, {
+    -- resty.jwt raises a table with the reason when it cannot sign
+    local ok, res = pcall(jwt.sign, jwt, self.private_key, {
         header = { alg = "RS256", typ = "JWT" },
         payload = payload,
     })
+    if not ok then
+        return nil, "failed to sign jwt: " .. tostring(type(res) == "table" and res.reason or res)
+    end
 
-    return jwt_token
+    return res
 end
 
 
