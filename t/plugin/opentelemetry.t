@@ -802,7 +802,7 @@ qr/otel-meta-change-second/
 
 
 
-=== TEST 33: invalid (UUID) x-request-id should not crash
+=== TEST 33: UUID x-request-id (e.g. Istio) should not crash
 --- request
 GET /opentracing
 --- more_headers
@@ -815,19 +815,19 @@ opentracing
 
 
 
-=== TEST 34: invalid x-request-id still exports a valid random trace id
+=== TEST 34: UUID x-request-id is used as trace id with hyphens removed
 --- exec
 tail -n 1 ci/pod/otelcol-contrib/data-otlp.json
 --- response_body eval
-qr/"traceId"\s*:\s*"[0-9a-f]{32}"/
+qr/"traceId"\s*:\s*"550e8400e29b41d4a716446655440000"/
 
 
 
-=== TEST 35: all-zero x-request-id must not be used as trace id
+=== TEST 35: all-zero UUID x-request-id must not be used as trace id
 --- request
 GET /opentracing
 --- more_headers
-X-Request-Id: 00000000000000000000000000000000
+X-Request-Id: 00000000-0000-0000-0000-000000000000
 --- wait: 2
 --- response_body
 opentracing
