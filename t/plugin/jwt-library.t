@@ -68,6 +68,17 @@ add_block_preprocessor(sub {
             return input .. "." .. b64.encode_base64url(sig)
         end
 
+        -- each block restarts nginx, and the harness waits for etcd only after the
+        -- TLS handshake, so wait until this worker has the certificate
+        function _G.wait_for_ssl(id)
+            local get_ssl = require("apisix.ssl.router.radixtree_sni").get_by_id
+            local deadline = ngx.now() + 5
+            while not get_ssl(id) do
+                assert(ngx.now() < deadline, "SSL object not synced from etcd: " .. id)
+                ngx.sleep(0.01)
+            end
+        end
+
         function _G.status_of(uri, token)
             local httpc = require("resty.http").new()
             local res, err = httpc:request_uri(uri, {
@@ -140,6 +151,7 @@ passed
 --- config
     location /t {
         content_by_lua_block {
+            wait_for_ssl("1")
             local uri = "https://127.0.0.1:1994/hello"
             local token = rs256_token()
             local bad = token:match("^(.+)%.[^.]+$") .. "."
@@ -250,6 +262,7 @@ passed
 --- config
     location /t {
         content_by_lua_block {
+            wait_for_ssl("1")
             local uri = "https://127.0.0.1:1994/hello"
             local token = rs256_token()
             local input, sig = token:match("^(.+)%.([^.]+)$")

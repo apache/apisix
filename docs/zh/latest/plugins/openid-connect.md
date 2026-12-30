@@ -161,7 +161,7 @@ import TabItem from '@theme/TabItem';
 | claim_validator.audience.match_with_client_id | boolean | 否 | false | | 如果为 true，则要求受众与客户端 ID 匹配。如果受众是字符串，则必须与客户端 ID 完全匹配。如果受众是字符串数组，则至少一个值必须与客户端 ID 匹配。如果未找到匹配，将收到 `mismatched audience` 错误。不含受众声明的令牌同样会被拒绝，因为它无法与客户端 ID 匹配。OpenID Connect 规范规定了此要求，以确保令牌是为特定客户端颁发的。 |
 | claim_schema | object | 否 | | | OIDC 响应 claim 的 JSON schema。示例：`{"type":"object","properties":{"access_token":{"type":"string"}},"required":["access_token"]}` - 验证响应包含必填的字符串字段 `access_token`。 |
 
-注意：使用 `public_key` 或 `use_jwks` 时，bearer 令牌必须是规范的紧凑格式 JWT：由单个点号分隔的三个非空部分组成，每个部分均使用 base64url 编码。允许使用正确的 `=` 填充。其他令牌即使签名有效也会被拒绝。
+注意：使用 `public_key` 或 `use_jwks` 时，bearer 令牌必须是规范的紧凑格式 JWT：由单个点号分隔的三个非空部分组成，每个部分均使用 base64url 编码。允许使用正确的 `=` 填充。其他令牌即使签名有效也会被拒绝。唯一的例外：`accept_none_alg` 为 `true` 时，接受 `alg` 为 `none`、形如 `<header>.<payload>.` 的未签名令牌。
 
 注意：`par` 和 `dpop` 所对应的 `lua-resty-openidc` 扁平选项名（`use_par`、`pushed_authorization_request_endpoint`、`pushed_authorization_request_endpoint_auth_method`、`use_dpop`、`dpop_signing_alg`、`dpop_private_key`、`dpop_public_jwk`）会被拒绝。直接设置它们会绕过嵌套对象提供的校验以及 `dpop.private_key` 的加密存储，请改用嵌套属性。
 
