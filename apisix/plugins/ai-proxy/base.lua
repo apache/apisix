@@ -496,8 +496,7 @@ function _M.before_proxy(conf, ctx, on_error)
             return code, body
         end
 
-        exporter.inc_llm_active_connections(ctx)
-        ctx.llm_active_connections_tracked = true
+        ctx.llm_active_connections_tracked = exporter.inc_llm_active_connections(ctx)
         local ok, code_or_err, body = pcall(do_request)
         if not ok then
             core.log.error("failed to send request to AI service: ", code_or_err)

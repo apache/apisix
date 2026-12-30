@@ -570,6 +570,10 @@ function _M.http_init(prometheus_enabled_in_stream)
     metrics.requests = prometheus:gauge("http_requests_total",
             "The total number of client requests since APISIX started")
 
+    -- The first batch can arrive in the log phase, where registration cannot yield.
+    metrics.batch_process_entries = prometheus:gauge("batch_process_entries",
+            "batch process remaining entries", {"name", "route_id", "server_addr"})
+
     metrics.etcd_reachable = prometheus:gauge("etcd_reachable",
             "Config server etcd reachable from APISIX, 0 is unreachable")
 
@@ -1412,6 +1416,14 @@ function _M.metric_data()
     return prometheus:metric_data()
 end
 
+
+function _M.set_batch_process_entries(count, name, route_id, server_addr)
+    if prometheus and metrics.batch_process_entries then
+        metrics.batch_process_entries:set(count, gen_arr(name, route_id, server_addr))
+    end
+end
+
+
 local function inc_llm_active_connections(ctx, value)
     if not metrics or not metrics.llm_active_connections then
         return
@@ -1446,7 +1458,7 @@ local function inc_llm_active_connections(ctx, value)
 
     local disabled_label_metric_map = get_disabled_label_metric_map()
 
-    metrics.llm_active_connections:inc(
+    return metrics.llm_active_connections:inc(
         value,
         get_enabled_label_values_for_metric("llm_active_connections", disabled_label_metric_map,
             route_name, route_id, matched_uri,
@@ -1459,7 +1471,7 @@ end
 
 
 function _M.inc_llm_active_connections(ctx)
-    inc_llm_active_connections(ctx, 1)
+    return inc_llm_active_connections(ctx, 1)
 end
 
 

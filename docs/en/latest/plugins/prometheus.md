@@ -37,6 +37,12 @@ The `prometheus` Plugin provides the capability to integrate APISIX with [Promet
 
 After enabling the Plugin, APISIX will start collecting relevant metrics, such as API requests and latencies, and exporting them in a [text-based exposition format](https://prometheus.io/docs/instrumenting/exposition_formats/#exposition-formats) to Prometheus. You can then create event monitoring and alerting in Prometheus to monitor the health of your API gateway and APIs.
 
+## Upgrading from the 1.x Prometheus client
+
+When upgrading to `nginx-lua-prometheus-api7` 2.x, restart each APISIX instance or replace its container so it starts with an empty `prometheus-metrics` shared dictionary. A configuration reload reuses the 1.x dictionary and prevents the new client from initializing. Use the same restart procedure when rolling back. The client requires OpenResty 1.31.9.1 or later with atomic `ngx.shared.DICT:compare_expire` support.
+
+Use at most 254 finite, strictly increasing bucket boundaries per histogram. Changing the boundaries resets that histogram. Scrapes now include leading buckets with zero observations, which can increase the number of time series. Match samples by metric name and labels because their order can change.
+
 ## Static Configurations
 
 By default, `prometheus` configurations are pre-configured in the [default configuration](https://github.com/apache/apisix/blob/master/apisix/cli/config.lua).
