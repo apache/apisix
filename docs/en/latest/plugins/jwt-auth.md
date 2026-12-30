@@ -73,6 +73,8 @@ The following attributes are available for configurations on Routes or Services.
 | realm | string | False | jwt | | The realm to include in the `WWW-Authenticate` header when authentication fails. |
 | key_claim_name | string | False | key | | The claim in the JWT payload that identifies the associated secret, such as `iss`. |
 
+The token must be a canonical compact JWT: exactly three non-empty parts separated by single dots, each encoded in base64url. Correct `=` padding is accepted. A token with extra dots, wrong padding, or characters outside the base64url alphabet is rejected with `401`, even if its signature is valid.
+
 You can implement `jwt-auth` with [HashiCorp Vault](https://www.vaultproject.io/) to store and fetch secrets and RSA key pairs from its [encrypted KV engine](https://developer.hashicorp.com/vault/docs/secrets/kv) using the [APISIX Secret](../terminology/secret.md) resource.
 
 ## Examples

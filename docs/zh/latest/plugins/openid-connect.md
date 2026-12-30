@@ -43,7 +43,7 @@ import TabItem from '@theme/TabItem';
 | 名称 | 类型 | 必选项 | 默认值 | 有效值 | 描述 |
 |------|------|--------|--------|--------|------|
 | client_id | string | 是 | | | OAuth 客户端 ID。 |
-| client_secret | string | 是 | | | OAuth 客户端密钥。 |
+| client_secret | string | 是 | | | OAuth 客户端密钥。使用 `client_secret_jwt`，或 ID 令牌使用 `HS*` 算法签名时，不能为空，也不能包含 PEM 或 DER 格式的密钥或证书，否则需要用它签名或验签的请求会失败。 |
 | discovery | string | 是 | | | OpenID 提供商的 well-known 发现文档 URL，包含 OP API 端点列表。插件可直接使用发现文档中的端点。你也可以单独配置这些端点，单独配置的值优先于发现文档中提供的端点。 |
 | scope | string | 否 | openid | | 与认证用户相关信息对应的 OIDC 范围，也称为 [claims](https://openid.net/specs/openid-connect-core-1_0.html#StandardClaims)。用于授权具有适当权限的用户。默认值为 `openid`，这是 OIDC 返回唯一标识认证用户的 `sub` claim 所需的范围。可以附加额外的范围并以空格分隔，例如 `openid email profile`。 |
 | required_scopes | array[string] | 否 | | | 访问令牌中必须存在的范围。如果缺少任何必需范围，插件将以 403 forbidden 错误拒绝请求。在授权码流程中，已授予的范围取自访问令牌的 `scope` 声明；当访问令牌中没有该声明时，回退到 ID 令牌的同名声明。两者都无法确定已授予范围的会话会被拒绝。 |
@@ -160,6 +160,8 @@ import TabItem from '@theme/TabItem';
 | claim_validator.audience.required | boolean | 否 | false | | 如果为 true，则受众 claim 为必填项，claim 名称为 `claim` 中定义的名称。 |
 | claim_validator.audience.match_with_client_id | boolean | 否 | false | | 如果为 true，则要求受众与客户端 ID 匹配。如果受众是字符串，则必须与客户端 ID 完全匹配。如果受众是字符串数组，则至少一个值必须与客户端 ID 匹配。如果未找到匹配，将收到 `mismatched audience` 错误。不含受众声明的令牌同样会被拒绝，因为它无法与客户端 ID 匹配。OpenID Connect 规范规定了此要求，以确保令牌是为特定客户端颁发的。 |
 | claim_schema | object | 否 | | | OIDC 响应 claim 的 JSON schema。示例：`{"type":"object","properties":{"access_token":{"type":"string"}},"required":["access_token"]}` - 验证响应包含必填的字符串字段 `access_token`。 |
+
+注意：使用 `public_key` 或 `use_jwks` 时，bearer 令牌必须是规范的紧凑格式 JWT：由单个点号分隔的三个非空部分组成，每个部分均使用 base64url 编码。允许使用正确的 `=` 填充。其他令牌即使签名有效也会被拒绝。唯一的例外：`accept_none_alg` 为 `true` 时，接受 `alg` 为 `none`、形如 `<header>.<payload>.` 的未签名令牌。
 
 注意：`par` 和 `dpop` 所对应的 `lua-resty-openidc` 扁平选项名（`use_par`、`pushed_authorization_request_endpoint`、`pushed_authorization_request_endpoint_auth_method`、`use_dpop`、`dpop_signing_alg`、`dpop_private_key`、`dpop_public_jwk`）会被拒绝。直接设置它们会绕过嵌套对象提供的校验以及 `dpop.private_key` 的加密存储，请改用嵌套属性。
 
