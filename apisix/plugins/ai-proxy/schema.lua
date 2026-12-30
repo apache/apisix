@@ -438,6 +438,13 @@ _M.ai_proxy_multi_schema = {
         instances = ai_instance_schema,
         semantic_opts = semantic_opts_schema,
         logging = logging_schema,
+        allow_client_model_preference = {
+            type = "boolean",
+            default = false,
+            description = "When true, allow clients to specify their preferred "
+                .. "model or provider ordering via a `models` array in the "
+                .. "request body.",
+        },
         fallback_strategy = {
             anyOf = {
               {

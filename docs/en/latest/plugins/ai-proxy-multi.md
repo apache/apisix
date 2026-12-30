@@ -55,6 +55,7 @@ In addition, the Plugin also supports logging LLM request information in the acc
 | `messages`         | Array  | True      | An array of message objects.                        |
 | `messages.role`    | String | True      | Role of the message (`system`, `user`, `assistant`).|
 | `messages.content` | String | True      | Content of the message.                             |
+| `models`           | Array  | False     | Optional ordered list (up to 64 entries) of preferred models or `{provider, model}` objects (for example `["claude-sonnet-4", "gpt-4o"]` or `[{"provider": "anthropic", "model": "claude-sonnet-4"}, "gpt-4o"]`). Takes effect only when `allow_client_model_preference` is `true`, and is always stripped before forwarding to the upstream provider. |
 
 ### Bedrock Converse Request Format
 
@@ -74,6 +75,7 @@ When an instance's `provider` is set to `bedrock`, the Plugin expects requests i
 | Name                               | Type            | Required | Default                           | Valid values | Description |
 |------------------------------------|----------------|----------|-----------------------------------|--------------|-------------|
 | fallback_strategy                  | string or array         | False    |  | string: "instance_health_and_rate_limiting", "http_429", "http_5xx"<br />array: ["rate_limiting", "http_429", "http_5xx"] | Fallback strategy. When set, the Plugin will check whether the specified instance's token has been exhausted when a request is forwarded. If so, forward the request to the next instance regardless of the instance priority. When not set, the Plugin will not forward the request to low priority instances when token of the high priority instance is exhausted. |
+| allow_client_model_preference      | boolean        | False    | false                             |              | When `true`, clients can send a `models` array in the JSON request body to override instance priority ordering (strings match `instances.options.model`; objects `{provider, model}` match both). Unrecognized entries are ignored, unmatched instances remain available in their original `priority` order, and active health checks and fallback retries still apply. Cannot be enabled when `balancer.algorithm` is `semantic`. Regardless of this setting, `models` is always removed before forwarding upstream. |
 | fallback_http_statuses             | array[integer] | False    |                                   | between 400 and 599 | Additional upstream HTTP status codes that make the request fall back to another instance, on top of the `http_429` and `http_5xx` entries of `fallback_strategy`. Use it for statuses that mean the instance's credential is unusable rather than the request being wrong, such as `[401, 402]` when an API key is expired or out of quota. It is opt-in per status because most `4xx` responses are caused by the request itself and retrying them on another instance would only burn quota. `max_retries` and `retry_on_failure_within_ms` bound these retries the same way they bound the `fallback_strategy` ones. |
 | max_retries                        | integer        | False    |                                   | greater or equal to 0 | Maximum number of fallback retries after the initial request fails. Bounds how many additional instances a single request tries, so it does not exhaust every configured instance. Only takes effect together with `fallback_strategy` or `fallback_http_statuses`. When unset, the Plugin retries until an instance succeeds or all are tried. |
 | retry_on_failure_within_ms         | integer        | False    |                                   | greater or equal to 1 | Only fall back to another instance when the upstream fails within this many milliseconds. Fast failures (such as connection errors or quick `429`/`5xx`) are retried, while a slow failure that takes longer than this is returned to the client directly to avoid doubling the wait time. Only takes effect together with `fallback_strategy` or `fallback_http_statuses`. When unset, the Plugin retries regardless of how long the failed attempt took. |
@@ -3212,3 +3214,72 @@ semantic routing: no instance cleared threshold (scores: code:0.3057,translate:0
 If the headers are missing entirely while `debugging` is on, the embedding step itself failed and the request was served by the fallback before any score was computed; the reason is logged at `warn`.
 
 Because `debugging` reveals instance names to the caller, keep it off in production and rely on the log line instead.
+
+### Client-Driven Model Selection
+
+The following example shows how you can let clients specify their preferred model and fallback order per request through the `models` array while keeping credentials, health checks, and fallback policies controlled on the gateway.
+
+Create a Route with `allow_client_model_preference` set to `true`:
+
+```shell
+curl "http://127.0.0.1:9180/apisix/admin/routes" -X PUT \
+  -H "X-API-KEY: ${admin_key}" \
+  -d '{
+    "id": "ai-proxy-multi-client-preference",
+    "uri": "/anything",
+    "plugins": {
+      "ai-proxy-multi": {
+        "allow_client_model_preference": true,
+        "fallback_strategy": ["http_429", "http_5xx"],
+        "instances": [
+          {
+            "name": "anthropic-claude",
+            "provider": "anthropic",
+            "priority": 10,
+            "weight": 1,
+            "auth": {
+              "header": {
+                "x-api-key": "'"$ANTHROPIC_API_KEY"'"
+              }
+            },
+            "options": {
+              "model": "claude-sonnet-4-20250514"
+            }
+          },
+          {
+            "name": "openai-gpt4o",
+            "provider": "openai",
+            "priority": 5,
+            "weight": 1,
+            "auth": {
+              "header": {
+                "Authorization": "Bearer '"$OPENAI_API_KEY"'"
+              }
+            },
+            "options": {
+              "model": "gpt-4o"
+            }
+          }
+        ]
+      }
+    }
+  }'
+```
+
+Send a request that prefers `gpt-4o` first and falls back to `claude-sonnet-4-20250514` if `gpt-4o` fails or is unhealthy:
+
+```shell
+curl "http://127.0.0.1:9080/anything" -X POST \
+  -H "Content-Type: application/json" \
+  -d '{
+    "models": [
+      {"provider": "openai", "model": "gpt-4o"},
+      "claude-sonnet-4-20250514"
+    ],
+    "messages": [
+      {"role": "user", "content": "Hello"}
+    ]
+  }'
+```
+
+The Plugin removes `models` from the request body before sending the request upstream. Requests that omit `models` or reference only unconfigured models use the server-configured `priority` order.
