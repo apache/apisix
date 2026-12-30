@@ -411,7 +411,7 @@ routes:
 --- request
 GET /hello
 --- response_body_like eval
-qr/server [1-2]/
+qr/\Aserver [12](?:\r?\n)?\z/
 --- error_log
 err:status = 502
 fetch_from_host: http://127.0.0.1:20998/nacos/v1/ err:all nacos services fetch failed
