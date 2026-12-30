@@ -771,7 +771,7 @@ passed
                         ".eyJkYXRhMSI6IkRhdGEgMSIsImlhdCI6MTU4NTEyMjUwMiwiZXhwIjoxOTAwNjk" ..
                         "4NTAyLCJhdWQiOiJodHRwOi8vbXlzb2Z0Y29ycC5pbiIsImlzcyI6Ik15c29mdCB" ..
                         "jb3JwIiwic3ViIjoic29tZUB1c2VyLmNvbSJ9.u1ISx7JbuK_GFRIUqIMP175FqX" ..
-                        "RyF9V7y86480Q4N3jNxs3ePbc51TFtIHDrKttstU4Tub28PYVSlr-HXfjo7",
+                        "RyF9V7y86480Q4N3jNxs3ePbc51TFtIHDrKttstU4Tub28PYVSlr-HXfjo",
                     }
                 })
             ngx.status = res.status
@@ -3165,10 +3165,9 @@ property "dpop.public_jwk" is not the public key of "dpop.private_key": crv
     location /t {
         content_by_lua_block {
             local plugin = require("apisix.plugins.openid-connect")
-            -- resty.jwt picks the signer from the algorithm, not the key: an
-            -- EC algorithm handed an RSA key takes the worker down with a
-            -- SIGSEGV, and an EC key on the wrong curve emits a signature of
-            -- the wrong size
+            -- resty.jwt picks the signer from the algorithm, not the key: a key
+            -- of the wrong type raises an uncaught Lua error, and an EC key on
+            -- the wrong curve emits a signature of the wrong size
             local rsa_key = "-----BEGIN PRIVATE KEY-----\n"
                 .. "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQCR+XDXtbspeYTI\n"
                 .. "NSgogElb7gAeDEZOgF/t7RO3azpyPSqj+/5SguFaLQ2oANgY6FIhcQ0+wsVpNTE7\n"

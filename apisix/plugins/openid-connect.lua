@@ -148,9 +148,9 @@ local dpop_jwk_required_members = {
     RSA = {"e", "n"},
 }
 
--- resty.jwt selects the signer from the algorithm and not from the key, so an
--- EC algorithm handed an RSA key terminates the worker with a SIGSEGV; the
--- curve matters too, since ES512 on a P-256 key emits a P-256 signature
+-- resty.jwt selects the signer from the algorithm and not from the key, and
+-- raises an uncaught Lua error when the key type does not match; the curve
+-- matters too, since ES512 on a P-256 key emits a P-256 signature
 local client_assertion_key_type = {
     RS256 = {kty = "RSA"},
     RS512 = {kty = "RSA"},
@@ -1056,10 +1056,9 @@ local function check_client_jwt_assertion_alg(conf)
                       .. "selected by \"" .. symmetric_by .. "\""
     end
 
-    -- resty.jwt picks the signer from the algorithm, not the key: handing an
-    -- EC algorithm an RSA key terminates the worker with a SIGSEGV in the
-    -- signature conversion, and an EC key on the wrong curve silently emits a
-    -- signature of the wrong size
+    -- resty.jwt picks the signer from the algorithm, not the key: a key of the
+    -- wrong type raises an uncaught Lua error, a 500 per request, and an EC key
+    -- on the wrong curve silently emits a signature of the wrong size
     local expected = asymmetric_by and client_assertion_key_type[alg]
     local private_key = conf.client_rsa_private_key
     if not expected or not private_key or secret.is_secret_ref(private_key) then
