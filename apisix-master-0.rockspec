@@ -95,7 +95,7 @@ dependencies = {
 -- table into the list by index, so the entry goes past the end of it.
 dependencies.platforms = {
     linux = {
-        [#dependencies + 1] = "lua-resty-coraza-waf = 0.1.0-1",
+        [#dependencies + 1] = "lua-resty-coraza-waf = 0.1.1-1",
     },
 }
 
