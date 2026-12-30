@@ -526,6 +526,31 @@ local function get_health_status_ver(conf, checkers)
 end
 
 
+local function prune_empty_chash_tiers(new_instances)
+    local kept = {}
+    for _, prio in ipairs(new_instances._priority_index) do
+        local total_weight = 0
+        for _, weight in pairs(new_instances[prio]) do
+            total_weight = total_weight + weight
+        end
+        if total_weight > 0 then
+            kept[#kept + 1] = prio
+        end
+    end
+
+    if #kept > 0 and #kept < #new_instances._priority_index then
+        local pruned = core.table.new(0, #kept + 1)
+        pruned._priority_index = kept
+        for _, prio in ipairs(kept) do
+            pruned[prio] = new_instances[prio]
+        end
+        return pruned
+    end
+
+    return new_instances
+end
+
+
 local function create_server_picker(conf, ups_tab, health_status, priority_overrides)
     local picker = pickers[conf.balancer.algorithm] -- nil check
     if not picker then
@@ -538,6 +563,9 @@ local function create_server_picker(conf, ups_tab, health_status, priority_overr
         health_status = nil
     end
     local new_instances = fetch_instances(conf, health_status, priority_overrides)
+    if conf.balancer.algorithm == "chash" and priority_overrides then
+        new_instances = prune_empty_chash_tiers(new_instances)
+    end
     core.log.info("fetch health instances: ", core.json.delay_encode(new_instances))
 
     if #new_instances._priority_index > 1 then
@@ -878,7 +906,7 @@ end
 
 local function validate_client_models(client_models)
     if type(client_models) ~= "table" then
-        return false, "invalid 'models' field: expected an array"
+        return false, "invalid 'models' field: expected an array of strings"
     end
 
     if core.table.isempty(client_models) then
@@ -889,7 +917,7 @@ local function validate_client_models(client_models)
     if not core.table.isarray(client_models)
        or core.table.nkeys(client_models) ~= count
     then
-        return false, "invalid 'models' field: expected an array"
+        return false, "invalid 'models' field: expected an array of strings"
     end
 
     if count > MAX_CLIENT_MODELS then
@@ -899,41 +927,9 @@ local function validate_client_models(client_models)
 
     for i = 1, count do
         local entry = client_models[i]
-        local etype = type(entry)
-        if etype == "string" then
-            if entry == "" then
-                return false, "invalid 'models' entry at index " .. i
-                              .. ": model must be a non-empty string"
-            end
-
-        elseif etype == "table" then
-            if core.table.isarray(entry) and not core.table.isempty(entry) then
-                return false, "invalid 'models' entry at index " .. i
-                              .. ": expected string or object"
-            end
-
-            for k in pairs(entry) do
-                if k ~= "model" and k ~= "provider" then
-                    return false, "invalid 'models' entry at index " .. i
-                                  .. ": unexpected field '" .. tostring(k) .. "'"
-                end
-            end
-
-            if type(entry.model) ~= "string" or entry.model == "" then
-                return false, "invalid 'models' entry at index " .. i
-                              .. ": model must be a non-empty string"
-            end
-
-            if entry.provider ~= nil
-               and (type(entry.provider) ~= "string" or entry.provider == "")
-            then
-                return false, "invalid 'models' entry at index " .. i
-                              .. ": provider must be a non-empty string"
-            end
-
-        else
+        if type(entry) ~= "string" or entry == "" then
             return false, "invalid 'models' entry at index " .. i
-                          .. ": expected string or object"
+                          .. ": expected a non-empty string"
         end
     end
 
@@ -941,44 +937,49 @@ local function validate_client_models(client_models)
 end
 
 
-local function build_client_priority_overrides(instances, client_models)
+local function match_model_group(instances, matched, target_model)
+    local group
+    local added = 0
+    for _, ins in ipairs(instances) do
+        if not matched[ins.name] then
+            local ins_model = ins.options and ins.options.model
+            if ins_model == target_model then
+                matched[ins.name] = true
+                added = added + 1
+                if not group then
+                    group = {}
+                end
+                group[#group + 1] = ins
+            end
+        end
+    end
+
+    return group, added
+end
+
+
+local function build_client_priority_overrides(instances, primary_model, client_models)
     local total_instances = #instances
     local matched = core.table.new(0, total_instances)
     local matched_count = 0
     local rank_groups = {}
 
-    for _, entry in ipairs(client_models) do
+    if type(primary_model) == "string" and primary_model ~= "" then
+        local group, added = match_model_group(instances, matched, primary_model)
+        if group then
+            matched_count = matched_count + added
+            rank_groups[#rank_groups + 1] = group
+        end
+    end
+
+    for _, target_model in ipairs(client_models) do
         if matched_count >= total_instances then
             break
         end
 
-        local target_model, target_provider
-        if type(entry) == "string" then
-            target_model = entry
-
-        else
-            target_model = entry.model
-            target_provider = entry.provider
-        end
-
-        local group
-        for _, ins in ipairs(instances) do
-            if not matched[ins.name] then
-                local ins_model = ins.options and ins.options.model
-                if ins_model == target_model
-                   and (not target_provider or ins.provider == target_provider)
-                then
-                    matched[ins.name] = true
-                    matched_count = matched_count + 1
-                    if not group then
-                        group = {}
-                    end
-                    group[#group + 1] = ins
-                end
-            end
-        end
-
+        local group, added = match_model_group(instances, matched, target_model)
         if group then
+            matched_count = matched_count + added
             rank_groups[#rank_groups + 1] = group
         end
     end
@@ -1032,22 +1033,27 @@ end
 
 
 function _M.access(conf, ctx)
-    -- Strip `models` before protocol detection so a body containing only
-    -- `{"models": [...]}` does not falsely match passthrough as non-empty.
-    -- get_json_request_body_table reads and size-checks the body once and
-    -- caches the decoded table for detect_request_type below.
-    local client_models
-    local ct = core.request.header(ctx, "Content-Type") or "application/json"
-    if core.string.has_prefix(ct, "application/json") then
-        local body = core.request.get_json_request_body_table(conf.max_req_body_size)
-        if type(body) == "table" and body.models ~= nil then
+    -- Read and validate the JSON body once so malformed or oversized payloads
+    -- are never parsed twice. When client preferences are enabled, strip
+    -- `models` before protocol detection so a models-only body does not
+    -- match passthrough; when disabled, leave `models` untouched so upstreams
+    -- such as OpenRouter keep their native fallback behavior.
+    local body, err, code = base.read_request_body(ctx, conf.max_req_body_size)
+    if not body then
+        return code or 400, err
+    end
+
+    local client_models, primary_model
+    if conf.allow_client_model_preference and type(body) == "table" then
+        primary_model = body.model
+        if body.models ~= nil then
             client_models = body.models
             body.models = nil
             ctx.ai_request_body_changed = true
         end
     end
 
-    local err, code = base.detect_request_type(ctx, conf.max_req_body_size)
+    err, code = base.detect_request_type(ctx, conf.max_req_body_size, body)
     if err then
         return code or 400, err
     end
@@ -1062,7 +1068,8 @@ function _M.access(conf, ctx)
 
         if not empty_or_err and #conf.instances > 1 then
             local overrides, tier_sig =
-                build_client_priority_overrides(conf.instances, client_models)
+                build_client_priority_overrides(conf.instances, primary_model,
+                                                client_models)
             ctx.client_priority_overrides = overrides
             ctx.client_tier_sig = tier_sig
         end

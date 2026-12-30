@@ -442,7 +442,7 @@ _M.ai_proxy_multi_schema = {
             type = "boolean",
             default = false,
             description = "When true, allow clients to specify their preferred "
-                .. "model or provider ordering via a `models` array in the "
+                .. "model fallback ordering via a `models` string array in the "
                 .. "request body.",
         },
         fallback_strategy = {
