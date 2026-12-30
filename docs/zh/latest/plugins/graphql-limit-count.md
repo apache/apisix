@@ -77,6 +77,7 @@ description: graphql-limit-count 插件使用固定窗口算法，基于 GraphQL
 | redis_cluster_name | string | 否 | | | Redis 集群名称。`policy` 为 `redis-cluster` 时必填。 |
 | redis_cluster_ssl | boolean | 否 | false | | 为 true 时使用 SSL 连接 Redis 集群。`policy` 为 `redis-cluster` 时使用。 |
 | redis_cluster_ssl_verify | boolean | 否 | false | | 为 true 时验证 Redis 集群服务端 SSL 证书。`policy` 为 `redis-cluster` 时使用。 |
+| redis_cluster_server_name | string | 否 |       | | 当 `policy` 为 `redis-cluster` 且 `redis_cluster_ssl` 为 true 时使用的 TLS SNI。由于集群节点通过地址发现，因此没有默认值。当 `redis_cluster_ssl_verify` 为 true 时，证书还必须与该名称匹配。 |
 
 ## 示例
 

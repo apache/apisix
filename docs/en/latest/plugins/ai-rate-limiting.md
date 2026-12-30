@@ -70,6 +70,7 @@ The `ai-rate-limiting` Plugin enforces token-based rate limiting for requests se
 | redis_cluster_name | string | False | | | The name of the Redis cluster. Required when `policy` is `redis-cluster`. |
 | redis_cluster_ssl | boolean | False | false | | If true, use SSL to connect to Redis when `policy` is `redis-cluster`. |
 | redis_cluster_ssl_verify | boolean | False | false | | If true, verify the server SSL certificate when `policy` is `redis-cluster`. |
+| redis_cluster_server_name | string | False |       | | TLS SNI when `policy` is `redis-cluster` and `redis_cluster_ssl` is true. There is no default, because cluster nodes are discovered by address. When `redis_cluster_ssl_verify` is true the certificate must also match this name. |
 | redis_sentinels | array[object] | False | | | The list of Sentinel nodes. Required when `policy` is `redis-sentinel`. Each item must contain `host` and `port`. |
 | redis_master_name | string | False | | | The Redis master name monitored by Sentinel. Required when `policy` is `redis-sentinel`. |
 | sentinel_username | string | False | | | The username for Sentinel when `policy` is `redis-sentinel`. |

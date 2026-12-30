@@ -73,6 +73,7 @@ The `limit-req` Plugin supports two modes of rate limiting:
 | redis_cluster_name | string | False | | | The name of the Redis cluster. Required when `policy` is `redis-cluster`. |
 | redis_cluster_ssl | boolean | False | false | | If true, use SSL to connect to Redis cluster when `policy` is `redis-cluster`. |
 | redis_cluster_ssl_verify | boolean | False | false | | If true, verify the server SSL certificate when `policy` is `redis-cluster`. |
+| redis_cluster_server_name | string | False |       | | TLS SNI when `policy` is `redis-cluster` and `redis_cluster_ssl` is true. There is no default, because cluster nodes are discovered by address. When `redis_cluster_ssl_verify` is true the certificate must also match this name. |
 
 NOTE: `encrypt_fields = {"redis_password"}` is also defined in the schema, which means that the field will be stored encrypted in etcd. See [encrypted storage fields](../plugin-develop.md#encrypted-storage-fields).
 

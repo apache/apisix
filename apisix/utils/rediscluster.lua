@@ -21,6 +21,15 @@ local ipairs            = ipairs
 local _M = {version = 0.1}
 
 local function new_redis_cluster(conf, dict_name)
+    -- Cluster nodes are discovered through CLUSTER SLOTS and are normally
+    -- addressed by IP, so there is no per-node name to fall back on the way
+    -- the single node policy falls back to redis_host. The SNI is therefore
+    -- sent only when the operator names one.
+    local server_name
+    if conf.redis_cluster_ssl then
+        server_name = conf.redis_cluster_server_name
+    end
+
     local config = {
         name = conf.redis_cluster_name,
         serv_list = {},
@@ -34,6 +43,7 @@ local function new_redis_cluster(conf, dict_name)
         connect_opts = {
             ssl = conf.redis_cluster_ssl,
             ssl_verify = conf.redis_cluster_ssl_verify,
+            server_name = server_name,
         }
     }
 
