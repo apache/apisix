@@ -39,9 +39,11 @@ description:  本文将介绍 prometheus 插件，以及将 APISIX 与 Prometheu
 
 ## 从 1.x 版 Prometheus 客户端升级
 
-升级到 `nginx-lua-prometheus-api7` 2.x 时，请逐个重启 APISIX 实例或替换容器，确保启动时 `prometheus-metrics` 共享字典为空。仅重载配置会复用 1.x 的共享字典，导致新客户端初始化失败。回滚时也需要重启。新客户端要求使用支持原子操作 `ngx.shared.DICT:compare_expire` 的 OpenResty 1.31.9.1 或更高版本。
+升级到 `nginx-lua-prometheus-api7` 2.x 时，请逐个重启 APISIX 实例或替换容器，确保启动时 `prometheus-metrics` 共享字典为空。即使没有路由启用该插件，APISIX 默认也会加载它。仅重载配置会复用 1.x 的共享字典，导致新客户端初始化失败。回滚时也需要重启。新客户端要求使用支持原子操作 `ngx.shared.DICT:compare_expire` 的 OpenResty 1.31.9.1 或更高版本。
 
-每个直方图最多可配置 254 个严格递增的有限桶边界。修改边界会重置该直方图。抓取结果会包含排在首个非零桶之前的零值桶，时间序列数量可能增加。指标输出顺序可能变化，请按指标名和标签匹配样本。
+启动新版本前，请用新版 APISIX 运行 `apisix init` 检查自定义直方图桶配置。每个直方图最多可配置 254 个桶边界，且必须是严格递增的有限数值，否则 APISIX 会拒绝该配置。空数组仅保留 `+Inf` 桶。修改边界会重置该直方图。
+
+抓取结果会包含排在首个非零桶之前的零值桶，时间序列数量可能增加。指标输出顺序可能变化，请按指标名和标签匹配样本。
 
 ## 静态配置
 

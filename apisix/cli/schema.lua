@@ -17,9 +17,13 @@
 
 local jsonschema = require("jsonschema")
 local yaml = require("lyaml")
+local nkeys = require("table.nkeys")
+local ipairs = ipairs
+local math_huge = math.huge
 local pairs = pairs
 local pcall = pcall
 local require = require
+local type = type
 local schema_def = require("apisix.schema_def")
 
 
@@ -501,11 +505,53 @@ local deployment_schema = {
 }
 
 
+local prometheus_bucket_fields = {
+    "default_buckets",
+    "llm_latency_buckets",
+    "llm_prompt_tokens_buckets",
+    "llm_completion_tokens_buckets",
+    "ai_cache_embedding_latency_buckets",
+}
+
+
+-- The Prometheus client returns nil for an invalid histogram at worker init.
+local function validate_buckets(buckets)
+    if type(buckets) ~= "table" or nkeys(buckets) ~= #buckets then
+        return false, "expected an array of bucket boundaries"
+    end
+    if #buckets > 254 then
+        return false, "expected at most 254 bucket boundaries"
+    end
+
+    local previous = -math_huge
+    for i = 1, #buckets do
+        local value = buckets[i]
+        if type(value) ~= "number" or not (previous < value and value < math_huge) then
+            return false, "expected finite, strictly increasing numbers at index " .. i
+        end
+        previous = value
+    end
+    return true
+end
+
+
 function _M.validate(yaml_conf)
     local validator = jsonschema.generate_validator(config_schema)
     local ok, err = validator(yaml_conf)
     if not ok then
         return false, "failed to validate config: " .. err
+    end
+
+    local prometheus = yaml_conf.plugin_attr and yaml_conf.plugin_attr.prometheus
+    if prometheus then
+        for _, field in ipairs(prometheus_bucket_fields) do
+            if prometheus[field] ~= nil then
+                local ok, err = validate_buckets(prometheus[field])
+                if not ok then
+                    return false, "invalid plugin_attr.prometheus." .. field .. ": " .. err
+                end
+            end
+        end
     end
 
     if yaml_conf.discovery then
