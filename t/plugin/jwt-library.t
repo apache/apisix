@@ -283,3 +283,112 @@ non-alphabet character: 401
 JWT token invalid
 --- no_error_log
 ignoring stale global SSL error
+
+
+
+=== TEST 7: set up a route authenticating to the introspection endpoint with client_secret_jwt
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+            local json = require("toolkit.json")
+
+            for id, client_secret in ipairs({"secret", read_file("t/certs/public.pem"), ""}) do
+                local code, body = t('/apisix/admin/routes/' .. id, ngx.HTTP_PUT, json.encode({
+                    uri = "/hello",
+                    vars = {{"arg_id", "==", tostring(id)}},
+                    plugins = {
+                        ["openid-connect"] = {
+                            client_id = "apisix",
+                            client_secret = client_secret,
+                            discovery = "http://127.0.0.1:16969/.well-known/openid-configuration",
+                            introspection_endpoint = "http://127.0.0.1:16969/introspect",
+                            introspection_endpoint_auth_method = "client_secret_jwt",
+                            bearer_only = true,
+                        },
+                    },
+                    upstream = {
+                        type = "roundrobin",
+                        nodes = { ["127.0.0.1:1980"] = 1 },
+                    },
+                }))
+                if code >= 300 then
+                    ngx.status = code
+                    ngx.say(body)
+                    return
+                end
+            end
+            ngx.say("passed")
+        }
+    }
+--- response_body
+passed
+
+
+
+=== TEST 8: a client_secret that is key material or empty never signs a client assertion
+--- http_config
+    server {
+        listen 16969;
+        server_name localhost;
+
+        location /introspect {
+            content_by_lua_block {
+                ngx.req.read_body()
+                local args = ngx.req.get_post_args()
+                ngx.log(ngx.WARN, "client assertion received: ", args.client_assertion ~= nil)
+                ngx.header.content_type = "application/json"
+                ngx.print('{"active":true}')
+            }
+        }
+    }
+--- config
+    location /t {
+        content_by_lua_block {
+            local uri = "http://127.0.0.1:" .. ngx.var.server_port .. "/hello?id="
+            for id, name in ipairs({"plain secret", "PEM key", "empty"}) do
+                ngx.say(name, ": ", status_of(uri .. id, "opaque-token"))
+            end
+        }
+    }
+--- response_body
+plain secret: 200
+PEM key: 500
+empty: 500
+--- grep_error_log eval
+qr/client assertion received: \w+/
+--- grep_error_log_out
+client assertion received: true
+--- error_log
+lua entry thread aborted
+
+
+
+=== TEST 9: the Google OAuth helper reports why a private key cannot sign
+--- config
+    location /t {
+        content_by_lua_block {
+            local json = require("toolkit.json")
+            local auth = require("apisix.plugins.ai-transport.auth")
+
+            for _, private_key in ipairs({"not a key", read_file("t/certs/apisix_ecc.key")}) do
+                local token, err = auth.fetch_gcp_access_token("test", {
+                    service_account_json = json.encode({
+                        client_email = "test@example.com",
+                        private_key = private_key,
+                        -- never reached: signing fails first
+                        token_uri = "http://127.0.0.1:1/token",
+                    }),
+                })
+                ngx.say(token, " ", err)
+            end
+        }
+    }
+--- response_body
+nil failed to get google oauth token
+nil failed to get google oauth token
+--- error_log eval
+[
+qr/failed to refresh google oauth access token, failed to sign jwt: signer error: (?!expecting)/,
+qr/failed to refresh google oauth access token, failed to sign jwt: signer error: expecting an rsa key/,
+]
