@@ -59,9 +59,11 @@ Limitations: binary streaming formats without an SSE terminal event (for example
 
 :::note
 
-By default the cache is isolated per route, so two routes never serve each other's entries even when they see the same protocol, model and messages. Set `cache_key.share_across_routes` to `true` to share one cache space across routes.
+By default the cache is isolated per route. To share across routes, set `cache_key.share_across_routes: true` and give those routes the same stable, operator-configured `cache_key.upstream_principal`. Without that principal, keys remain route-scoped.
 
-Even with `cache_key.share_across_routes` enabled, the cache key identifies the *effective* upstream request — the request `ai-proxy` actually sends after applying the AI instance's `provider`, `options` (model, temperature, and other model parameters) and `override`. Routes that would call the model differently therefore keep separate cache entries, so one route's response is never served for another.
+Authentication isolation is enabled by default. A request needs a resolved Consumer before either cache layer is read or written; a request header alone is not trusted identity and produces `BYPASS`. The cache scope includes a SHA-256 digest of the Consumer name, not the inbound authorization value or a short-lived upstream token. Set `cache_key.auth_isolation` to `false` only when responses are public and identical across consumers.
+
+The fingerprint includes the client request and selected instance's `provider`, `options`, and `override`. It does not yet include every final upstream header or `provider_conf`; keep those response-relevant settings stable within a cache namespace. A shared final-request planner is needed before claiming complete content equivalence across providers.
 
 For the `passthrough` protocol, `ai-proxy` forwards the client's request method, path and query string verbatim, so the key includes them too: the same body sent to two different upstream paths, or with different query parameters, keeps separate entries.
 
@@ -72,8 +74,11 @@ For the `passthrough` protocol, `ai-proxy` forwards the client's request method,
 | Name | Type | Required | Default | Valid values | Description |
 |------|------|----------|---------|--------------|-------------|
 | exact.ttl | integer | False | 3600 | >= 1 | Time-to-live, in seconds, of an exact-cache entry. |
-| cache_key.share_across_routes | boolean | False | false | | By default the cache is isolated per route. If true, entries are shared across every route that computes the same key. |
-| cache_key.include_consumer | boolean | False | false | | If true, scope the cache per consumer so entries are not shared across consumers. |
+| cache_key.share_across_routes | boolean | False | false | | Share across routes only when the same `upstream_principal` is configured; otherwise keys stay route-scoped. |
+| cache_key.include_consumer | boolean | False | false | | Add the consumer name to the scope. The default isolation already includes a digest of the resolved Consumer name. |
+| cache_key.auth_isolation | boolean | False | true | | Require a resolved Consumer and partition by its digest. Without one, bypass both cache layers. Set to false only for explicitly public responses. |
+| cache_key.upstream_principal | string | False | | nonempty | Stable operator-owned identity for the upstream account, project, role, or service account. Routes may share a cache only when this value matches. Change it when the upstream principal changes; do not put a token or secret here. |
+| cache_key.key_version | integer | False | 2 | >= 2 | Namespace version for L1 keys and L2 indexes/documents. Increase it when the key contract changes; no old-version keys are read. |
 | cache_key.include_vars | array[string] | False | [] | | NGINX variables added to the cache scope (for example `["http_x_tenant"]`), isolating entries by their values. |
 | max_cache_body_size | integer | False | 1048576 | >= 0 | Maximum response body size, in bytes, to cache. Larger responses are not cached. |
 | cache_headers | boolean | False | true | | If true, emit the following response headers: `X-AI-Cache-Status` (always), one of `MISS`, `HIT` (exact or semantic cache hit), or `BYPASS`; `X-AI-Cache-Age`, the entry age in seconds, on any cache hit; `X-AI-Cache-Similarity`, the cosine similarity score (0–1) between the incoming prompt and the matched entry, on a semantic cache hit only. |
@@ -134,12 +139,13 @@ The `semantic` object is required when `"semantic"` is present in `layers`. It a
 
 :::note Security: multi-tenant deployments
 
-Cache entries are scoped per route by default. In a multi-tenant deployment where multiple consumers share a route, a cached response produced for one consumer could be served to another. To prevent cross-tenant leakage:
+Cache entries are scoped per route and resolved Consumer by default. Requests without a Consumer bypass L1 and L2. An arbitrary `Authorization` header does not authorize caching.
 
-- Set `cache_key.include_consumer: true` to scope entries per consumer identity.
-- Use `cache_key.include_vars` to add tenant-identifying NGINX variables (for example `["http_x_tenant_id"]`) to the cache scope.
+- Use `cache_key.include_vars` for additional response-relevant NGINX variables (for example `["http_x_tenant_id"]`), after authenticating their source.
+- Set `cache_key.auth_isolation: false` only when every response is public and identical across consumers. `cache_key.include_consumer` can still provide explicit per-consumer scoping in that mode.
+- Use a stable `cache_key.upstream_principal` for cross-route sharing. Credential rotation for the same principal keeps the namespace warm; a principal change requires a new value.
 
-Both L1 and L2 entries respect the same `cache_key` scoping rules.
+Both L1 and L2 use `key_version: 2` by default and never read the previous namespace. During a mixed-version rollout, instances using different versions create separate entries; old entries expire under `exact.ttl` and `semantic.ttl`. To roll back to an older release, disable caching or clear the old Redis namespace first, because that release can still read its older entries.
 
 :::
 

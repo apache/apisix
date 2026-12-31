@@ -349,7 +349,7 @@ qr/property "message_countback" validation failed: expected 0 to be at least 1/
                                                 options = { model = "gpt-4o" }, override = {} },
                          var = { route_id = "1" } }
             end
-            local conf = { cache_key = {} }
+            local conf = { cache_key = { auth_isolation = false } }
             local a = key.partition(conf, ctx(), { model = "gpt-4o", temperature = 0.2,
                 messages = {{ role = "user", content = "how do I return an item?" }} }, nil)
             local b = key.partition(conf, ctx(), { model = "gpt-4o", temperature = 0.2,
@@ -383,7 +383,7 @@ passed
                          var = { route_id = "1", http_x_tenant = tenant } }
             end
             local body = { model = "gpt-4o", messages = {{ role = "user", content = "hi" }} }
-            local conf = { cache_key = { include_vars = { "http_x_tenant" } } }
+            local conf = { cache_key = { include_vars = { "http_x_tenant" }, auth_isolation = false } }
 
             assert(key.partition(conf, ctx("acme"), body) == key.partition(conf, ctx("acme"), body),
                    "the same inputs must produce the same partition")
@@ -710,6 +710,7 @@ isolated
                             "override": { "endpoint": "http://127.0.0.1:1980" }
                         },
                         "ai-cache": {
+                            "cache_key": { "auth_isolation": false },
                             "redis_host": "127.0.0.1",
                             "redis_port": 6379,
                             "layers": ["exact", "semantic"],
@@ -791,14 +792,14 @@ qr/1 \+ 1 = 2/
 
 
 
-=== TEST 33: the default "ai-cache:l2:" namespace was populated by the semantic writes
+=== TEST 33: the versioned default "ai-cache:v2:l2:" namespace was populated by semantic writes
 --- config
     location /t {
         content_by_lua_block {
             local redis_util = require("apisix.utils.redis")
             local red = assert(redis_util.new({
                 redis_host = "127.0.0.1", redis_port = 6379, redis_database = 0 }))
-            local keys = red:keys("ai-cache:l2:*")
+            local keys = red:keys("ai-cache:v2:l2:*")
             red:close()
             ngx.say("default-l2=", (keys and #keys > 0) and "present" or "absent")
         }
@@ -826,6 +827,7 @@ default-l2=present
                             "override": { "endpoint": "http://127.0.0.1:1980" }
                         },
                         "ai-cache": {
+                            "cache_key": { "auth_isolation": false },
                             "redis_host": "127.0.0.1",
                             "redis_port": 6379,
                             "layers": ["exact", "semantic"],
@@ -909,7 +911,7 @@ X-AI-Cache-Similarity: 0\.92\d\d
                             "redis_host": "127.0.0.1",
                             "redis_port": 6379,
                             "layers": ["exact", "semantic"],
-                            "cache_key": { "include_vars": ["http_x_tenant"] },
+                            "cache_key": { "include_vars": ["http_x_tenant"], "auth_isolation": false },
                             "semantic": {
                                 "similarity_threshold": 0.9,
                                 "embedding": {
@@ -991,6 +993,7 @@ X-AI-Cache-Similarity: 0\.92\d\d
                             "override": { "endpoint": "http://127.0.0.1:1980" }
                         },
                         "ai-cache": {
+                            "cache_key": { "auth_isolation": false },
                             "redis_host": "127.0.0.1",
                             "redis_port": 6379,
                             "layers": ["exact", "semantic"],
@@ -1064,6 +1067,7 @@ qr/1 \+ 1 = 2/
                             "override": { "endpoint": "http://127.0.0.1:1980" }
                         },
                         "ai-cache": {
+                            "cache_key": { "auth_isolation": false },
                             "redis_host": "127.0.0.1",
                             "redis_port": 6379,
                             "layers": ["exact", "semantic"],
@@ -1113,15 +1117,15 @@ X-AI-Cache-Similarity: 0\.92\d\d
 
 
 
-=== TEST 48: L2 docs live under the custom "myidx:l2:" prefix, never the default "ai-cache:l2:"
+=== TEST 48: L2 docs use the custom versioned prefix, never the versioned default
 --- config
     location /t {
         content_by_lua_block {
             local redis_util = require("apisix.utils.redis")
             local red = assert(redis_util.new({
                 redis_host = "127.0.0.1", redis_port = 6379, redis_database = 0 }))
-            local myidx   = red:keys("myidx:l2:*")
-            local default = red:keys("ai-cache:l2:*")
+            local myidx   = red:keys("myidx:v2:l2:*")
+            local default = red:keys("ai-cache:v2:l2:*")
             red:close()
             ngx.say("myidx-l2=",   (myidx   and #myidx   > 0) and "present" or "absent")
             ngx.say("default-l2=", (default and #default > 0) and "present" or "none")
@@ -1152,6 +1156,7 @@ default-l2=none
                             "override": { "endpoint": "http://127.0.0.1:1980" }
                         },
                         "ai-cache": {
+                            "cache_key": { "auth_isolation": false },
                             "redis_host": "127.0.0.1",
                             "redis_port": 6379,
                             "layers": ["exact", "semantic"],
@@ -1222,6 +1227,7 @@ X-AI-Cache-Status: MISS
                             "override": { "endpoint": "http://127.0.0.1:1980" }
                         },
                         "ai-cache": {
+                            "cache_key": { "auth_isolation": false },
                             "redis_host": "127.0.0.1",
                             "redis_port": 6379,
                             "layers": ["exact", "semantic"],
@@ -1322,6 +1328,7 @@ empty
                             "override": { "endpoint": "http://127.0.0.1:1980" }
                         },
                         "ai-cache": {
+                            "cache_key": { "auth_isolation": false },
                             "redis_host": "127.0.0.1",
                             "redis_port": 6379,
                             "layers": ["exact", "semantic"],
@@ -1446,6 +1453,7 @@ passed
                             "override": { "endpoint": "http://127.0.0.1:1980" }
                         },
                         "ai-cache": {
+                            "cache_key": { "auth_isolation": false },
                             "redis_host": "127.0.0.1",
                             "redis_port": 6379,
                             "layers": ["exact", "semantic"],
