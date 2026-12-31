@@ -23,7 +23,7 @@ local lfs = require("lfs")
 local log = require("apisix.core.log")
 local json = require("apisix.core.json")
 local io = require("apisix.core.io")
-local multipart = require("multipart")
+local multipart = require("apisix.utils.multipart")
 local core_str = require("apisix.core.string")
 local config_local = require("apisix.core.config_local")
 local try_read_attr = require("apisix.core.table").try_read_attr
@@ -457,9 +457,9 @@ local function get_request_body_table(ctx, content_type, max_size)
             return nil, "could not get body: " .. (body_err or "request body is empty")
         end
 
-        local res = multipart(body, ct)
+        local res, parse_err = multipart.parse(body, ct)
         if not res then
-            return nil, "failed to parse multipart form data"
+            return nil, "failed to parse multipart form data: " .. parse_err
         end
         result = res:get_all()
         detected_type = CONTENT_TYPE_MULTIPART_FORM

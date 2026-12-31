@@ -1466,3 +1466,31 @@ location /t {
 GET /t
 --- response_body
 passed
+
+
+
+=== TEST 41: a long Authorization field without a value is rejected quickly
+--- config
+location /t {
+    content_by_lua_block {
+        local http = require("resty.http")
+        local httpc = http.new()
+        local uri = "http://127.0.0.1:" .. ngx.var.server_port .. "/hello"
+        local auth = "Signature " .. string.rep("a", 7500)
+
+        local start = os.clock()
+        for _ = 1, 30 do
+            local res, err = httpc:request_uri(uri, {headers = {Authorization = auth}})
+            assert(res, err)
+            assert(res.status == 401, "expected 401, got " .. res.status)
+        end
+        local elapsed = os.clock() - start
+        assert(elapsed < 1.5, "took " .. elapsed .. "s")
+        ngx.say("passed")
+    }
+}
+--- request
+GET /t
+--- response_body
+passed
+--- timeout: 60

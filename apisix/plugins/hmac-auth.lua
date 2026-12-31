@@ -286,7 +286,7 @@ local function retrieve_hmac_fields(ctx)
     local signature_fields = auth_string:sub(10):gmatch('[^,]+')
 
     for field in signature_fields do
-        local key, value = field:match('%s*(%w+)="(.-)"')
+        local key, value = field:match('%f[%w](%w+)="(.-)"')
         if key and value then
             if key == "keyId" or key == "algorithm" or key == "signature" then
                 hmac_params[key] = value

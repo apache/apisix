@@ -15,8 +15,7 @@
 -- limitations under the License.
 --
 local core              = require("apisix.core")
-local xml2lua           = require("xml2lua")
-local xmlhandler        = require("xmlhandler.tree")
+local xml               = require("apisix.utils.xml")
 local template          = require("resty.template")
 local ngx               = ngx
 local decode_base64     = ngx.decode_base64
@@ -29,7 +28,7 @@ local type              = type
 local pcall             = pcall
 local pairs             = pairs
 local next              = next
-local multipart         = require("multipart")
+local multipart         = require("apisix.utils.multipart")
 local setmetatable      = setmetatable
 
 local transform_schema = {
@@ -109,7 +108,7 @@ local function remove_namespace(tbl)
         -- strip the namespace prefix from string keys, e.g. "ns:key" -> "key";
         -- numeric keys (array part, i.e. repeated XML elements) are kept as is
         if type(k) == "string" then
-            local newk = k:match(".*:(.*)")
+            local newk = k:match("^.*:(.*)")
             if newk then
                 k = newk
             end
@@ -122,13 +121,11 @@ end
 
 local decoders = {
     xml = function(data)
-        local handler = xmlhandler:new()
-        local parser = xml2lua.parser(handler)
-        local ok, err = pcall(parser.parse, parser, data)
+        local ok, res = pcall(xml.parse, data)
         if ok then
-            return remove_namespace(handler.root)
+            return remove_namespace(res)
         else
-            return nil, err
+            return nil, res
         end
     end,
     json = function(data)
@@ -141,11 +138,11 @@ local decoders = {
         return req_get_uri_args()
     end,
     multipart = function (data, content_type_header)
-        local ok, res = pcall(multipart, data, content_type_header)
+        local ok, res, err = pcall(multipart.parse, data, content_type_header)
         if not ok then
             return nil, res
         end
-        return res
+        return res, err
     end
 }
 

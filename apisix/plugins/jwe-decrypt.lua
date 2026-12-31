@@ -119,7 +119,7 @@ end
 
 local function load_jwe_token(jwe_token)
     local o = { valid = false }
-    o.header, o.enckey, o.iv, o.ciphertext, o.tag = jwe_token:match("(.-)%.(.-)%.(.-)%.(.-)%.(.*)")
+    o.header, o.enckey, o.iv, o.ciphertext, o.tag = jwe_token:match("^(.-)%.(.-)%.(.-)%.(.-)%.(.*)")
     if not o.header then
         return o
     end
