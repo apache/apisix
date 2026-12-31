@@ -55,6 +55,7 @@ import TabItem from '@theme/TabItem';
 | `messages`         | Array  | 是      | 消息对象数组。                        |
 | `messages.role`    | String | 是      | 消息的角色（`system`、`user`、`assistant`）。|
 | `messages.content` | String | 是      | 消息的内容。                             |
+| `models`           | Array  | 否      | 可选的客户端回退模型名称列表（最多 64 个非空字符串，例如 `["claude-sonnet-4-20250514", "deepseek-chat"]`）。当 `allow_client_model_preference` 为 `true` 时，APISIX 会消费并在转发上游前移除 `models`，先尝试 `model`（若提供），再依次尝试 `models` 中的模型，最后按服务端配置的 `priority` 顺序回退其余实例。当 `allow_client_model_preference` 为 `false` 时，`models` 会原样保留并转发给上游。 |
 
 ### Bedrock Converse 请求格式
 
@@ -74,6 +75,7 @@ import TabItem from '@theme/TabItem';
 | 名称                               | 类型            | 必选项 | 默认值                           | 有效值 | 描述 |
 |------------------------------------|----------------|----------|-----------------------------------|--------------|-------------|
 | fallback_strategy                  | string 或 array         | 否    |  | string: "instance_health_and_rate_limiting", "http_429", "http_5xx"<br />array: ["rate_limiting", "http_429", "http_5xx"] | 故障转移策略。设置后，插件将在转发请求时检查指定实例的令牌是否已耗尽。如果是，则无论实例优先级如何，都将请求转发到下一个实例。未设置时，当高优先级实例的令牌耗尽时，插件不会将请求转发到低优先级实例。 |
+| allow_client_model_preference      | boolean        | 否    | false                             |              | 设置为 `true` 时，允许客户端在 JSON 请求体中通过非空 `models` 字符串数组覆盖实例优先级顺序（按 `instances.options.model` 匹配），并在转发给上游前消费和移除 `models`。若同时传入 `model`，APISIX 会先尝试 `model` 再依次尝试 `models`；仅传入 `model`（或 `models` 为 `[]`、`null`）时保持原有服务端排序行为。客户端仅对模型名称进行排序；当多个实例或提供商服务同一个模型时，网关仍按照它们配置的 `priority`、`weight`、健康检查、限流和故障转移策略在其中进行选择。未识别的条目会被忽略，未匹配的实例仍按其原始 `priority` 顺序作为兜底。不可与 `balancer.algorithm` 为 `semantic` 同时启用。设置为 `false`（默认）时，`models` 字段会原样保留并转发给上游（例如保留 OpenRouter 原生 `models` 回退能力）。 |
 | fallback_http_statuses             | array[integer] | 否    |                                   | 400 到 599 之间 | 除 `fallback_strategy` 中的 `http_429` 和 `http_5xx` 之外，额外触发故障转移到其他实例的上游 HTTP 状态码。适用于表示该实例凭证不可用（而非请求本身有问题）的状态码，例如 API Key 过期或额度耗尽时的 `[401, 402]`。该能力按状态码显式启用，因为大多数 `4xx` 响应由请求本身导致，在其他实例上重试只会白白消耗额度。`max_retries` 和 `retry_on_failure_within_ms` 对这些重试的约束方式与对 `fallback_strategy` 的重试一致。 |
 | max_retries                        | integer        | 否    |                                   | 大于或等于 0 | 初始请求失败后允许的最大故障转移重试次数。用于限制单个请求最多尝试多少个额外实例，避免穷举所有已配置的实例。仅在配置 `fallback_strategy` 或 `fallback_http_statuses` 时生效。未设置时，插件会持续重试直到某个实例成功或所有实例都已尝试。 |
 | retry_on_failure_within_ms         | integer        | 否    |                                   | 大于或等于 1 | 仅当上游在指定毫秒数内失败时才故障转移到其他实例。快速失败（如连接错误、快速返回的 `429`/`5xx`）会触发重试，而耗时超过该值的慢失败会直接将错误返回给客户端，避免客户端等待时间翻倍。仅在配置 `fallback_strategy` 或 `fallback_http_statuses` 时生效。未设置时，插件无论失败请求耗时多久都会重试。 |
@@ -2998,3 +3000,72 @@ semantic routing: no instance cleared threshold (scores: code:0.3057,translate:0
 如果开启了 `debugging` 却完全没有这两个响应头，说明嵌入请求本身失败了，请求在计算任何得分之前就已回退到回退实例，失败原因会以 `warn` 级别记录。
 
 由于 `debugging` 会向调用方暴露实例名称，生产环境应保持关闭，改用日志排查。
+
+### 客户端驱动的模型选择
+
+以下示例演示如何允许客户端在单次请求中通过 `models` 数组指定偏好的模型和回退顺序，同时仍由网关统一管理凭证、健康检查和故障转移策略。
+
+创建启用 `allow_client_model_preference` 的 Route：
+
+```shell
+curl "http://127.0.0.1:9180/apisix/admin/routes" -X PUT \
+  -H "X-API-KEY: ${admin_key}" \
+  -d '{
+    "id": "ai-proxy-multi-client-preference",
+    "uri": "/anything",
+    "plugins": {
+      "ai-proxy-multi": {
+        "allow_client_model_preference": true,
+        "fallback_strategy": ["http_429", "http_5xx"],
+        "instances": [
+          {
+            "name": "anthropic-claude",
+            "provider": "anthropic",
+            "priority": 10,
+            "weight": 1,
+            "auth": {
+              "header": {
+                "x-api-key": "'"$ANTHROPIC_API_KEY"'"
+              }
+            },
+            "options": {
+              "model": "claude-sonnet-4-20250514"
+            }
+          },
+          {
+            "name": "openai-gpt4o",
+            "provider": "openai",
+            "priority": 5,
+            "weight": 1,
+            "auth": {
+              "header": {
+                "Authorization": "Bearer '"$OPENAI_API_KEY"'"
+              }
+            },
+            "options": {
+              "model": "gpt-4o"
+            }
+          }
+        ]
+      }
+    }
+  }'
+```
+
+发送以 `gpt-4o` 作为首选 `model`、失败或不健康时通过 `models` 回退到 `claude-sonnet-4-20250514` 的请求：
+
+```shell
+curl "http://127.0.0.1:9080/anything" -X POST \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "gpt-4o",
+    "models": [
+      "claude-sonnet-4-20250514"
+    ],
+    "messages": [
+      {"role": "user", "content": "Hello"}
+    ]
+  }'
+```
+
+当 `allow_client_model_preference` 为 `true` 时，插件会在转发请求到上游前移除请求体中的 `models` 字段。客户端仅对模型名称进行排序；当多个实例或提供商服务同一个模型时，网关仍按照它们配置的 `priority`、`weight`、健康检查、限流和故障转移策略在其中进行选择。如果请求未携带 `models`（包括仅携带 `model` 的请求）、传入空 `models` 数组，或其中所有条目均未匹配到已配置的实例，则沿用服务端配置的 `priority` 顺序。当 `allow_client_model_preference` 为 `false` 时，`models` 会原样透传给上游提供商。

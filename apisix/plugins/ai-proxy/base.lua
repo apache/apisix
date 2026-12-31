@@ -141,14 +141,11 @@ function _M.set_logging(ctx, summaries, payloads)
     end
 end
 
--- Detect client protocol and stream mode early in access phase,
--- so that plugins with lower priority can use ctx.ai_client_protocol
--- and ctx.var.request_type before before_proxy runs.
-function _M.detect_request_type(ctx, max_req_body_size)
+function _M.read_request_body(ctx, max_req_body_size)
     local ct = core.request.header(ctx, "Content-Type") or "application/json"
     if not core.string.has_prefix(ct, "application/json") then
-        return "unsupported content-type: " .. ct
-            .. ", only application/json is supported"
+        return nil, "unsupported content-type: " .. ct
+            .. ", only application/json is supported", 400
     end
 
     local body, err = core.request.get_json_request_body_table(max_req_body_size)
@@ -160,9 +157,25 @@ function _M.detect_request_type(ctx, max_req_body_size)
         if type(msg) == "string"
            and core.string.find(msg, "greater than the maximum size", 1, true) then
             core.log.error("failed to read request body: ", msg)
-            return err, 413
+            return nil, err, 413
         end
-        return err
+        return nil, err, 400
+    end
+
+    return body
+end
+
+
+-- Detect client protocol and stream mode early in access phase,
+-- so that plugins with lower priority can use ctx.ai_client_protocol
+-- and ctx.var.request_type before before_proxy runs.
+function _M.detect_request_type(ctx, max_req_body_size, body)
+    if not body then
+        local err, code
+        body, err, code = _M.read_request_body(ctx, max_req_body_size)
+        if not body then
+            return err, code
+        end
     end
 
     -- Extract model early so content moderation plugins can access it
@@ -264,12 +277,11 @@ function _M.before_proxy(conf, ctx, on_error)
         ctx.ai_target_protocol = target_proto
         local target_proto_module = protocols.get(target_proto)
 
-        -- Step 2: Extract model from request
+        -- Step 2: Extract model from request (reset to "" when absent so a fallback
+        -- retry never inherits the previous attempt's resolved model ID)
         local request_model = request_body.model
         local model = ai_instance.options and ai_instance.options.model or request_model
-        if model then
-            ctx.var.llm_model = model
-        end
+        ctx.var.llm_model = model or ""
 
         target_path = target_path or resolve_cap(caps[target_proto], "path",
                                                   provider_conf, ctx)

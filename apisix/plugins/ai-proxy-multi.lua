@@ -31,6 +31,7 @@ local table_sort = table.sort
 local table_concat = table.concat
 local math_random = math.random
 local ngx_now = ngx.now
+local ngx_null = ngx.null
 
 local require = require
 local pcall = pcall
@@ -54,6 +55,11 @@ local pickers = {}
 local lrucache_server_picker = core.lrucache.new({
     ttl = 300, count = 256
 })
+-- Isolated from lrucache_server_picker so client-driven preference combinations
+-- cannot evict route-level server pickers; keyed by canonical matched tier signature.
+local lrucache_client_server_picker = core.lrucache.new({
+    ttl = 300, count = 256
+})
 local lrucache_health_status = core.lrucache.new({
     ttl = 300, count = 256
 })
@@ -70,6 +76,7 @@ local lrucache_semantic_vectors = core.lrucache.new({
 -- tokens needs a tokenizer, using ~2 bytes/token so the cap stays under the token
 -- limit even for multi-byte scripts while keeping the whole routing prompt.
 local MAX_EMBED_PROMPT_BYTES = 16384
+local MAX_CLIENT_MODELS = 64
 
 local plugin_name = "ai-proxy-multi"
 local _M = {
@@ -193,6 +200,10 @@ function _M.check_schema(conf)
     end
 
     if algo == "semantic" then
+        if conf.allow_client_model_preference then
+            return false, "cannot enable `allow_client_model_preference` when " ..
+                "balancer algorithm is semantic"
+        end
         local semantic_opts = conf.semantic_opts
         if not semantic_opts or not semantic_opts.embeddings then
             return false, "must configure `semantic_opts.embeddings` when balancer " ..
@@ -261,17 +272,22 @@ function _M.check_schema(conf)
 end
 
 
-local function transform_instances(new_instances, instance)
+local function transform_instances(new_instances, instance, priority_override)
+    local priority = priority_override
+    if priority == nil then
+        priority = instance.priority or 0
+    end
+
     if not new_instances._priority_index then
         new_instances._priority_index = {}
     end
 
-    if not new_instances[instance.priority] then
-        new_instances[instance.priority] = {}
-        core.table.insert(new_instances._priority_index, instance.priority)
+    if not new_instances[priority] then
+        new_instances[priority] = {}
+        core.table.insert(new_instances._priority_index, priority)
     end
 
-    new_instances[instance.priority][instance.name] = instance.weight
+    new_instances[priority][instance.name] = instance.weight
 end
 
 local function sort_nodes(a, b)
@@ -435,12 +451,13 @@ local function resolve_endpoint(instance_conf)
 end
 
 
-local function fetch_instances(conf, status)
+local function fetch_instances(conf, status, priority_overrides)
     local instances = conf.instances
     local new_instances = core.table.new(0, #instances)
     for _, ins in ipairs(instances) do
         if not status or status[ins.name] then
-            transform_instances(new_instances, ins)
+            local override = priority_overrides and priority_overrides[ins.name]
+            transform_instances(new_instances, ins, override)
         end
     end
 
@@ -509,7 +526,32 @@ local function get_health_status_ver(conf, checkers)
 end
 
 
-local function create_server_picker(conf, ups_tab, health_status)
+local function prune_empty_chash_tiers(new_instances)
+    local kept = {}
+    for _, prio in ipairs(new_instances._priority_index) do
+        local total_weight = 0
+        for _, weight in pairs(new_instances[prio]) do
+            total_weight = total_weight + weight
+        end
+        if total_weight > 0 then
+            kept[#kept + 1] = prio
+        end
+    end
+
+    if #kept > 0 and #kept < #new_instances._priority_index then
+        local pruned = core.table.new(0, #kept + 1)
+        pruned._priority_index = kept
+        for _, prio in ipairs(kept) do
+            pruned[prio] = new_instances[prio]
+        end
+        return pruned
+    end
+
+    return new_instances
+end
+
+
+local function create_server_picker(conf, ups_tab, health_status, priority_overrides)
     local picker = pickers[conf.balancer.algorithm] -- nil check
     if not picker then
         pickers[conf.balancer.algorithm] = require("apisix.balancer." .. conf.balancer.algorithm)
@@ -520,7 +562,10 @@ local function create_server_picker(conf, ups_tab, health_status)
         -- Keep the hash ring stable across health changes.
         health_status = nil
     end
-    local new_instances = fetch_instances(conf, health_status)
+    local new_instances = fetch_instances(conf, health_status, priority_overrides)
+    if conf.balancer.algorithm == "chash" and priority_overrides then
+        new_instances = prune_empty_chash_tiers(new_instances)
+    end
     core.log.info("fetch health instances: ", core.json.delay_encode(new_instances))
 
     if #new_instances._priority_index > 1 then
@@ -576,7 +621,8 @@ local function pick_target(ctx, conf, ups_tab)
     end
 
     local health_status, healthy_dns_nodes
-    local version = plugin.conf_version(conf)
+    local conf_ver = plugin.conf_version(conf)
+    local version = conf_ver
     if next(checkers) then
         -- DNS generations start at one on each fresh configuration.
         local health = lrucache_health_status(conf, get_health_status_ver(conf, checkers),
@@ -590,8 +636,19 @@ local function pick_target(ctx, conf, ups_tab)
 
     local server_picker = ctx.server_picker
     if not server_picker then
-        server_picker = lrucache_server_picker(ctx.matched_route.key, version,
-                                               create_server_picker, conf, ups_tab, health_status)
+        if ctx.client_priority_overrides then
+            local cache_key = ctx.matched_route.key .. "#" .. conf_ver
+                              .. "#" .. ctx.client_tier_sig
+            server_picker = lrucache_client_server_picker(cache_key, version,
+                                                          create_server_picker, conf,
+                                                          ups_tab, health_status,
+                                                          ctx.client_priority_overrides)
+
+        else
+            server_picker = lrucache_server_picker(ctx.matched_route.key, version,
+                                                   create_server_picker, conf,
+                                                   ups_tab, health_status)
+        end
     end
     if not server_picker then
         return nil, nil, "failed to fetch server picker"
@@ -847,14 +904,175 @@ local function pick_ai_instance(ctx, conf, ups_tab)
     return instance_name, instance_conf, err
 end
 
+local function validate_client_models(client_models)
+    if type(client_models) ~= "table" then
+        return false, "invalid 'models' field: expected an array of strings"
+    end
+
+    if core.table.isempty(client_models) then
+        return true, true
+    end
+
+    local count = #client_models
+    if not core.table.isarray(client_models)
+       or core.table.nkeys(client_models) ~= count
+    then
+        return false, "invalid 'models' field: expected an array of strings"
+    end
+
+    if count > MAX_CLIENT_MODELS then
+        return false, "invalid 'models' field: too many entries (max "
+                      .. MAX_CLIENT_MODELS .. ")"
+    end
+
+    for i = 1, count do
+        local entry = client_models[i]
+        if type(entry) ~= "string" or entry == "" then
+            return false, "invalid 'models' entry at index " .. i
+                          .. ": expected a non-empty string"
+        end
+    end
+
+    return true, false
+end
+
+
+local function match_model_group(instances, matched, target_model)
+    local group
+    local added = 0
+    for _, ins in ipairs(instances) do
+        if not matched[ins.name] then
+            local ins_model = ins.options and ins.options.model
+            if ins_model == target_model then
+                matched[ins.name] = true
+                added = added + 1
+                if not group then
+                    group = {}
+                end
+                group[#group + 1] = ins
+            end
+        end
+    end
+
+    return group, added
+end
+
+
+local function build_client_priority_overrides(instances, primary_model, client_models)
+    local total_instances = #instances
+    local matched = core.table.new(0, total_instances)
+    local matched_count = 0
+    local rank_groups = {}
+
+    if type(primary_model) == "string" and primary_model ~= "" then
+        local group, added = match_model_group(instances, matched, primary_model)
+        if group then
+            matched_count = matched_count + added
+            rank_groups[#rank_groups + 1] = group
+        end
+    end
+
+    for _, target_model in ipairs(client_models) do
+        if matched_count >= total_instances then
+            break
+        end
+
+        local group, added = match_model_group(instances, matched, target_model)
+        if group then
+            matched_count = matched_count + added
+            rank_groups[#rank_groups + 1] = group
+        end
+    end
+
+    if #rank_groups == 0 then
+        return nil, nil
+    end
+
+    local top_prio = instances[1].priority or 0
+    for i = 2, #instances do
+        local p = instances[i].priority or 0
+        if p > top_prio then
+            top_prio = p
+        end
+    end
+
+    local overrides = core.table.new(0, #instances)
+    for g = #rank_groups, 1, -1 do
+        local group = rank_groups[g]
+        local seen_prio = {}
+        local orig_prios = {}
+        for _, ins in ipairs(group) do
+            local p = ins.priority or 0
+            if not seen_prio[p] then
+                seen_prio[p] = true
+                orig_prios[#orig_prios + 1] = p
+            end
+        end
+        table_sort(orig_prios)
+
+        for _, orig_p in ipairs(orig_prios) do
+            top_prio = top_prio + 1
+            for _, ins in ipairs(group) do
+                if (ins.priority or 0) == orig_p then
+                    overrides[ins.name] = top_prio
+                end
+            end
+        end
+    end
+
+    local sig_parts = core.table.new(#instances, 0)
+    for i, ins in ipairs(instances) do
+        local ov = overrides[ins.name]
+        if ov ~= nil then
+            sig_parts[#sig_parts + 1] = i .. ":" .. ov
+        end
+    end
+
+    return overrides, table_concat(sig_parts, ",")
+end
+
+
 function _M.access(conf, ctx)
-    -- Detect the client protocol and read the body first. get_json_request_body_table
-    -- reads and size-checks the body exactly once (bounded by max_req_body_size,
-    -- rejecting via Content-Length before buffering), so oversized requests are
-    -- rejected before any balancer / DNS / health-check work below.
-    local err, code = base.detect_request_type(ctx, conf.max_req_body_size)
+    -- Read and validate the JSON body once so malformed or oversized payloads
+    -- are never parsed twice. When client preferences are enabled, strip
+    -- `models` before protocol detection so a models-only body does not
+    -- match passthrough; when disabled, leave `models` untouched so upstreams
+    -- such as OpenRouter keep their native fallback behavior.
+    local body, err, code = base.read_request_body(ctx, conf.max_req_body_size)
+    if not body then
+        return code or 400, err
+    end
+
+    local client_models, primary_model
+    if conf.allow_client_model_preference and type(body) == "table" then
+        primary_model = body.model
+        if body.models ~= nil then
+            client_models = body.models
+            body.models = nil
+            ctx.ai_request_body_changed = true
+        end
+    end
+
+    err, code = base.detect_request_type(ctx, conf.max_req_body_size, body)
     if err then
         return code or 400, err
+    end
+
+    if conf.allow_client_model_preference
+       and client_models ~= nil and client_models ~= ngx_null
+    then
+        local ok, empty_or_err = validate_client_models(client_models)
+        if not ok then
+            return 400, empty_or_err
+        end
+
+        if not empty_or_err and #conf.instances > 1 then
+            local overrides, tier_sig =
+                build_client_priority_overrides(conf.instances, primary_model,
+                                                client_models)
+            ctx.client_priority_overrides = overrides
+            ctx.client_tier_sig = tier_sig
+        end
     end
 
     local ups_tab = {}
