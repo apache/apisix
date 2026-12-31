@@ -40,6 +40,8 @@ This is particularly useful for:
 - **Streaming APIs**: Large or indefinite response bodies must flow continuously without waiting for the full body.
 - **Real-time data delivery**: Any use case requiring low-latency delivery of partial responses.
 
+Disabling buffering preserves the HTTPS upstream's client certificate and TLS verification settings.
+
 ## Attributes
 
 | Name                      | Type    | Required | Default | Description                                                                                   |

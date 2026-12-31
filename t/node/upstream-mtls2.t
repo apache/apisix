@@ -353,3 +353,57 @@ GET /hello
 host: admin.apisix.dev
 --- response_body
 ok
+
+
+
+=== TEST 13: disable buffering on the same mTLS route
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin")
+            local code, body = t.test("/apisix/admin/routes/1/plugins", ngx.HTTP_PATCH, {
+                ["proxy-buffering"] = {disable_proxy_buffering = true},
+            })
+            ngx.status = code
+            ngx.say(body)
+        }
+    }
+--- response_body
+passed
+
+
+
+=== TEST 14: the upstream still receives the client certificate after the redirect
+--- request
+GET /hello
+--- more_headers
+host: admin.apisix.dev
+--- response_body
+ok
+
+
+
+=== TEST 15: remove the upstream CA from the route's trust store
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin")
+            local code, body = t.test("/apisix/admin/routes/1/upstream/tls/ca_certs",
+                ngx.HTTP_PATCH, {t.read_file("t/certs/apisix.crt")})
+            ngx.status = code
+            ngx.say(body)
+        }
+    }
+--- response_body
+passed
+
+
+
+=== TEST 16: the unbuffered route rejects a CA trusted only by nginx
+--- request
+GET /hello
+--- more_headers
+host: admin.apisix.dev
+--- error_code: 502
+--- error_log
+upstream SSL certificate verify error: (21:unable to verify the first certificate)

@@ -91,9 +91,8 @@ end
 
 
 -- Apply upstream.tls.verify / upstream.tls.ca_certs to the current request.
--- Both settings live in the apisix-nginx-module request context, which is wiped
--- by the internal redirect to @grpc_pass, so grpcs has to apply them again from
--- `grpc_access_phase` just like the client certificate does.
+-- Internal redirects to @grpc_pass and @disable_proxy_buffering clear the
+-- apisix-nginx-module request context, including the client certificate.
 local function set_upstream_ssl_opts(up_conf)
     local tls = up_conf.tls
     if not tls then
@@ -376,6 +375,7 @@ local function set_http_upstream_tls(api_ctx, up_conf)
 
     return
 end
+_M.set_http_upstream_tls = set_http_upstream_tls
 
 
 function _M.set_by_route(route, api_ctx)
