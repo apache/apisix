@@ -288,6 +288,123 @@ fi
 
 echo "pass: show WARNING message if the user uses empty key"
 
+# auto-generate admin key with CSPRNG when the key is an empty string
+
+git checkout conf/config.yaml
+
+echo '
+deployment:
+  admin:
+    admin_key:
+      - name: admin
+        key: ""
+        role: admin
+' > conf/config.yaml
+
+make init
+make run
+
+admin_key=$(yq '.deployment.admin.admin_key[0].key' conf/config.yaml | sed 's/"//g')
+
+make stop
+
+if ! echo "$admin_key" | grep -E '^[a-f0-9]{32}$' > /dev/null; then
+    echo "failed: auto-generated admin key should be a 32-character hex string, got: $admin_key"
+    exit 1
+fi
+
+echo "pass: auto-generated admin key is a 32-character hex string"
+
+# two starts with an empty admin key should not generate the same key
+prev_admin_key=$admin_key
+
+git checkout conf/config.yaml
+
+echo '
+deployment:
+  admin:
+    admin_key:
+      - name: admin
+        key: ""
+        role: admin
+' > conf/config.yaml
+
+make init
+make run
+
+admin_key=$(yq '.deployment.admin.admin_key[0].key' conf/config.yaml | sed 's/"//g')
+
+make stop
+
+if [ "$admin_key" = "$prev_admin_key" ]; then
+    echo "failed: auto-generated admin key should differ between starts, got: $admin_key"
+    exit 1
+fi
+
+echo "pass: auto-generated admin key differs between starts"
+
+# a failing CSPRNG should abort startup and leave config.yaml untouched
+if command -v gcc > /dev/null && [ "$(uname -s)" = "Linux" ]; then
+    stub_dir=$(mktemp -d)
+    cat > "$stub_dir/rand_fail.c" <<'STUB'
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <stdlib.h>
+
+static int calls = 0;
+
+int RAND_bytes(unsigned char *buf, int num)
+{
+    static int (*real_rand_bytes)(unsigned char *, int);
+    const char *fail_len = getenv("RAND_FAIL_LEN");
+
+    if (!real_rand_bytes) {
+        real_rand_bytes = dlsym(RTLD_NEXT, "RAND_bytes");
+    }
+
+    calls++;
+    if (fail_len && num == atoi(fail_len) && calls > 1) {
+        return 0;
+    }
+
+    return real_rand_bytes(buf, num);
+}
+STUB
+    gcc -shared -fPIC -o "$stub_dir/rand_fail.so" "$stub_dir/rand_fail.c" -ldl
+
+    git checkout conf/config.yaml
+
+    echo '
+deployment:
+  admin:
+    admin_key:
+      - name: admin
+        key: ""
+        role: admin
+' > conf/config.yaml
+
+    make init
+
+    RAND_FAIL_LEN=16 LD_PRELOAD="$stub_dir/rand_fail.so" make run > output.log 2>&1 || true
+
+    make stop > /dev/null 2>&1 || true
+
+    if ! grep "failed to generate admin key" output.log logs/error.log > /dev/null; then
+        echo "failed: startup should report the admin key generation failure"
+        exit 1
+    fi
+
+    admin_key=$(yq '.deployment.admin.admin_key[0].key' conf/config.yaml | sed 's/"//g')
+    if [ -n "$admin_key" ]; then
+        echo "failed: config.yaml should keep the empty admin key when the CSPRNG fails, got: $admin_key"
+        exit 1
+    fi
+
+    rm -rf "$stub_dir"
+
+    echo "pass: failing CSPRNG aborts startup before writing config.yaml"
+fi
+
 # admin_listen set
 echo '
 deployment:
