@@ -1,0 +1,6 @@
+data: {"id":"chatcmpl-1","object":"chat.completion.chunk","created":1,"model":"gpt-4o","choices":[{"index":0,"delta":{"role":"assistant","content":"alpha"},"finish_reason":null}]}
+
+data: {"error":{"message":"test service busy","code":503}}
+
+data: [DONE]
+
