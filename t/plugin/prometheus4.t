@@ -26,6 +26,14 @@ BEGIN {
 
 use t::APISIX 'no_plan';
 
+# Keep the histogram buckets unchanged across the HUP between observation and scrape.
+our $custom_buckets_yaml = <<'EOF';
+plugin_attr:
+    prometheus:
+        refresh_interval: 0.1
+        default_buckets: [15, 55, 105, 205, 505]
+EOF
+
 add_block_preprocessor(sub {
     my ($block) = @_;
 
@@ -148,16 +156,7 @@ qr/apisix_http_status\{code="200",route="10",matched_uri="\/hello",matched_host=
 
 
 === TEST 7: set route
---- yaml_config
-plugin_attr:
-    prometheus:
-        refresh_interval: 0.1
-        default_buckets:
-            - 15
-            - 55
-            - 105
-            - 205
-            - 505
+--- yaml_config eval: $::custom_buckets_yaml
 --- config
     location /t {
         content_by_lua_block {
@@ -191,19 +190,33 @@ plugin_attr:
 
 
 
-=== TEST 8: fetch metrics
+=== TEST 8: fetch the custom latency buckets after reload
+--- yaml_config eval: $::custom_buckets_yaml
 --- request
 GET /apisix/prometheus/metrics
 --- response_body eval
-qr/apisix_http_latency_bucket\{type="upstream",route="1",service="",consumer="",node="127.0.0.1",request_type="traditional_http",request_llm_model="",llm_model="",le="15"\} \d+
-apisix_http_latency_bucket\{type="upstream",route="1",service="",consumer="",node="127.0.0.1",request_type="traditional_http",request_llm_model="",llm_model="",le="55"\} \d+
-apisix_http_latency_bucket\{type="upstream",route="1",service="",consumer="",node="127.0.0.1",request_type="traditional_http",request_llm_model="",llm_model="",le="105"\} \d+
-apisix_http_latency_bucket\{type="upstream",route="1",service="",consumer="",node="127.0.0.1",request_type="traditional_http",request_llm_model="",llm_model="",le="205"\} \d+
-apisix_http_latency_bucket\{type="upstream",route="1",service="",consumer="",node="127.0.0.1",request_type="traditional_http",request_llm_model="",llm_model="",le="505"\} \d+/
+my $labels = 'type="upstream",route="1",service="",consumer="",node="127.0.0.1",request_type="traditional_http",request_llm_model="",llm_model=""';
+qr/^apisix_http_latency_bucket\{\Q$labels\E,le="15"\} [01]
+apisix_http_latency_bucket\{\Q$labels\E,le="55"\} [01]
+apisix_http_latency_bucket\{\Q$labels\E,le="105"\} [01]
+apisix_http_latency_bucket\{\Q$labels\E,le="205"\} [01]
+apisix_http_latency_bucket\{\Q$labels\E,le="505"\} [01]
+apisix_http_latency_bucket\{\Q$labels\E,le="\+Inf"\} 1
+apisix_http_latency_count\{\Q$labels\E\} 1$/m
 
 
 
-=== TEST 9: set sys plugins
+=== TEST 9: restoring the default buckets resets only the histogram
+--- request
+GET /apisix/prometheus/metrics
+--- response_body eval
+qr/\A
+   (?!.*^apisix_http_latency_(?:bucket|count|sum)\{type="[^"]+",route="1",)
+   (?=.*^apisix_http_status\{code="200",route="1",matched_uri="\/hello1",[^\n]*\}[ ]1$)/msx
+
+
+
+=== TEST 10: set sys plugins
 --- config
     location /t {
         content_by_lua_block {
@@ -255,7 +268,7 @@ passed
 
 
 
-=== TEST 10: remove prometheus -> reload -> send batch request -> add prometheus for next tests
+=== TEST 11: remove prometheus -> reload -> send batch request -> add prometheus for next tests
 --- yaml_config
 deployment:
   role: traditional
@@ -291,7 +304,7 @@ qr/404 Not Found/
 
 
 
-=== TEST 11: fetch prometheus metrics -> batch_process_entries metrics should not be present
+=== TEST 12: fetch prometheus metrics -> batch_process_entries metrics should not be present
 --- yaml_config
 deployment:
   role: traditional
@@ -312,23 +325,24 @@ qr/apisix_batch_process_entries\{name="sys-logger",route_id="9",server_addr="127
 
 
 
-=== TEST 12: hit batch-process-metrics with prometheus enabled from TEST 11
+=== TEST 13: hit batch-process-metrics with prometheus enabled from TEST 12
 --- request
 GET /batch-process-metrics
 --- error_code: 404
 
 
 
-=== TEST 13: batch_process_entries metrics should be present now
+=== TEST 14: batch_process_entries metrics should be present now
+The previous worker may already have flushed its single entry on reload.
 --- request
 GET /apisix/prometheus/metrics
 --- error_code: 200
 --- response_body_like eval
-qr/apisix_batch_process_entries\{name="sys-logger",route_id="9",server_addr="127.0.0.1"\} \d+/
+qr/^apisix_batch_process_entries\{name="sys-logger",route_id="9",server_addr="127\.0\.0\.1"\} [01]$/m
 
 
 
-=== TEST 14: node_info metric contains the current apisix version
+=== TEST 15: node_info metric contains the current apisix version
 --- request
 GET /apisix/prometheus/metrics
 --- error_code: 200
@@ -337,7 +351,7 @@ qr/apisix_node_info\{hostname="[^"]+",version="\d+\.\d+\.\d+"\} \d+/
 
 
 
-=== TEST 15: verify no errors when prometheus is enabled in both http and stream subsystems
+=== TEST 16: verify no errors when prometheus is enabled in both http and stream subsystems
 --- yaml_config
 deployment:
   admin:

@@ -340,11 +340,12 @@ _EOC_
 
 
     if ($version =~ m/\/apisix-nginx-module/) {
+        my $metrics_size = $block->prometheus_metrics_size // '15m';
         $main_config .= <<_EOC_;
 thread_pool grpc-client-nginx-module threads=1;
 
 lua {
-    lua_shared_dict prometheus-metrics 15m;
+    lua_shared_dict prometheus-metrics $metrics_size;
     lua_shared_dict prometheus-cache 10m;
     lua_shared_dict standalone-config 10m;
     lua_shared_dict standalone-status 1m;

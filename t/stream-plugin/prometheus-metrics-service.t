@@ -608,10 +608,7 @@ status under the new name: no-series
 
 
 
-=== TEST 11: an emptied metric dict counts the zone in full
-Flushing the dict leaves no counter and no baseline, the state the dict starts
-from. A slot then has had nothing counted, so the next read counts its whole
-total, sessions that ended before it included.
+=== TEST 11: publish traffic before recreating the metric dictionary
 --- config
     location /probe {
         content_by_lua_block {
@@ -635,15 +632,37 @@ total, sessions that ended before it included.
                 return
             end
 
-            ngx.shared["prometheus-metrics"]:flush_all()
+            local zone = svc_a_zone_ingress()
+            ngx.say("traffic published: ", (tonumber(svc_a_ingress(body)) or 0) > 0)
+            assert(ngx.shared.test:set("svc-a-zone", zone))
+            assert(ngx.shared["prometheus-metrics"]:set("old-dict", true))
+        }
+    }
+--- request
+GET /probe
+--- stream_enable
+--- timeout: 20
+--- response_body
+traffic published: true
 
-            body, err = scrape()
+
+
+=== TEST 12: a fresh metric dictionary counts the zone in full
+Resize only the metric dictionary on reload. This drops the counter and its
+baseline together without flushing a live directory used by the old workers.
+--- prometheus_metrics_size: 16m
+--- config
+    location /probe {
+        content_by_lua_block {
+            ngx.say("new dictionary: ", ngx.shared["prometheus-metrics"]:get("old-dict") == nil)
+            local body, err = scrape()
             if not body then
                 ngx.say(err)
                 return
             end
             local zone = svc_a_zone_ingress()
             ngx.say("zone holds traffic: ", (zone or 0) > 0)
+            ngx.say("zone preserved: ", zone == ngx.shared.test:get("svc-a-zone"))
             ngx.say("first read: ", tonumber(svc_a_ingress(body)) == zone)
 
             local before = tonumber(svc_a_ingress(body))
@@ -662,6 +681,8 @@ GET /probe
 --- stream_enable
 --- timeout: 20
 --- response_body
+new dictionary: true
 zone holds traffic: true
+zone preserved: true
 first read: true
 after one more session: +5

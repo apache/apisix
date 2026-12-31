@@ -579,3 +579,21 @@ X-AI-Fixture-Status: 429
 GET /apisix/prometheus/metrics
 --- response_body eval
 qr/apisix_llm_latency_count\{type="total",.*route_id="5",.*,node="openai-gpt4".*request_type="ai_chat",request_llm_model="gpt-3",llm_model="gpt-4"\} 1\n/
+
+
+
+=== TEST 31: do not decrement a rejected active connection
+The cap is below the existing series count. A new model should trigger one
+rejected increment and no second write when the request finishes.
+--- extra_init_worker_by_lua
+    local prom = require("apisix.plugins.prometheus.exporter").get_prometheus()
+    prom.registry.llm_active_connections.max_series = 1
+--- request
+POST /chat-guard
+{"messages":[{"role":"user","content":"hello"}],"model":"over-limit"}
+--- response_body
+{"choices":[{"message":{"content":"hello"}}]}
+--- grep_error_log eval
+qr/metric_max_series_exceeded/
+--- grep_error_log_out
+metric_max_series_exceeded

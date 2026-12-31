@@ -31,7 +31,6 @@ local batch_processor_mt = {
 }
 local execute_func
 local create_buffer_timer
-local batch_metrics
 local prometheus
 if ngx.config.subsystem == "http" then
     prometheus = require("apisix.plugins.prometheus.exporter")
@@ -84,9 +83,8 @@ end
 
 local function set_metrics(self, count)
     -- add batch metric for every route
-    if batch_metrics and self.name and self.route_id and self.server_addr then
-        self.label = {self.name, self.route_id, self.server_addr}
-        batch_metrics:set(count, self.label)
+    if prometheus and self.name and self.route_id and self.server_addr then
+        prometheus.set_batch_process_entries(count, self.name, self.route_id, self.server_addr)
     end
 end
 
@@ -223,13 +221,6 @@ function batch_processor:push(entry)
         local batch = {entries = {entry}, retry_count = 0}
         schedule_func_exec(self, 0, batch)
         return
-    end
-
-    if prometheus and prometheus.get_prometheus() and not batch_metrics and self.name
-       and self.route_id and self.server_addr then
-        batch_metrics = prometheus.get_prometheus():gauge("batch_process_entries",
-                                                          "batch process remaining entries",
-                                                          {"name", "route_id", "server_addr"})
     end
 
     local entries = self.entry_buffer.entries

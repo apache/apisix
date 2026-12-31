@@ -149,6 +149,72 @@ fi
 
 echo "passed: should detect port conflicts"
 
+expect_invalid_attr() {
+    local field=$1 out
+    if out=$(./bin/apisix init 2>&1); then
+        echo "failed: accepted invalid $field"
+        exit 1
+    fi
+    if ! echo "$out" | grep -F "plugin_attr.prometheus.$field:"; then
+        echo "failed: missing error for $field in $out"
+        exit 1
+    fi
+}
+
+expect_invalid_buckets() {
+    printf 'plugin_attr:\n  prometheus:\n    %s: %s\n' "$1" "$2" > conf/config.yaml
+    expect_invalid_attr "$1"
+}
+
+expect_invalid_expire() {
+    printf 'plugin_attr:\n  prometheus:\n    metrics:\n      %s:\n        expire: %s\n' \
+        "$1" "$2" > conf/config.yaml
+    expect_invalid_attr "metrics.$1.expire"
+}
+
+buckets=$(seq 1 254 | paste -sd, -)
+expect_invalid_buckets default_buckets "[$buckets,255]"
+expect_invalid_buckets default_buckets '[15, 15]'
+expect_invalid_buckets llm_latency_buckets '[55, 15]'
+expect_invalid_buckets llm_prompt_tokens_buckets '[1, "2"]'
+expect_invalid_buckets llm_completion_tokens_buckets '[1, .inf]'
+expect_invalid_buckets ai_cache_embedding_latency_buckets '[.nan]'
+expect_invalid_buckets default_buckets '{bad: 1}'
+expect_invalid_buckets default_buckets 'false'
+
+cat > conf/config.yaml <<EOF
+plugin_attr:
+  prometheus:
+    default_buckets: [$buckets]
+    llm_latency_buckets: []
+    llm_prompt_tokens_buckets: [-1, 0, 1.5]
+EOF
+./bin/apisix init
+echo "passed: should validate custom histogram buckets"
+
+expect_invalid_expire llm_active_connections -1
+expect_invalid_expire llm_active_connections 4294967297
+expect_invalid_expire http_status .nan
+expect_invalid_expire http_latency .inf
+expect_invalid_expire bandwidth soon
+
+cat > conf/config.yaml <<EOF
+plugin_attr:
+  prometheus:
+    metrics:
+      http_status:
+        expire: 0
+      http_latency:
+        expire: 4294967296
+      bandwidth:
+        expire: "60"
+      llm_latency:
+        extra_labels: []
+      llm_active_connections:
+EOF
+./bin/apisix init
+echo "passed: should validate the metric expiry"
+
 echo '
 plugin_attr:
   prometheus:
