@@ -75,11 +75,15 @@ local schema = {
         cost_expr = {
             type = "string",
             minLength = 1,
-            description = "Lua arithmetic expression for dynamic token cost calculation. "
-                .. "Variables are injected from the LLM API raw usage response fields. "
-                .. "Missing variables default to 0. "
-                .. "Only valid when limit_strategy is 'expression'. "
-                .. "Example: input_tokens + cache_creation_input_tokens + output_tokens",
+            description = "Lua arithmetic expression for token cost when limit_strategy "
+                .. "is 'expression'. Use raw usage fields from the client API format "
+                .. "for non-streaming responses and the upstream API format for "
+                .. "streaming responses. If APISIX converts between formats, check "
+                .. "both modes. Missing variables default to 0. A cost of 0 does not "
+                .. "consume quota. Examples by usage format: "
+                .. "Anthropic Messages: input_tokens + cache_creation_input_tokens "
+                .. "+ output_tokens. OpenAI Chat Completions: prompt_tokens "
+                .. "+ completion_tokens. OpenAI Responses: input_tokens + output_tokens",
         },
         instances = {
             type = "array",
