@@ -23,7 +23,9 @@ local http = require("resty.http")
 local ngx       = ngx
 local ngx_print = ngx.print
 local ngx_flush = ngx.flush
+local pairs     = pairs
 local string    = string
+local str_lower = string.lower
 local str_sub   = string.sub
 
 
@@ -36,9 +38,32 @@ local _M = {
 }
 
 
+-- the body is already de-chunked by nginx and resent with a Content-Length,
+-- and hop-by-hop headers belong to the client connection
+local skipped_req_headers = {
+    ["transfer-encoding"] = true,
+    ["content-length"] = true,
+    ["expect"] = true,
+    ["connection"] = true,
+    ["keep-alive"] = true,
+    ["proxy-connection"] = true,
+    ["te"] = true,
+    ["trailer"] = true,
+    ["upgrade"] = true,
+}
+
+
 local function include_req_headers(ctx)
     -- TODO: handle proxy_set_header
-    return core.request.headers(ctx)
+    local headers = {}
+    for k, v in pairs(core.request.headers(ctx)) do
+        if not skipped_req_headers[str_lower(k)] then
+            headers[k] = v
+        end
+    end
+    -- the connection is closed after one response
+    headers["connection"] = "close"
+    return headers
 end
 
 
@@ -65,7 +90,8 @@ local function get_response(ctx, http_obj)
     local uri, args
     if ctx.var.upstream_uri == "" then
         -- use original uri instead of rewritten one
-        uri = ctx.var.uri
+        -- $uri is decoded, encode it again for the request line
+        uri = core.utils.uri_safe_encode(ctx.var.uri)
     else
         uri = ctx.var.upstream_uri
 

@@ -40,6 +40,8 @@ description: 本文介绍了关于 Apache APISIX `ext-plugin-post-resp` 插件�
 - [proxy-cache](./proxy-cache.md) 插件不可用
 - [APISIX 与上游间的双向认证](../mtls.md#apisix-与上游间的双向认证) 功能尚不可用
 
+当没有插件重写上游 URI 时，请求路径会按与转发到常规上游的请求相同的方式进行百分号编码。请求体会使用自己的 `Content-Length` 发送，因此客户端的 `Transfer-Encoding`、`Content-Length`、`Expect` 以及逐跳请求头（`Connection`、`Keep-Alive`、`Proxy-Connection`、`TE`、`Trailer`、`Upgrade`）不会被转发。请求会带上 `Connection: close` 发送。
+
 `ext-plugin-post-resp` 不能与 [`grpc-transcode`](./grpc-transcode.md) 插件一起使用。它通过 `lua-resty-http` 向上游发送请求，该客户端仅支持 HTTP/1.0 和 HTTP/1.1，不支持 gRPC 所需的 HTTP/2 协议。
 
 如果你想了解更多关于 External Plugin 的信息，请参考 [External Plugin](../external-plugin.md) 。
