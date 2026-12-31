@@ -559,3 +559,81 @@ GET /hello
 headtail
 --- error_log eval
 qr/"upstream_latency":[3-9]\d\d\b/
+
+
+
+=== TEST 22: do not proxy again after sending response (GET, 204, HEAD) and keep log phase
+--- config
+    location /backend_once {
+        content_by_lua_block {
+            local mode = ngx.var.arg_mode or "200"
+            ngx.log(ngx.WARN, "BACKEND_HIT_ONCE mode=" .. mode)
+            if mode == "204" then
+                ngx.exit(204)
+            elseif ngx.req.get_method() == "HEAD" then
+                ngx.exit(200)
+            else
+                ngx.say("hello")
+            end
+        }
+    }
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin")
+            local http = require("resty.http")
+            local log_path = "/tmp/ext_plugin_b.log"
+            os.remove(log_path)
+            local code, msg = t.test("/apisix/admin/routes/1",
+                ngx.HTTP_PUT,
+                [[{
+                    "uri": "/go_once",
+                    "plugins": {
+                        "proxy-rewrite": {"uri": "/backend_once"},
+                        "ext-plugin-post-resp": {},
+                        "file-logger": {"path": "]] .. log_path .. [["}
+                    },
+                    "upstream": {
+                        "nodes": {"127.0.0.1:1984": 1},
+                        "type": "roundrobin"
+                    }
+                }]]
+            )
+            assert(code < 300, msg)
+            ngx.sleep(0.3)
+
+            for _, tc in ipairs({
+                {method = "GET", query = "mode=200"},
+                {method = "DELETE", query = "mode=204"},
+                {method = "HEAD", query = "mode=head"},
+            }) do
+                local httpc = http.new()
+                local res, err = httpc:request_uri(
+                    "http://127.0.0.1:" .. ngx.var.server_port .. "/go_once?" .. tc.query,
+                    {method = tc.method}
+                )
+                ngx.say(tc.method, " -> ", res and res.status or err)
+            end
+
+            ngx.sleep(0.2)
+            local f = assert(io.open(log_path, "r"))
+            local content = f:read("*a")
+            f:close()
+            os.remove(log_path)
+            local count = 0
+            for _ in content:gmatch("\n") do
+                count = count + 1
+            end
+            ngx.say("log_lines=", count)
+        }
+    }
+--- request
+GET /t
+--- response_body
+GET -> 200
+DELETE -> 204
+HEAD -> 200
+log_lines=3
+--- error_log
+BACKEND_HIT_ONCE mode=200
+BACKEND_HIT_ONCE mode=204
+BACKEND_HIT_ONCE mode=head
