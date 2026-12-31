@@ -19,6 +19,7 @@ local core              = require("apisix.core")
 local secret            = require("apisix.secret")
 local ngx_re            = require("ngx.re")
 local openidc           = require("resty.openidc")
+local resty_session     = require("resty.session")
 local jwt               = require("resty.jwt")
 local jsonschema        = require('jsonschema')
 local pkey              = require("resty.openssl.pkey")
@@ -84,8 +85,9 @@ end
 -- Errors that lua-resty-session returns when the revocation store is unusable: in
 -- `closed` fail mode when a session is opened or refreshed, and in either mode on
 -- logout and when a login saves the session.
+local REVOCATION_READ_ERR = "unable to check session revocation"
 local revocation_store_errors = {
-    "unable to check session revocation",
+    REVOCATION_READ_ERR,
     "unable to mark session revoked",
     "unable to claim session exchange",
     "unable to read session exchange",
@@ -115,6 +117,35 @@ local function is_revocation_store_error(err)
         end
     end
     return false
+end
+
+
+-- Match lua-resty-openidc's logout path, including callback precedence.
+local function oidc_path(uri)
+    local path = uri:match("^[^?]*")
+    return path:match("//[^/]+(/.*)") or path
+end
+
+
+local function expire_logout_cookie(conf, request_uri)
+    local logout_path = conf.logout_path or "/logout"
+    if oidc_path(request_uri) ~= logout_path
+       or (conf.local_redirect_uri_path or oidc_path(conf.redirect_uri)) == logout_path then
+        return
+    end
+
+    -- A failed read stopped OpenIDC before it could destroy the session.
+    -- Only expire the browser cookie and its chunks. Never authenticate with
+    -- these options or report a successful server-side revocation.
+    local opts = core.table.clone(build_session_opts(conf.session))
+    opts.revocation = false
+    opts.exchange_once = false
+    opts.revoke_reuse = false
+    opts.revoke = false
+    local ok, err = resty_session.destroy(opts)
+    if not ok then
+        core.log.warn("failed to expire OIDC logout cookie: ", err)
+    end
 end
 
 
@@ -1657,6 +1688,11 @@ local function authenticate(plugin_conf, ctx)
             if is_revocation_store_error(err) then
                 if session then
                     session:close()
+                end
+                if conf.session and conf.session.revocation == "redis"
+                   and conf.session.revocation_fail_mode == "closed"
+                   and core.string.find(err, REVOCATION_READ_ERR) then
+                    expire_logout_cookie(conf, path)
                 end
                 core.log.error("OIDC session revocation store unavailable: ", err)
                 return 503

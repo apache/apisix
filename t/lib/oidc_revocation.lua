@@ -22,7 +22,7 @@ local http = require("resty.http")
 local json = require("cjson.safe")
 local redis = require("resty.redis")
 local keycloak = require("lib.keycloak")
-local test_admin = require("lib.test_admin").test
+local test_admin = require("lib.test_admin")
 
 local _M = {}
 
@@ -77,12 +77,12 @@ function _M.put_route(session, extra)
         conf.plugins["openid-connect"][key] = value
     end
 
-    local code, body = test_admin("/apisix/admin/routes/1", ngx.HTTP_PUT, json.encode(conf))
+    local code, body = test_admin.test("/apisix/admin/routes/1", ngx.HTTP_PUT, json.encode(conf))
     if code >= 300 then
         return nil, "failed to put the route: " .. tostring(body)
     end
 
-    ngx.sleep(0.1)
+    test_admin.wait_config_sync("/routes")
     return true
 end
 
@@ -109,17 +109,17 @@ function _M.cookie(res)
 end
 
 
--- whether a response expires the session cookie, as a logout does: a response that sets a new
--- cookie does not
-function _M.cleared(res)
+-- Check the main cookie, not a secondary chunk or another expired cookie.
+function _M.cleared(res, cookie_name)
+    cookie_name = cookie_name or "session"
     local headers = res.headers["Set-Cookie"]
     if type(headers) == "string" then
         headers = { headers }
     end
 
     for _, header in ipairs(headers or {}) do
-        local value = header:match("^[^=]+=([^;]*)")
-        if value == "" or (value and header:find("Max-Age=0", 1, true)) then
+        if header:match("^([^=]+)=;") == cookie_name
+           and (header .. ";"):find("; Max-Age=0;", 1, true) then
             return true
         end
     end

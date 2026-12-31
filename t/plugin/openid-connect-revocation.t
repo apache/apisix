@@ -530,7 +530,7 @@ OIDC session revocation store unavailable
                 local cookie_cleared = oidc.cleared(res)
                 local marks_after_failure = oidc.marks(red, prefix)
 
-                -- the failed logout cleared the cookie, but the browser can still send its copy
+                -- Retry with the original cookie retained by the test client.
                 local retry_status = oidc.status(httpc, "/logout", cookie)
 
                 -- both cookies would still be valid if the retry did not revoke them
@@ -645,7 +645,7 @@ failed to destroy session
                 local first_still_points_on = assert(red:get(first_key)) == first_record
                 local leaf_untouched = assert(red:exists(leaf_key)) == 0
 
-                -- writes are allowed again; the browser sends the logout once more
+                -- Retry with the original cookie after Redis accepts writes again.
                 assert(acl("SETUSER", "partial", "%W~*") == "OK")
                 local retry_status = oidc.status(httpc, "/logout", cookies[1])
 
@@ -937,6 +937,20 @@ valid=200 down_existing=500 down_nocookie=500 unwritable_login_ok=false unwritab
 === TEST 14: concurrent requests of a session without revocation share one refresh of the tokens
 --- timeout: 60
 --- config
+    # Forward the OIDC requests to Keycloak, counting only refresh grants.
+    location /realms/University/ {
+        access_log off;
+        access_by_lua_block {
+            if ngx.var.uri == "/realms/University/protocol/openid-connect/token" then
+                ngx.req.read_body()
+                if ngx.req.get_post_args().grant_type == "refresh_token" then
+                    assert(ngx.shared.test:incr("refresh_grants", 1))
+                end
+            end
+        }
+        proxy_pass http://127.0.0.1:8080;
+    }
+
     location /t {
         content_by_lua_block {
             local oidc = require("lib.oidc_revocation")
@@ -950,6 +964,7 @@ valid=200 down_existing=500 down_nocookie=500 unwritable_login_ok=false unwritab
             }, {
                 access_token_expires_leeway = 3600,
                 renew_access_token_on_expiry = true,
+                proxy_opts = { http_proxy = oidc.url("") },
             })
             if err then
                 return oidc.fail(err)
@@ -957,6 +972,7 @@ valid=200 down_existing=500 down_nocookie=500 unwritable_login_ok=false unwritab
 
             local refresh = ngx.shared.refresh
             refresh:flush_all()
+            assert(ngx.shared.test:set("refresh_grants", 0))
 
             local threads = {}
             for i = 1, 5 do
@@ -974,11 +990,12 @@ valid=200 down_existing=500 down_nocookie=500 unwritable_login_ok=false unwritab
 
             -- the refresh dictionary holds the tokens that the requests share
             ngx.say("statuses=", table.concat(statuses, ","),
-                    " shared=", tostring(#refresh:get_keys() > 0))
+                    " shared=", tostring(#refresh:get_keys() > 0),
+                    " refresh_grants=", ngx.shared.test:get("refresh_grants"))
         }
     }
 --- response_body
-statuses=200,200,200,200,200 shared=true
+statuses=200,200,200,200,200 shared=true refresh_grants=1
 
 
 
@@ -1019,3 +1036,104 @@ immediate=302
 after expiry=302
 --- error_log
 unable to check session revocation
+
+
+
+=== TEST 16: disable revocation on a route read back from the Admin API
+--- config
+    location /t {
+        content_by_lua_block {
+            local oidc = require("lib.oidc_revocation")
+            local test_admin = require("lib.test_admin").test
+            local json = require("cjson.safe")
+            local path = "/apisix/admin/routes/1"
+
+            local function disable(field, replacement)
+                local original = oidc.session("oidc:revocation:disable:", {
+                    revocation_fail_mode = "closed",
+                    [field] = true,
+                })
+                assert(oidc.put_route(original))
+                local status, _, body = test_admin(path, "GET")
+                assert(status == 200)
+                local route = assert(json.decode(body)).value
+                route.create_time = nil
+                route.update_time = nil
+                local session = route.plugins["openid-connect"].session
+                assert(session.revocation == "redis")
+                assert(session[field] == true)
+                -- The Admin API only returns exchange_once when explicitly configured.
+                assert(session.exchange_once == original.exchange_once)
+
+                session.revocation = nil
+                local code, err = test_admin(path, "PUT", json.encode(route))
+                assert(code == 400 and err:find("allOf", 1, true))
+
+                session[field] = replacement
+                local updated = test_admin(path, "PUT", json.encode(route))
+                ngx.say(field, "=", tostring(replacement), " status=", updated)
+            end
+
+            disable("revoke_reuse", nil)
+            disable("revoke_reuse", false)
+            disable("exchange_once", nil)
+        }
+    }
+--- response_body
+revoke_reuse=nil status=200
+revoke_reuse=false status=200
+exchange_once=nil status=200
+
+
+
+=== TEST 17: logout expires the browser cookie even when Redis cannot be read
+--- timeout: 45
+--- config
+    location /t {
+        content_by_lua_block {
+            local oidc = require("lib.oidc_revocation")
+            local opts = { logout_path = "/sign-out" }
+            for _, mode in ipairs({ "closed", "open" }) do
+                local session = oidc.session("oidc:revocation:down:" .. mode .. ":", {
+                    revocation_fail_mode = mode,
+                    revoke_reuse = true,
+                    -- This name also looks like a chunk of the default cookie.
+                    cookie_name = "session2",
+                })
+                local cookie, httpc, err = oidc.start(session, opts)
+                assert(cookie, err)
+                assert(oidc.status(httpc, "/uri", cookie) == 200)
+
+                session.redis.port = 1
+                assert(oidc.put_route(session, opts))
+                local request = assert(oidc.get(httpc, "/uri", cookie))
+                assert(not oidc.cleared(request, session.cookie_name))
+                if mode == "closed" then
+                    -- A callback takes precedence even if its path matches logout_path.
+                    assert(oidc.put_route(session, { logout_path = "/authenticated" }))
+                    local callback = assert(oidc.get(httpc, "/authenticated", cookie))
+                    assert(callback.status == 503)
+                    assert(not oidc.cleared(callback, session.cookie_name))
+                    assert(oidc.put_route(session, opts))
+                end
+                local logout = assert(oidc.get(httpc, "/sign-out?from=app", cookie))
+                assert(not logout.headers["Location"])
+                ngx.say(mode, ": request=", request.status, " logout=", logout.status,
+                        " cleared=", tostring(oidc.cleared(logout, session.cookie_name)),
+                        " default=", tostring(oidc.cleared(logout)))
+
+                -- Only a client that still has the original cookie can retry revocation.
+                session.redis.port = 6379
+                assert(oidc.put_route(session, opts))
+                assert(oidc.status(httpc, "/uri", cookie) == 200)
+                assert(oidc.status(httpc, opts.logout_path, cookie) == 302)
+                assert(oidc.status(httpc, "/uri", cookie) == 302)
+            end
+        }
+    }
+--- response_body
+closed: request=503 logout=503 cleared=true default=false
+open: request=200 logout=503 cleared=true default=false
+--- error_log
+unable to check session revocation
+failed to destroy session
