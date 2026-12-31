@@ -399,6 +399,12 @@ properties:
               type: string
             minItems: 1
             type: array
+          metadata:
+            description: only use the discovered nodes whose metadata contains all of these key/value pairs
+            minProperties: 1
+            additionalProperties:
+              type: string
+            type: object
         type: object
       name:
         minLength: 1
