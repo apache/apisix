@@ -475,6 +475,8 @@ openai=3 compat=1
 --- response_body
 promoted_zero: 200 openai|model=model-pos|has_models=false
 leftover_zero_retry: 502
+--- error_log
+failed to pick new AI instance: all upstream servers tried
 
 
 

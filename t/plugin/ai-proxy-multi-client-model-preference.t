@@ -210,21 +210,49 @@ passed
 --- config
     location /t {
         content_by_lua_block {
-            local t = require("lib.test_admin").test
+            local test_admin = require("lib.test_admin")
+            local t = test_admin.test
             local payloads = {
                 '{"model":"client-model","models":["gpt-4o","deepseek-chat"],"messages":[{"role":"user","content":"hi"}]}',
+                '{"model":"client-model","models":["deepseek-chat","gpt-4o"],"messages":[{"role":"user","content":"hi"}]}',
                 '{"model":"client-model","models":"custom-non-array","messages":[{"role":"user","content":"hi"}]}',
             }
             for i, p in ipairs(payloads) do
                 local code, _, body = t('/anything', ngx.HTTP_POST, p, nil,
                                         { ["Content-Type"] = "application/json" })
-                ngx.say(i, ": ", code, " ", body)
+                ngx.say("omitted_", i, ": ", code, " ", body)
+            end
+
+            local code, body = t('/apisix/admin/routes/1', ngx.HTTP_PUT, [[{
+                "uri": "/anything",
+                "plugins": {
+                    "ai-proxy-multi": {
+                        "allow_client_model_preference": false,
+                        "instances": [
+                            {"name":"claude-inst","provider":"anthropic","priority":10,"weight":1,"auth":{"header":{"Authorization":"Bearer token"}},"override":{"endpoint":"http://127.0.0.1:16741/v1/chat/completions"}},
+                            {"name":"openai-inst","provider":"openai","priority":1,"weight":1,"auth":{"header":{"Authorization":"Bearer token"}},"options":{"model":"gpt-4o"},"override":{"endpoint":"http://127.0.0.1:16742/v1/chat/completions"}}
+                        ],
+                        "ssl_verify": false
+                    }
+                }
+            }]])
+            assert(code < 300, body)
+            test_admin.wait_config_sync("/routes")
+
+            for i, p in ipairs(payloads) do
+                local rcode, _, rbody = t('/anything', ngx.HTTP_POST, p, nil,
+                                          { ["Content-Type"] = "application/json" })
+                ngx.say("explicit_false_", i, ": ", rcode, " ", rbody)
             end
         }
     }
 --- response_body
-1: 200 claude|model=client-model|models=gpt-4o,deepseek-chat
-2: 200 claude|model=client-model|models_raw=custom-non-array
+omitted_1: 200 claude|model=client-model|models=gpt-4o,deepseek-chat
+omitted_2: 200 claude|model=client-model|models=deepseek-chat,gpt-4o
+omitted_3: 200 claude|model=client-model|models_raw=custom-non-array
+explicit_false_1: 200 claude|model=client-model|models=gpt-4o,deepseek-chat
+explicit_false_2: 200 claude|model=client-model|models=deepseek-chat,gpt-4o
+explicit_false_3: 200 claude|model=client-model|models_raw=custom-non-array
 
 
 
@@ -445,3 +473,5 @@ invalid: 400
 bad_ct: 400
 bad_json: 400
 oversized: 413
+--- error_log
+failed to read request body: request size 80 is greater than the maximum size 32 allowed
