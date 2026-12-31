@@ -72,9 +72,7 @@ function _M.check_schema(conf)
 end
 
 
-function _M.access(conf, ctx)
-    local body = helper.build_opa_input(conf, ctx, "http")
-
+local function evaluate(conf, body)
     local params = {
         method = "POST",
         body = core.json.encode(body),
@@ -100,7 +98,7 @@ function _M.access(conf, ctx)
     -- block by default when decision is unavailable
     if not res then
         core.log.error("failed to process OPA decision, err: ", err)
-        return 403
+        return nil, 403
     end
 
     -- parse the results of the decision
@@ -108,16 +106,32 @@ function _M.access(conf, ctx)
 
     if not data then
         core.log.error("invalid response body: ", res.body, " err: ", err)
-        return 503
+        return nil, 503
     end
 
     if not data.result then
         core.log.error("invalid OPA decision format: ", res.body,
                        " err: `result` field does not exist")
-        return 503
+        return nil, 503
     end
 
-    local result = data.result
+    return data.result
+end
+
+
+function _M.access(conf, ctx)
+    local body = helper.build_opa_input(conf, ctx, "http")
+
+    local result, code = evaluate(conf, body)
+    -- the route and the upstream see %2F kept, so check that form too
+    if result and result.allow and ctx.encoded_slash_uri then
+        body.input.request.path = ctx.encoded_slash_uri
+        result, code = evaluate(conf, body)
+    end
+
+    if not result then
+        return code
+    end
 
     if not result.allow then
         if result.headers then

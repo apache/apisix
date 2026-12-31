@@ -32,6 +32,8 @@ description: This document contains information about the Apache APISIX wolf-rba
 
 The `wolf-rbac` Plugin provides a [role-based access control](https://en.wikipedia.org/wiki/Role-based_access_control) system with [wolf](https://github.com/iGeeky/wolf) to a Route or a Service. This Plugin can be used with a [Consumer](../terminology/consumer.md).
 
+When `match_uri_encoded_slash` is enabled and the request path contains an encoded slash (`%2F`), the Plugin checks the permission for both the decoded URI and the URI with `%2F` kept, which is the form the Route is matched on and the Upstream receives. The request is allowed only when both checks pass.
+
 ## Attributes
 
 ### Consumer

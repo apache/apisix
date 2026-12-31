@@ -47,6 +47,8 @@ import TabItem from '@theme/TabItem';
 
 请求头名称不区分大小写。向授权服务发送请求时，`extra_headers` 可以覆盖 APISIX 设置的请求头。仅当同名请求头尚未设置时，APISIX 才会从客户端复制 `request_headers` 中指定的请求头。
 
+当启用 `match_uri_encoded_slash` 且请求路径包含编码斜杠（`%2F`）时，插件会调用授权服务两次：一次使用解码后的 URI，一次使用保留 `%2F` 的 URI，后者是匹配 Route 时使用、并由上游收到的形式。这适用于 `X-Forwarded-Uri`，以及 `extra_headers` 中的 `$uri` 和 `$request_uri`。只有两次调用都成功时，请求才会被放行，`upstream_headers` 取自第二次响应。
+
 :::note
 
 这些请求头描述的是客户端发送的原始请求。如果该路由同时使用 [proxy-rewrite](./proxy-rewrite.md) 改写请求，上游服务收到的是改写后的协议、方法、主机和 URI，而上述请求头仍然携带客户端的值。

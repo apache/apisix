@@ -259,7 +259,7 @@ local function has_invalid_value(headers)
 end
 
 
-function _M.access(conf, ctx)
+local function build_auth_headers(conf, ctx)
     local auth_headers = http_headers.new()
     auth_headers["X-Forwarded-Proto"] = core.request.get_scheme(ctx)
     auth_headers["X-Forwarded-Method"] = core.request.get_method()
@@ -299,6 +299,25 @@ function _M.access(conf, ctx)
         end
     end
 
+    return auth_headers
+end
+
+
+-- the same headers with %2F kept in the uri variables
+local function build_encoded_slash_auth_headers(conf, ctx)
+    local var = ctx.var
+    local uri, request_uri = var.uri, var.request_uri
+    var.uri, var.request_uri = ctx.encoded_slash_uri, ctx.encoded_slash_request_uri
+    local auth_headers = build_auth_headers(conf, ctx)
+    var.uri, var.request_uri = uri, request_uri
+
+    return auth_headers
+end
+
+
+function _M.access(conf, ctx)
+    local auth_headers = build_auth_headers(conf, ctx)
+
     -- the client caused this failure, so it is never degraded
     if has_invalid_value(auth_headers) then
         core.log.warn("failed to process forward auth, err: ",
@@ -317,6 +336,12 @@ function _M.access(conf, ctx)
     end
 
     local res, err = request_auth(conf, auth_headers, body)
+    -- the route and the upstream see %2F kept, so check that form too
+    if res and res.status < 300 and ctx.encoded_slash_uri then
+        auth_headers = build_encoded_slash_auth_headers(conf, ctx)
+        res, err = request_auth(conf, auth_headers, body)
+    end
+
     if not res and conf.allow_degradation then
         -- drop client-supplied copies of the configured upstream headers
         for _, header in ipairs(conf.upstream_headers) do

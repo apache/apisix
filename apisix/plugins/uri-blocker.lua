@@ -94,6 +94,11 @@ function _M.rewrite(conf, ctx)
     end
 
     local from = re_find(ctx.var.request_uri, block_rules_concat, "jo")
+    -- the route and the upstream see %2F kept, so check that form too
+    if not from and ctx.encoded_slash_request_uri then
+        from = re_find(ctx.encoded_slash_request_uri, block_rules_concat, "jo")
+    end
+
     if from then
         if conf.rejected_msg then
             return conf.rejected_code, { error_msg = conf.rejected_msg }
