@@ -614,3 +614,94 @@ X-Forwarded-For: 10.7.22.1
 --- no_error_log
 [error]
 excessively sparse array
+
+
+
+=== TEST 21: set a rule with a weight-only action before a catch-all rule
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+            local code, body = t('/apisix/admin/routes/1',
+                 ngx.HTTP_PUT,
+                 [[{
+                        "plugins": {
+                            "traffic-label": {
+                                "rules": [
+                                    {
+                                        "match": [
+                                            ["arg_foo", "==", "bar"]
+                                        ],
+                                        "actions": [
+                                            {
+                                                "set_headers": {
+                                                    "X-server-id": 100
+                                                },
+                                                "weight": 1
+                                            },
+                                            {
+                                                "weight": 1
+                                            }
+                                        ]
+                                    },
+                                    {
+                                        "actions": [
+                                            {
+                                                "set_headers": {
+                                                    "X-server-id": 300
+                                                }
+                                            }
+                                        ]
+                                    }
+                                ]
+                            }
+                        },
+                        "upstream": {
+                            "nodes": {
+                                "127.0.0.1:1980": 1
+                            },
+                            "type": "roundrobin"
+                        },
+                        "uri": "/echo"
+                }]]
+            )
+            if code >= 300 then
+                ngx.status = code
+            end
+            ngx.say(body)
+        }
+    }
+--- response_body
+passed
+
+
+
+=== TEST 22: the rules after the first matching rule are skipped
+--- config
+    location /t {
+        content_by_lua_block {
+            local http = require "resty.http"
+            local uri = "http://127.0.0.1:" .. ngx.var.server_port
+                        .. "/echo?foo="
+
+            local resp_arr = {}
+            for _, foo in ipairs({"bar", "bar", "other"}) do
+                local httpc = http.new()
+                local res, err = httpc:request_uri(uri .. foo, {
+                    method = "GET",
+                    headers = {["X-server-id"] = "from-client"},
+                })
+                if not res then
+                    ngx.say(err)
+                    return
+                end
+                table.insert(resp_arr, foo .. ":" .. res.headers["X-Server-id"])
+            end
+
+            table.sort(resp_arr)
+
+            ngx.say(require("toolkit.json").encode(resp_arr))
+        }
+    }
+--- response_body
+["bar:100","bar:from-client","other:300"]

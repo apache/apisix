@@ -218,6 +218,9 @@ function _M.access(conf, ctx)
                     return support_action[name].handle(conf, ctx)
                 end
             end
+
+            -- the first matching rule wins, even if its action only has a weight
+            return
         end
     end
 end
