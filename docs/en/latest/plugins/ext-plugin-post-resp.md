@@ -95,6 +95,23 @@ curl -i http://127.0.0.1:9080/index.html
 
 This will reach the configured Plugin Runner and the `ext-plugin-A` will be executed.
 
+## Plugin Attributes (`plugin_attr`)
+
+When the external plugin runner returns no response headers, `ext-plugin-post-resp` forwards upstream response headers except those in `exclude_resp_header` (by default: `connection`, `content-length`, `transfer-encoding`, `location`, `server`, `www-authenticate`, `content-encoding`, `content-type`, `content-location`, and `content-language`).
+
+If you want to forward headers such as `Location`, `WWW-Authenticate`, or `Content-Type`, you can override the excluded list in `conf/config.yaml` under `plugin_attr` (which replaces the default list so only the configured headers are excluded):
+
+```yaml
+plugin_attr:
+  ext-plugin-post-resp:
+    exclude_resp_header:
+      - connection
+      - content-length
+      - transfer-encoding
+```
+
+> **Tip:** You can also populate these values from environment variables using APISIX's `${{VAR}}` syntax in `conf/config.yaml`.
+
 ## Delete Plugin
 
 To remove the `ext-plugin-post-resp` Plugin, you can delete the corresponding JSON configuration from the Plugin configuration. APISIX will automatically reload and you do not have to restart for this to take effect.

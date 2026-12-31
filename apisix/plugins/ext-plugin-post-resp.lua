@@ -27,12 +27,26 @@ local string    = string
 local str_sub   = string.sub
 
 
+local attr_schema = {
+    type = "object",
+    properties = {
+        exclude_resp_header = {
+            type = "array",
+            items = {
+                type = "string",
+                minLength = 1,
+            },
+        },
+    },
+}
+
 local name = "ext-plugin-post-resp"
 local _M = {
     version = 0.1,
     priority = -4000,
     name = name,
     schema = ext.schema,
+    attr_schema = attr_schema,
 }
 
 
