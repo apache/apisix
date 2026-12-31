@@ -357,7 +357,8 @@ discovery:
                 - "http://127.0.0.1:20998"
                 - "http://127.0.0.1:8858"
             prefix: "/nacos/v1/"
-            fetch_interval: 1
+            # A later refresh must not mask a broken fallback.
+            fetch_interval: 30
             weight: 1
             timeout:
                 connect: 2000
@@ -380,12 +381,42 @@ routes:
                         return 502;
                 }
         }
+--- extra_init_by_lua_start
+    -- Save LuaJIT's seeder before APISIX installs its once-per-worker guard.
+    local seed = math.randomseed
+--- extra_init_by_lua
+    -- The registry chooses the starting host immediately after scanning.
+    -- Seed the first refresh so every worker starts at 20998.
+    local client = require("apisix.discovery.nacos.client")
+    local scan = client.get_nacos_services
+    client.get_nacos_services = function(...)
+        client.get_nacos_services = scan
+        local services = scan(...)
+        seed(1)
+        return services
+    end
+--- config
+    rewrite_by_lua_block {
+        local nacos = require("apisix.discovery.nacos")
+        for _ = 1, 100 do
+            local nodes = nacos.nodes("APISIX-NACOS")
+            if nodes and #nodes > 0 then
+                return
+            end
+            ngx.sleep(0.05)
+        end
+        return ngx.exit(ngx.HTTP_GATEWAY_TIMEOUT)
+    }
+--- timeout: 10
 --- request
 GET /hello
 --- response_body_like eval
-qr/server [1-2]/
+qr/\Aserver [12](?:\r?\n)?\z/
 --- error_log
+err:status = 502
 fetch_from_host: http://127.0.0.1:20998/nacos/v1/ err:all nacos services fetch failed
+--- no_error_log
+failed to fetch nacos registry from all hosts
 
 
 
