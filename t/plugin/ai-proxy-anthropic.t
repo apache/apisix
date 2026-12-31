@@ -2791,3 +2791,182 @@ qr/127\.0\.0\.1:1980 200 [\d.]+ \"\S+\" \S+ \S+ [\d.]+ 30 15 45 true false 0 \S*
 OK
 --- no_error_log
 [error]
+
+
+
+=== TEST 76: streaming - tool_calls without "index" are converted
+--- config
+    location /t {
+        content_by_lua_block {
+            local core = require("apisix.core")
+            local converter = require("apisix.plugins.ai-protocols.converters.anthropic-messages-to-openai-chat")
+
+            local state = { is_first = true }
+            local events = {}
+            local function feed(delta, finish_reason)
+                local out = converter.convert_sse_events({
+                    type = "data",
+                    data = { id = "x", model = "m",
+                             choices = {{ delta = delta, finish_reason = finish_reason }} },
+                }, {}, state)
+                for _, e in ipairs(out or {}) do
+                    table.insert(events, { type = e.type, data = core.json.decode(e.data) })
+                end
+            end
+
+            -- two complete calls, each in one chunk, neither carries an index
+            feed({ tool_calls = {{ id = "call_1",
+                   ["function"] = { name = "f", arguments = '{"a":1}' } }} })
+            feed({ tool_calls = {{ id = "call_2",
+                   ["function"] = { name = "g", arguments = '{"b":2}' } }} })
+            -- a third call split over chunks: the argument-only chunk continues it
+            feed({ tool_calls = {{ id = "call_3",
+                   ["function"] = { name = "h", arguments = '{"c":' } }} })
+            feed({ tool_calls = {{ ["function"] = { arguments = '3}' } }} })
+            feed({}, "tool_calls")
+
+            local starts, args = {}, {}
+            for _, e in ipairs(events) do
+                if e.type == "content_block_start" then
+                    table.insert(starts, e.data.content_block.name .. "@" .. e.data.index)
+                elseif e.type == "content_block_delta" then
+                    args[e.data.index] = (args[e.data.index] or "") .. e.data.delta.partial_json
+                end
+            end
+            ngx.say(table.concat(starts, ","))
+            ngx.say(args[0], args[1], args[2])
+        }
+    }
+--- response_body
+f@0,g@1,h@2
+{"a":1}{"b":2}{"c":3}
+--- no_error_log
+[error]
+
+
+
+=== TEST 77: streaming - index-less tool_calls in Gemini's format, repeated or split id and name
+--- config
+    location /t {
+        content_by_lua_block {
+            local core = require("apisix.core")
+            local converter = require("apisix.plugins.ai-protocols.converters.anthropic-messages-to-openai-chat")
+
+            local function run(frames)
+                local state = { is_first = true }
+                local calls, n = {}, 0
+                local function feed(delta, finish_reason)
+                    local out = converter.convert_sse_events({
+                        type = "data",
+                        data = { id = "x", model = "m",
+                                 choices = {{ delta = delta, finish_reason = finish_reason }} },
+                    }, {}, state)
+                    for _, e in ipairs(out or {}) do
+                        local data = core.json.decode(e.data)
+                        if e.type == "content_block_start" then
+                            n = n + 1
+                            calls[data.index + 1] = { id = data.content_block.id,
+                                                      name = data.content_block.name, args = "" }
+                        elseif e.type == "content_block_delta" then
+                            local call = calls[data.index + 1]
+                            call.args = call.args .. data.delta.partial_json
+                        end
+                    end
+                end
+                for _, frame in ipairs(frames) do
+                    feed({ tool_calls = core.json.decode(frame) })
+                end
+                feed({}, "tool_calls")
+                local out = { n }
+                for _, call in ipairs(calls) do
+                    out[#out + 1] = call.id .. " " .. call.name .. " " .. call.args
+                end
+                ngx.say(table.concat(out, " | "))
+            end
+
+            -- as streamed by gemini-2.5-flash: both calls complete, in one chunk
+            run({
+                [=[[{"function":{"arguments":"{\"url\":\"https://example.com\"}","name":"open_url"},"id":"function-call-14076893379878918689","type":"function"},
+                    {"function":{"arguments":"{\"url\":\"https://example.org\"}","name":"open_url"},"id":"function-call-14076893379878916096","type":"function"}]]=],
+            })
+            -- same id repeated on the argument deltas, with and without the name
+            run({
+                [=[[{"id":"call_1","function":{"name":"f","arguments":"{\"a\":"}}]]=],
+                [=[[{"id":"call_1","function":{"arguments":"1"}}]]=],
+                [=[[{"id":"call_1","function":{"name":"f","arguments":"}"}}]]=],
+            })
+            -- id first, name in a later delta
+            run({
+                [=[[{"id":"call_2"}]]=],
+                [=[[{"function":{"name":"g","arguments":"{\"b\":2}"}}]]=],
+            })
+            -- name first, id in a later delta
+            run({
+                [=[[{"function":{"name":"h"}}]]=],
+                [=[[{"id":"call_3"}]]=],
+                [=[[{"function":{"arguments":"{\"c\":3}"}}]]=],
+            })
+        }
+    }
+--- response_body
+2 | function-call-14076893379878918689 open_url {"url":"https://example.com"} | function-call-14076893379878916096 open_url {"url":"https://example.org"}
+1 | call_1 f {"a":1}
+1 | call_2 g {"b":2}
+1 | call_3 h {"c":3}
+--- no_error_log
+[error]
+
+
+
+=== TEST 78: streaming - a late fragment of an index-less call cannot reach its closed block
+--- config
+    location /t {
+        content_by_lua_block {
+            local core = require("apisix.core")
+            local converter = require("apisix.plugins.ai-protocols.converters.anthropic-messages-to-openai-chat")
+
+            local state = { is_first = true }
+            local order = {}
+            local function feed(delta, finish_reason)
+                local out = converter.convert_sse_events({
+                    type = "data",
+                    data = { id = "x", model = "m",
+                             choices = {{ delta = delta, finish_reason = finish_reason }} },
+                }, {}, state)
+                for _, e in ipairs(out or {}) do
+                    if e.type:find("content_block", 1, true) then
+                        local data = core.json.decode(e.data)
+                        local line = e.type:sub(#"content_block_" + 1) .. " " .. data.index
+                        if data.delta then
+                            line = line .. " " .. data.delta.partial_json
+                        end
+                        table.insert(order, line)
+                    end
+                end
+            end
+
+            -- A, B, then more arguments for A, with its id and then without
+            feed({ tool_calls = {{ id = "call_a",
+                   ["function"] = { name = "f", arguments = '{"a":1}' } }} })
+            feed({ tool_calls = {{ id = "call_b",
+                   ["function"] = { name = "g", arguments = '{"b":' } }} })
+            feed({ tool_calls = {{ id = "call_a",
+                   ["function"] = { arguments = "late" } }} })
+            feed({ tool_calls = {{ ["function"] = { arguments = "later" } }} })
+            feed({ tool_calls = {{ id = "call_b",
+                   ["function"] = { arguments = "2}" } }} })
+            feed({}, "tool_calls")
+
+            ngx.say(table.concat(order, "\n"))
+        }
+    }
+--- response_body
+start 0
+delta 0 {"a":1}
+stop 0
+start 1
+delta 1 {"b":
+delta 1 2}
+stop 1
+--- error_log
+dropping late tool call arguments for a closed content block: call_a
