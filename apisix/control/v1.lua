@@ -566,6 +566,12 @@ return {
         uris = {"/schema"},
         handler = _M.schema,
     },
+    -- /v1/lrucache
+    {
+        methods = {"GET"},
+        uris = {"/lrucache"},
+        handler = require("apisix.control.lrucache"),
+    },
     -- /v1/healthcheck
     {
         methods = {"GET"},
