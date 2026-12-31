@@ -84,6 +84,8 @@ The `ai-rate-limiting` Plugin enforces token-based rate limiting for requests se
 | rules.key | string | True | | | The key to count requests by. If the configured key does not exist, the rule will not be executed. The `key` is interpreted as a combination of variables. All variables should be prefixed by dollar signs (`$`). For example, `$http_custom_a $http_custom_b`. |
 | rules.header_prefix | string | False | | | Prefix for rate limiting response headers. When configured, the prefix is inserted after `X-AI-` in the header name. For example, with `header_prefix` set to `test`, the headers become `X-AI-Test-RateLimit-Limit`, `X-AI-Test-RateLimit-Remaining`, and `X-AI-Test-RateLimit-Reset`. When not configured, the index of the rule in the rules array is used as the prefix. For example, headers for the first rule will be `X-AI-1-RateLimit-Limit`, `X-AI-1-RateLimit-Remaining`, and `X-AI-1-RateLimit-Reset`. |
 
+One `cost_expr` applies to all models in a plugin configuration. To charge different prices per model, use separate Routes with their own expressions. Each Route has its own counter.
+
 ## Examples
 
 The examples below demonstrate how you can configure `ai-rate-limiting` for different scenarios.
@@ -647,13 +649,11 @@ You should receive a response similar to the following:
 
 If `deepseek-instance-1` instance rate limiting quota of 100 tokens has been consumed in a 30-second window, the additional requests will all be forwarded to `deepseek-instance-2`, which is not rate limited.
 
-### Apply the Same Quota to All Instances
+### Share One Quota Across Instances
 
-The following example configures a shared token quota across all LLM upstream instances in `ai-rate-limiting`. The top-level `limit` and `time_window` use a shared counter. To give instances separate quotas, configure `instances` instead.
+To share one quota between the OpenAI and DeepSeek instances on a Route, set the rule key to `$route_id`. Both instances resolve the same key. With only a top-level `limit` and `time_window`, differently named instances have separate counters. Use `instances` to set different limits or time windows per instance.
 
-For demonstration and easier differentiation, you will be configuring one OpenAI instance and one DeepSeek instance as the upstream LLM services.
-
-Create a Route which applies a rate limiting quota of 100 total tokens shared by both instances within a 60-second window, and update with your LLM providers, models, API keys, and endpoints, if applicable:
+The following Route gives both instances a combined quota of 100 tokens every 60 seconds. Substitute your models and credentials. The default `local` policy keeps counters on each APISIX node, so send the test requests to the same node.
 
 <Tabs groupId="api">
 <TabItem value="admin-api" label="Admin API">
@@ -671,7 +671,7 @@ curl "http://127.0.0.1:9180/apisix/admin/routes" -X PUT \
           {
             "name": "openai-instance",
             "provider": "openai",
-            "weight": 0,
+            "weight": 1,
             "auth": {
               "header": {
                 "Authorization": "Bearer '"$OPENAI_API_KEY"'"
@@ -684,7 +684,7 @@ curl "http://127.0.0.1:9180/apisix/admin/routes" -X PUT \
           {
             "name": "deepseek-instance",
             "provider": "deepseek",
-            "weight": 0,
+            "weight": 1,
             "auth": {
               "header": {
                 "Authorization": "Bearer '"$DEEPSEEK_API_KEY"'"
@@ -697,8 +697,13 @@ curl "http://127.0.0.1:9180/apisix/admin/routes" -X PUT \
         ]
       },
       "ai-rate-limiting": {
-        "limit": 100,
-        "time_window": 60,
+        "rules": [
+          {
+            "key": "$route_id",
+            "count": 100,
+            "time_window": 60
+          }
+        ],
         "rejected_code": 429,
         "limit_strategy": "total_tokens"
       }
@@ -723,7 +728,7 @@ services:
             instances:
               - name: openai-instance
                 provider: openai
-                weight: 0
+                weight: 1
                 auth:
                   header:
                     Authorization: "Bearer ${OPENAI_API_KEY}"
@@ -731,15 +736,17 @@ services:
                   model: gpt-4
               - name: deepseek-instance
                 provider: deepseek
-                weight: 0
+                weight: 1
                 auth:
                   header:
                     Authorization: "Bearer ${DEEPSEEK_API_KEY}"
                 options:
                   model: deepseek-chat
           ai-rate-limiting:
-            limit: 100
-            time_window: 60
+            rules:
+              - key: '$route_id'
+                count: 100
+                time_window: 60
             rejected_code: 429
             limit_strategy: total_tokens
 ```
@@ -769,7 +776,7 @@ spec:
         instances:
           - name: openai-instance
             provider: openai
-            weight: 0
+            weight: 1
             auth:
               header:
                 Authorization: "Bearer your-api-key"
@@ -777,7 +784,7 @@ spec:
               model: gpt-4
           - name: deepseek-instance
             provider: deepseek
-            weight: 0
+            weight: 1
             auth:
               header:
                 Authorization: "Bearer your-api-key"
@@ -785,8 +792,10 @@ spec:
               model: deepseek-chat
     - name: ai-rate-limiting
       config:
-        limit: 100
-        time_window: 60
+        rules:
+          - key: '$route_id'
+            count: 100
+            time_window: 60
         rejected_code: 429
         limit_strategy: total_tokens
 ---
@@ -837,7 +846,7 @@ spec:
             instances:
               - name: openai-instance
                 provider: openai
-                weight: 0
+                weight: 1
                 auth:
                   header:
                     Authorization: "Bearer your-api-key"
@@ -845,7 +854,7 @@ spec:
                   model: gpt-4
               - name: deepseek-instance
                 provider: deepseek
-                weight: 0
+                weight: 1
                 auth:
                   header:
                     Authorization: "Bearer your-api-key"
@@ -854,8 +863,10 @@ spec:
         - name: ai-rate-limiting
           enable: true
           config:
-            limit: 100
-            time_window: 60
+            rules:
+              - key: '$route_id'
+                count: 100
+                time_window: 60
             rejected_code: 429
             limit_strategy: total_tokens
 ```
@@ -938,14 +949,14 @@ curl -i "http://127.0.0.1:9080/anything" -X POST \
   }'
 ```
 
-You should receive an `HTTP/1.1 429 Too Many Requests` response. The quota headers use the name of the selected instance, but the remaining quota is shared. For example, if `openai-instance` is selected:
+You should receive an `HTTP/1.1 429 Too Many Requests` response. The `1` in the quota headers identifies the first rule, regardless of which instance handles the request.
 
 ```text
-X-AI-RateLimit-Limit-openai-instance: 100
-X-AI-RateLimit-Remaining-openai-instance: 0
+X-AI-1-RateLimit-Limit: 100
+X-AI-1-RateLimit-Remaining: 0
 ```
 
-The reset header reports the remaining time until the window resets. Selecting `deepseek-instance` does not provide a new quota.
+The `X-AI-1-RateLimit-Reset` header reports the remaining time until the window resets. Selecting `deepseek-instance` does not provide a new quota.
 
 ### Configure Instance Priority and Rate Limiting
 
