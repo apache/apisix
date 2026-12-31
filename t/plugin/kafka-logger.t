@@ -999,3 +999,70 @@ done
 --- timeout: 10
 --- response_body
 message timestamp is stored
+
+
+
+=== TEST 30: return error cleanly when kafka producer creation fails
+--- config
+    location /t {
+        content_by_lua_block {
+            local producer = require("resty.kafka.producer")
+            local plugin = require("apisix.plugins.kafka-logger")
+            local orig_new = producer.new
+            producer.new = function()
+                return nil, "mocked producer error"
+            end
+
+            local conf = {
+                brokers = {
+                    {
+                        host = "127.0.0.1",
+                        port = 9092,
+                    },
+                },
+                kafka_topic = "test",
+                timeout = 1,
+                producer_type = "sync",
+                required_acks = 1,
+                producer_batch_num = 1,
+                producer_batch_size = 1,
+                producer_max_buffering = 1,
+                producer_time_linger = 1,
+                meta_refresh_interval = 1,
+                batch_max_size = 1,
+                inactive_timeout = 1,
+                log_format = {
+                    host = "$host",
+                },
+            }
+
+            local ctx = {
+                conf_type = "route",
+                conf_id = "kafka-logger-nil-prod-test",
+                conf_version = 1,
+                var = {
+                    host = "127.0.0.1",
+                    remote_addr = "127.0.0.1",
+                    uri = "/t",
+                    request_uri = "/t",
+                    scheme = "http",
+                    request_method = "GET",
+                    status = 200,
+                },
+            }
+
+            local ok, res, err = pcall(plugin.log, conf, ctx)
+            producer.new = orig_new
+
+            if not ok then
+                error(res)
+            end
+            ngx.say("res: ", tostring(res))
+            ngx.say("err: ", tostring(err))
+        }
+    }
+--- response_body
+res: nil
+err: failed to identify the broker specified: mocked producer error
+--- no_error_log
+attempt to index local 'prod'
