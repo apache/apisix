@@ -267,6 +267,8 @@ function _M.header_filter(conf, ctx)
         if not ctx.body_transformer_conf then
             conf = core.table.deepcopy(conf)
             ctx.body_transformer_conf = conf
+        else
+            conf = ctx.body_transformer_conf
         end
         set_input_format(conf, "response", ngx.header.content_type)
         core.response.clear_header_as_body_modified()
