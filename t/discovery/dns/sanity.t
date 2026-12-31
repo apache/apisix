@@ -461,3 +461,57 @@ qr/upstream nodes: \{[^}]+\}/
 qr/upstream nodes: \{("127.0.0.1:1980":1,"127.0.0.2:1980":1|"127.0.0.2:1980":1,"127.0.0.1:1980":1)\}/
 --- response_body
 hello world
+
+
+
+=== TEST 21: apisix.dns_resolver_valid overrides the record TTL
+--- log_level: debug
+--- yaml_config
+apisix:
+    node_listen: 1984
+    enable_admin: false
+    dns_resolver_valid: 1
+deployment:
+    role: data_plane
+    role_data_plane:
+        config_provider: yaml
+discovery:                        # service discovery center
+    dns:
+        servers:
+            - "127.0.0.1:1053"
+--- apisix_yaml
+upstreams:
+    - service_name: "ttl.test.local:1980"
+      discovery_type: dns
+      type: roundrobin
+      id: 1
+--- config
+    location /t {
+        content_by_lua_block {
+            local http = require("resty.http")
+            local uri = "http://127.0.0.1:" .. ngx.var.server_port .. "/hello"
+            for _ = 1, 2 do
+                local res, err = http.new():request_uri(uri)
+                if not res then
+                    ngx.say(err)
+                    return
+                end
+                ngx.print(res.body)
+
+                -- the record has a TTL of 300 seconds, so only dns_resolver_valid
+                -- makes the cached answer expire before the second request
+                ngx.sleep(1.5)
+            end
+        }
+    }
+--- request
+GET /t
+--- response_body
+hello world
+hello world
+--- grep_error_log eval
+qr/connect to 127.0.0.1:1053/
+--- grep_error_log_out
+connect to 127.0.0.1:1053
+connect to 127.0.0.1:1053
+connect to 127.0.0.1:1053
