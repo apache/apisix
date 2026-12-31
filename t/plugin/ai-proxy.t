@@ -1325,3 +1325,354 @@ POST /anything
 --- response_body_like: upstream boom
 --- response_headers
 Content-Type: application/json
+
+
+
+=== TEST 40: construct_forward_headers strips transfer-encoding (body is not chunked)
+--- config
+    location /t {
+        content_by_lua_block {
+            local http = require("apisix.plugins.ai-transport.http")
+            local ext_headers = {
+                authorization = "Bearer x",
+                ["Transfer-Encoding"] = "chunked",
+            }
+            local client_headers = {
+                Host = "client.example",
+                ["Content-Length"] = "12",
+                ["Transfer-Encoding"] = {"gzip", "chunked"},
+                ["Accept-Encoding"] = "gzip",
+                ["X-Request-Id"] = "abc",
+            }
+            local headers = http.construct_forward_headers(ext_headers, client_headers)
+            for k in pairs(headers) do
+                local lower = k:lower()
+                if lower == "host" or lower == "content-length"
+                   or lower == "transfer-encoding" or lower == "accept-encoding" then
+                    ngx.say("blacklist leak: ", k)
+                    return
+                end
+            end
+            if client_headers["Transfer-Encoding"] == nil
+               or ext_headers["Transfer-Encoding"] ~= "chunked" then
+                ngx.say("input mutated")
+                return
+            end
+            if headers["authorization"] ~= "Bearer x" then
+                ngx.say("auth missing")
+                return
+            end
+            if headers["x-request-id"] ~= "abc" then
+                ngx.say("x-request-id missing")
+                return
+            end
+            if headers["content-type"] ~= "application/json" then
+                ngx.say("content-type wrong")
+                return
+            end
+            ngx.say("passed")
+        }
+    }
+--- response_body
+passed
+
+
+
+=== TEST 41: set routes for chunked request forwarding (shaped and raw body paths)
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+            local routes = {
+                {
+                    path = "/apisix/admin/routes/chunked_shaped",
+                    body = [[{
+                        "uri": "/chunked-shaped",
+                        "plugins": {
+                            "ai-proxy": {
+                                "provider": "openai-compatible",
+                                "auth": {
+                                    "header": {
+                                        "Authorization": "Bearer token"
+                                    }
+                                },
+                                "options": {
+                                    "model": "custom"
+                                },
+                                "override": {
+                                    "endpoint": "http://127.0.0.1:6737/v1/chat/completions"
+                                },
+                                "ssl_verify": false
+                            }
+                        }
+                    }]],
+                },
+                {
+                    path = "/apisix/admin/routes/chunked_raw",
+                    body = [[{
+                        "uri": "/chunked-raw",
+                        "plugins": {
+                            "ai-proxy": {
+                                "provider": "openai-compatible",
+                                "auth": {
+                                    "header": {
+                                        "Authorization": "Bearer token"
+                                    }
+                                },
+                                "override": {
+                                    "endpoint": "http://127.0.0.1:6737/v1/chat/completions"
+                                },
+                                "ssl_verify": false
+                            }
+                        }
+                    }]],
+                },
+            }
+
+            for _, r in ipairs(routes) do
+                local code, body = t(r.path, ngx.HTTP_PUT, r.body)
+                if code >= 300 then
+                    ngx.status = code
+                    ngx.say(body)
+                    return
+                end
+            end
+            ngx.say("passed")
+        }
+    }
+--- response_body
+passed
+
+
+
+=== TEST 42: chunked client requests (shaped and raw body) reach upstream with consistent framing
+--- http_config
+    server {
+        server_name chunked_check;
+        listen 6737;
+        default_type 'application/json';
+        location / {
+            content_by_lua_block {
+                local json = require("cjson.safe")
+                ngx.req.read_body()
+                local body = ngx.req.get_body_data() or ""
+                local headers = ngx.req.get_headers()
+                local decoded = json.decode(body) or {}
+                local msg = decoded.messages and decoded.messages[1] or {}
+                local leaked = {}
+                for _, name in ipairs({"connection", "keep-alive", "proxy-connection", "te",
+                                       "trailer", "upgrade", "http2-settings", "expect"}) do
+                    -- "Connection: keep-alive" is what the HTTP client itself may send
+                    if headers[name] and not (name == "connection"
+                                              and headers[name] == "keep-alive") then
+                        table.insert(leaked, name .. "=" .. tostring(headers[name]))
+                    end
+                end
+                ngx.say(json.encode({
+                    te = tostring(headers["transfer-encoding"] or "none"),
+                    cl_type = type(headers["content-length"]),
+                    cl_match = tonumber(headers["content-length"]) == #body,
+                    model = tostring(decoded.model),
+                    role = tostring(msg.role),
+                    content = tostring(msg.content),
+                    raw = body,
+                    app = tostring(headers["x-app-header"]),
+                    proxy_auth = tostring(headers["proxy-authorization"]),
+                    leaked = #leaked == 0 and "none" or table.concat(leaked, ","),
+                }))
+            }
+        }
+    }
+--- config
+    location /t {
+        content_by_lua_block {
+            local json = require("cjson.safe")
+            local cases = {
+                {
+                    uri = "/chunked-shaped",
+                    body = [[{"messages":[{"role":"user","content":"What is 1+1?"}]}]],
+                    check_raw = false,
+                },
+                {
+                    uri = "/chunked-raw",
+                    body = [[{ "model": "custom", "messages": [ { "role": "user", "content": "What is 1+1?" } ] }]],
+                    check_raw = true,
+                },
+            }
+
+            for _, tc in ipairs(cases) do
+                local sock = ngx.socket.tcp()
+                sock:settimeout(5000)
+                local ok, err = sock:connect("127.0.0.1", 1984)
+                if not ok then
+                    ngx.say("connect: ", err)
+                    return
+                end
+                local half = math.floor(#tc.body / 2)
+                local req = "POST " .. tc.uri .. " HTTP/1.1\r\n"
+                    .. "Host: 127.0.0.1\r\n"
+                    .. "Content-Type: application/json\r\n"
+                    .. "X-App-Header: keep-me\r\n"
+                    .. "Transfer-Encoding: chunked\r\n"
+                    .. "Proxy-Authorization: Basic Zm9vOmJhcg==\r\n"
+                    .. "Keep-Alive: timeout=5\r\n"
+                    .. "Proxy-Connection: keep-alive\r\n"
+                    .. "TE: trailers\r\n"
+                    .. "Trailer: X-Checksum\r\n"
+                    .. "Upgrade: h2c\r\n"
+                    .. "HTTP2-Settings: AAMAAABkAAQAAP__\r\n"
+                    .. "Expect: 100-continue\r\n"
+                    .. "Connection: close, TE, Upgrade, HTTP2-Settings\r\n\r\n"
+                    .. string.format("%x\r\n", half) .. tc.body:sub(1, half) .. "\r\n"
+                    .. string.format("%x\r\n", #tc.body - half) .. tc.body:sub(half + 1) .. "\r\n"
+                    .. "0\r\n\r\n"
+                local bytes, err = sock:send(req)
+                if not bytes then
+                    ngx.say("send: ", err)
+                    return
+                end
+                local resp, err = sock:receive("*a")
+                sock:close()
+                if not resp then
+                    ngx.say("receive: ", err)
+                    return
+                end
+                resp = resp:gsub("^HTTP/1%.1 100 Continue\r\n\r\n", "")
+                local status = resp:match("^HTTP/1%.1 (%d+)")
+                local body_part = resp:match("\r\n\r\n(.*)$") or ""
+                local resp_json = body_part:match("(%b{})")
+                local data = resp_json and json.decode(resp_json) or {}
+                ngx.say(string.format("%s status=%s te=%s cl_single=%s cl_match=%s model=%s role=%s content=%s raw_match=%s app=%s proxy_auth=%s leaked=%s",
+                    tc.uri, tostring(status), tostring(data.te),
+                    tostring(data.cl_type == "string"), tostring(data.cl_match),
+                    tostring(data.model), tostring(data.role), tostring(data.content),
+                    tostring(not tc.check_raw or data.raw == tc.body), tostring(data.app),
+                    tostring(data.proxy_auth), tostring(data.leaked)))
+            end
+        }
+    }
+--- response_body
+/chunked-shaped status=200 te=none cl_single=true cl_match=true model=custom role=user content=What is 1+1? raw_match=true app=keep-me proxy_auth=Basic Zm9vOmJhcg== leaked=none
+/chunked-raw status=200 te=none cl_single=true cl_match=true model=custom role=user content=What is 1+1? raw_match=true app=keep-me proxy_auth=Basic Zm9vOmJhcg== leaked=none
+
+
+
+=== TEST 43: same chunked requests through the lua-resty-http client
+--- extra_yaml_config
+plugin_attr:
+    ai-proxy:
+        http_client: lua-resty-http
+--- http_config
+    server {
+        server_name chunked_check;
+        listen 6737;
+        default_type 'application/json';
+        location / {
+            content_by_lua_block {
+                local json = require("cjson.safe")
+                ngx.req.read_body()
+                local body = ngx.req.get_body_data() or ""
+                local headers = ngx.req.get_headers()
+                local decoded = json.decode(body) or {}
+                local msg = decoded.messages and decoded.messages[1] or {}
+                local leaked = {}
+                for _, name in ipairs({"connection", "keep-alive", "proxy-connection", "te",
+                                       "trailer", "upgrade", "http2-settings", "expect"}) do
+                    -- "Connection: keep-alive" is what the HTTP client itself may send
+                    if headers[name] and not (name == "connection"
+                                              and headers[name] == "keep-alive") then
+                        table.insert(leaked, name .. "=" .. tostring(headers[name]))
+                    end
+                end
+                ngx.say(json.encode({
+                    te = tostring(headers["transfer-encoding"] or "none"),
+                    cl_type = type(headers["content-length"]),
+                    cl_match = tonumber(headers["content-length"]) == #body,
+                    ua_resty = tostring(headers["user-agent"] or ""):find("lua-resty-http", 1, true) ~= nil,
+                    model = tostring(decoded.model),
+                    role = tostring(msg.role),
+                    content = tostring(msg.content),
+                    raw = body,
+                    app = tostring(headers["x-app-header"]),
+                    proxy_auth = tostring(headers["proxy-authorization"]),
+                    leaked = #leaked == 0 and "none" or table.concat(leaked, ","),
+                }))
+            }
+        }
+    }
+--- config
+    location /t {
+        content_by_lua_block {
+            local json = require("cjson.safe")
+            local cases = {
+                {
+                    uri = "/chunked-shaped",
+                    body = [[{"messages":[{"role":"user","content":"What is 1+1?"}]}]],
+                    check_raw = false,
+                },
+                {
+                    uri = "/chunked-raw",
+                    body = [[{ "model": "custom", "messages": [ { "role": "user", "content": "What is 1+1?" } ] }]],
+                    check_raw = true,
+                },
+            }
+
+            for _, tc in ipairs(cases) do
+                local sock = ngx.socket.tcp()
+                sock:settimeout(5000)
+                local ok, err = sock:connect("127.0.0.1", 1984)
+                if not ok then
+                    ngx.say("connect: ", err)
+                    return
+                end
+                local half = math.floor(#tc.body / 2)
+                local req = "POST " .. tc.uri .. " HTTP/1.1\r\n"
+                    .. "Host: 127.0.0.1\r\n"
+                    .. "Content-Type: application/json\r\n"
+                    .. "X-App-Header: keep-me\r\n"
+                    .. "Transfer-Encoding: chunked\r\n"
+                    .. "Proxy-Authorization: Basic Zm9vOmJhcg==\r\n"
+                    .. "Keep-Alive: timeout=5\r\n"
+                    .. "Proxy-Connection: keep-alive\r\n"
+                    .. "TE: trailers\r\n"
+                    .. "Trailer: X-Checksum\r\n"
+                    .. "Upgrade: h2c\r\n"
+                    .. "HTTP2-Settings: AAMAAABkAAQAAP__\r\n"
+                    .. "Expect: 100-continue\r\n"
+                    .. "Connection: close, TE, Upgrade, HTTP2-Settings\r\n\r\n"
+                    .. string.format("%x\r\n", half) .. tc.body:sub(1, half) .. "\r\n"
+                    .. string.format("%x\r\n", #tc.body - half) .. tc.body:sub(half + 1) .. "\r\n"
+                    .. "0\r\n\r\n"
+                local bytes, err = sock:send(req)
+                if not bytes then
+                    ngx.say("send: ", err)
+                    return
+                end
+                local resp, err = sock:receive("*a")
+                sock:close()
+                if not resp then
+                    ngx.say("receive: ", err)
+                    return
+                end
+                resp = resp:gsub("^HTTP/1%.1 100 Continue\r\n\r\n", "")
+                local status = resp:match("^HTTP/1%.1 (%d+)")
+                local body_part = resp:match("\r\n\r\n(.*)$") or ""
+                local resp_json = body_part:match("(%b{})")
+                local data = resp_json and json.decode(resp_json) or {}
+                ngx.say(string.format("%s status=%s te=%s cl_single=%s cl_match=%s ua_resty=%s model=%s role=%s content=%s raw_match=%s app=%s proxy_auth=%s leaked=%s",
+                    tc.uri, tostring(status), tostring(data.te),
+                    tostring(data.cl_type == "string"), tostring(data.cl_match),
+                    tostring(data.ua_resty),
+                    tostring(data.model), tostring(data.role), tostring(data.content),
+                    tostring(not tc.check_raw or data.raw == tc.body), tostring(data.app),
+                    tostring(data.proxy_auth), tostring(data.leaked)))
+            end
+
+            local t = require("lib.test_admin").test
+            t("/apisix/admin/routes/chunked_shaped", ngx.HTTP_DELETE)
+            t("/apisix/admin/routes/chunked_raw", ngx.HTTP_DELETE)
+        }
+    }
+--- response_body
+/chunked-shaped status=200 te=none cl_single=true cl_match=true ua_resty=true model=custom role=user content=What is 1+1? raw_match=true app=keep-me proxy_auth=Basic Zm9vOmJhcg== leaked=none
+/chunked-raw status=200 te=none cl_single=true cl_match=true ua_resty=true model=custom role=user content=What is 1+1? raw_match=true app=keep-me proxy_auth=Basic Zm9vOmJhcg== leaked=none

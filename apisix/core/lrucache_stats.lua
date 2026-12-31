@@ -188,6 +188,16 @@ function _M.get(getter)
 end
 
 
+-- The stale refresh ownership check reads the stored value without
+-- touching the LRU queue. Monitored caches store accounting nodes.
+function _M.unwrap(cache, value)
+    if value and caches[cache] then
+        return value.value
+    end
+    return value
+end
+
+
 function _M.refresh(cache)
     local stats = caches[cache]
     if stats then

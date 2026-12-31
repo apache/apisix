@@ -21,6 +21,8 @@ local ngx       = ngx
 local ipairs    = ipairs
 local pairs     = pairs
 local tonumber  = tonumber
+local tostring  = tostring
+local type      = type
 local str_find  = core.string.find
 local str_lower = string.lower
 
@@ -46,6 +48,7 @@ local schema = {
 
 local default_max_body_size = 1024 * 1024 -- 1MiB
 local default_max_pipeline_items = 1000
+local default_max_request_header_size_total = 64 * 1024 * 1024 -- 64MiB
 local default_max_response_body_size = 1024 * 1024 -- 1MiB
 local default_max_response_body_size_total = 10 * 1024 * 1024 -- 10MiB
 local response_body_chunk_size = 8192
@@ -63,6 +66,13 @@ local metadata_schema = {
             type = "integer",
             exclusiveMinimum = 0,
             default = default_max_pipeline_items,
+        },
+        max_request_header_size_total = {
+            description = "max total size in bytes of the headers and query strings " ..
+                          "of all requests in a pipeline",
+            type = "integer",
+            exclusiveMinimum = 0,
+            default = default_max_request_header_size_total,
         },
         max_response_body_size = {
             description = "max response body size in bytes for each pipeline request",
@@ -191,6 +201,16 @@ local function ensure_header_lowercase(data)
 end
 
 
+local function remove_framing_headers(headers)
+    -- Let the HTTP client frame each request using its own body.
+    headers["content-length"] = nil
+    headers["transfer-encoding"] = nil
+
+    -- Pipeline items send their bodies without a 100-continue handshake.
+    headers["expect"] = nil
+end
+
+
 local function set_common_header(data)
     local local_conf = core.config.local_conf()
     local real_ip_hdr = core.table.try_read_attr(local_conf, "nginx_config", "http",
@@ -198,52 +218,104 @@ local function set_common_header(data)
     -- we don't need to handle '_' to '-' as Nginx won't treat 'X_REAL_IP' as 'X-Real-IP'
     real_ip_hdr = str_lower(real_ip_hdr)
 
+    -- Keep a single copy of the common headers instead of adding them to every request.
+    -- send_pipeline() applies them to each request when it sends that request.
     local outer_headers = core.request.headers(nil)
+    if outer_headers then
+        for k, v in pairs(outer_headers) do
+            local is_content_header = str_find(k, "content-") == 1
+            -- skip header start with "content-"
+            if not data.headers[k] and not is_content_header then
+                data.headers[k] = v
+            end
+        end
+    end
+    remove_framing_headers(data.headers)
+
     for i,req in ipairs(data.pipeline) do
-        for k, v in pairs(data.headers) do
-            if not req.headers[k] then
-                req.headers[k] = v
-            end
-        end
-
-        if outer_headers then
-            for k, v in pairs(outer_headers) do
-                local is_content_header = str_find(k, "content-") == 1
-                -- skip header start with "content-"
-                if not req.headers[k] and not is_content_header then
-                    req.headers[k] = v
-                end
-            end
-        end
-
         req.headers[real_ip_hdr] = core.request.get_remote_client_ip()
-
-        -- Let the HTTP client frame each request using its own body.
-        req.headers["content-length"] = nil
-        req.headers["transfer-encoding"] = nil
-
-        -- Pipeline items send their bodies without a 100-continue handshake.
-        req.headers["expect"] = nil
+        remove_framing_headers(req.headers)
     end
 end
 
 
-local function set_common_query(data)
-    if not data.query then
-        return
+-- Size of a header or query parameter: its name, its value and 4 bytes for the separators.
+-- A value with several elements is sent as one entry per element.
+local function entry_size(name, value)
+    if type(value) ~= "table" then
+        return #name + #tostring(value) + 4
     end
 
-    for i,req in ipairs(data.pipeline) do
-        if not req.query then
-            req.query = data.query
-        else
-            for k, v in pairs(data.query) do
-                if not req.query[k] then
-                    req.query[k] = v
-                end
+    local size = 0
+    for _, v in pairs(value) do
+        size = size + #name + #tostring(v) + 4
+    end
+    return size
+end
+
+
+-- Total size of the headers or query parameters that the pipeline requests end up with
+-- once the common ones are applied. It takes time linear in the size of the batch request,
+-- not in the size of the result.
+local function merged_size(common, pipeline, field)
+    local common_sizes = {}
+    local common_total = 0
+    for name, value in pairs(common or {}) do
+        local size = entry_size(name, value)
+        common_sizes[name] = size
+        common_total = common_total + size
+    end
+
+    local total = common_total * #pipeline
+    for _, req in ipairs(pipeline) do
+        for name, value in pairs(req[field] or {}) do
+            if value or not common_sizes[name] then
+                total = total + entry_size(name, value) - (common_sizes[name] or 0)
             end
         end
     end
+    return total
+end
+
+
+-- The entries that a pipeline request sets itself take precedence over the common ones.
+local function apply_common(common, own)
+    if not common then
+        return own
+    end
+
+    if not own then
+        return common
+    end
+
+    local merged = core.table.clone(common)
+    for k, v in pairs(own) do
+        if v or not merged[k] then
+            merged[k] = v
+        end
+    end
+    return merged
+end
+
+
+-- Do not use httpc:request_pipeline() here. It copies all the requests before it sends the
+-- first one, and keeps the headers of each of them until the last response is read, so the
+-- memory it needs is the size of the common headers times the number of requests.
+local function send_pipeline(httpc, data)
+    for _, req in ipairs(data.pipeline) do
+        local ok, err = httpc:send_request({
+            version = req.version,
+            method = req.method,
+            path = req.path,
+            query = apply_common(data.query, req.query),
+            headers = apply_common(data.headers, req.headers),
+            body = req.body,
+        })
+        if not ok then
+            return nil, err
+        end
+    end
+    return true
 end
 
 
@@ -314,11 +386,14 @@ local function batch_requests(ctx)
 
     local max_body_size
     local max_pipeline_items
+    local max_request_header_size_total
     local max_response_body_size
     local max_response_body_size_total
     if metadata then
         max_body_size = metadata.value.max_body_size
         max_pipeline_items = metadata.value.max_pipeline_items or default_max_pipeline_items
+        max_request_header_size_total = metadata.value.max_request_header_size_total or
+                                        default_max_request_header_size_total
         max_response_body_size = metadata.value.max_response_body_size or
                                  default_max_response_body_size
         max_response_body_size_total = metadata.value.max_response_body_size_total or
@@ -326,6 +401,7 @@ local function batch_requests(ctx)
     else
         max_body_size = default_max_body_size
         max_pipeline_items = default_max_pipeline_items
+        max_request_header_size_total = default_max_request_header_size_total
         max_response_body_size = default_max_response_body_size
         max_response_body_size_total = default_max_response_body_size_total
     end
@@ -361,6 +437,18 @@ local function batch_requests(ctx)
         }
     end
 
+    ensure_header_lowercase(data)
+    set_common_header(data)
+
+    local request_header_size_total = merged_size(data.headers, data.pipeline, "headers") +
+                                      merged_size(data.query, data.pipeline, "query")
+    if request_header_size_total > max_request_header_size_total then
+        return 400, {
+            error_msg = "headers and query strings of pipeline requests exceed " ..
+                        "max_request_header_size_total"
+        }
+    end
+
     local httpc = http.new()
     httpc:set_timeout(data.timeout)
     local ok, err = httpc:connect("127.0.0.1", ngx.var.server_port)
@@ -368,19 +456,17 @@ local function batch_requests(ctx)
         return 500, {error_msg = "connect to apisix failed: " .. err}
     end
 
-    ensure_header_lowercase(data)
-    set_common_header(data)
-    set_common_query(data)
-
-    local responses, err = httpc:request_pipeline(data.pipeline)
-    if not responses then
+    ok, err = send_pipeline(httpc, data)
+    if not ok then
         return 400, {error_msg = "request failed: " .. err}
     end
 
     local aggregated_resp = {}
     local response_body_size_total = 0
-    for i, resp in ipairs(responses) do
-        if not resp.status then
+    for i, req in ipairs(data.pipeline) do
+        local resp, err = httpc:read_response(req)
+        if not resp then
+            core.log.error("failed to read response of pipeline request ", i, ": ", err)
             core.table.insert(aggregated_resp, {
                 status = 504,
                 reason = "upstream timeout"

@@ -242,7 +242,8 @@ function _M.before_proxy(conf, ctx, on_error)
             -- Catch-all: proxy to the original request URI path
             converter = nil
             target_proto = "passthrough"
-            target_path = ctx.var.uri
+            -- $uri is decoded, encode it again for the request line
+            target_path = core.utils.uri_safe_encode(ctx.var.uri)
         else
             -- Find a converter to bridge the gap
             local conv, target_protocol = protocols.find_converter(client_protocol, caps)
@@ -495,8 +496,7 @@ function _M.before_proxy(conf, ctx, on_error)
             return code, body
         end
 
-        exporter.inc_llm_active_connections(ctx)
-        ctx.llm_active_connections_tracked = true
+        ctx.llm_active_connections_tracked = exporter.inc_llm_active_connections(ctx)
         local ok, code_or_err, body = pcall(do_request)
         if not ok then
             core.log.error("failed to send request to AI service: ", code_or_err)

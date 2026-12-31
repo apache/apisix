@@ -68,8 +68,8 @@ import TabItem from '@theme/TabItem';
 | redis_cluster_ssl | boolean | 否 | false | | 如果为 true，则在 `policy` 为 `redis-cluster` 时使用 SSL 连接到 Redis 集群。|
 | redis_cluster_ssl_verify | boolean | 否 | false | | 如果为 true，则在 `policy` 为 `redis-cluster` 时验证服务器 SSL 证书。|
 | rules | array[object] | 否 | | | 按顺序应用的速率限制规则数组。从 APISIX 3.16.0 起可用。你应配置以下参数集之一，但不能同时配置两者：`conn`、`burst`、`default_conn_delay`、`key` 或 `rules`、`default_conn_delay`。|
-| rules.conn | integer 或 string | 是 | | > 0 或 [lua-resty-expr](https://github.com/api7/lua-resty-expr) | 允许的最大并发请求数。超过配置的限制且低于 `conn + burst` 的请求将被延迟。该参数也支持 string 数据类型，并允许使用以美元符号（`$`）为前缀的内置变量。|
-| rules.burst | integer 或 string | 是 | | >= 0 或 [lua-resty-expr](https://github.com/api7/lua-resty-expr) | 允许延迟的过多并发请求数。超过 `conn + burst` 的请求将被立即拒绝。该参数也支持 string 数据类型，并允许使用以美元符号（`$`）为前缀的内置变量。|
+| rules.conn | integer 或 string | 是 | | > 0 或 [lua-resty-expr](https://github.com/api7/lua-resty-expr) | 允许的最大并发请求数。超过配置的限制且低于 `conn + burst` 的请求将被延迟。该参数也支持 string 数据类型，并允许使用以美元符号（`$`）为前缀的内置变量。如果该值无法解析为正整数，APISIX 返回 `500 Internal Server Error`；当 `allow_degradation` 为 `true` 时，仅跳过该规则。|
+| rules.burst | integer 或 string | 是 | | >= 0 或 [lua-resty-expr](https://github.com/api7/lua-resty-expr) | 允许延迟的过多并发请求数。超过 `conn + burst` 的请求将被立即拒绝。该参数也支持 string 数据类型，并允许使用以美元符号（`$`）为前缀的内置变量。如果该值无法解析为非负整数，APISIX 返回 `500 Internal Server Error`；当 `allow_degradation` 为 `true` 时，仅跳过该规则。|
 | rules.key | string | 是 | | | 用于计数请求的键。如果配置的键不存在，则不会执行该规则。`key` 被解释为变量的组合。所有变量都应以美元符号（`$`）为前缀。|
 
 注意：schema 中还定义了 `encrypt_fields = {"redis_password"}`，这意味着该字段将会被加密存储在 etcd 中。具体参考[加密存储字段](../plugin-develop.md#加密存储字段)。

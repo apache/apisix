@@ -165,10 +165,11 @@ passed
 --- request
 GET /apisix/prometheus/metrics
 --- response_body eval
-qr/apisix_redis_commands_latency_seconds_bucket\{route="1",command="hmget",le="0.5"\} 1/ and
-qr/apisix_redis_commands_latency_seconds_bucket\{route="1",command="hmset",le="0.1"\} 1/ and
-qr/apisix_redis_commands_total\{route="1",command="hmget"\} 1
-apisix_redis_commands_total\{route="1",command="hmset"\} 1/
+qr/\A
+   (?=.*^apisix_redis_commands_latency_seconds_bucket\{route="1",command="hmget",le="0\.5"\}[ ]1$)
+   (?=.*^apisix_redis_commands_latency_seconds_bucket\{route="1",command="hmset",le="0\.1"\}[ ]1$)
+   (?=.*^apisix_redis_commands_total\{route="1",command="hmget"\}[ ]1$)
+   (?=.*^apisix_redis_commands_total\{route="1",command="hmset"\}[ ]1$)/msx
 
 
 

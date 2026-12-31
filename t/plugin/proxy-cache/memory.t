@@ -119,6 +119,12 @@ add_block_preprocessor(sub {
         location = /server-error {
             return 500;
         }
+
+        location /raw {
+            content_by_lua_block {
+                ngx.say(ngx.var.request_uri)
+            }
+        }
     }
 _EOC_
 
@@ -1627,3 +1633,180 @@ GET /t
 victim_1=MISS body=encoding=gzip
 crafted=MISS body=hello world!
 victim_2=HIT body=encoding=gzip
+
+
+
+=== TEST 49: request URIs that the upstream sees as different have their own cache entries
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+            local http = require("resty.http")
+
+            local base = "http://127.0.0.1:" .. ngx.var.server_port
+            local function fetch(path, method)
+                local res, err = http.new():request_uri(base .. path, {method = method})
+                if not res then
+                    ngx.say("failed to request: ", err)
+                    return
+                end
+                if method == "PURGE" then
+                    ngx.say("PURGE ", path, " ", res.status)
+                    return
+                end
+                ngx.print(res.headers["Apisix-Cache-Status"], " ", res.body)
+            end
+
+            local routes = {
+                {name = "default"},
+                {name = "explicit", cache_key = {"$host", "$request_uri"}},
+            }
+            for _, route in ipairs(routes) do
+                local prefix = "/raw/" .. route.name
+                local code, body = t('/apisix/admin/routes/proxy-cache-raw-' .. route.name,
+                    ngx.HTTP_PUT, {
+                        uri = prefix .. "*",
+                        plugins = {
+                            ["proxy-cache"] = {
+                                cache_strategy = "memory",
+                                cache_zone = "memory_cache",
+                                cache_key = route.cache_key,
+                            }
+                        },
+                        upstream = {
+                            nodes = { ["127.0.0.1:1986"] = 1 },
+                            type = "roundrobin"
+                        }
+                    })
+                if code >= 300 then
+                    ngx.status = code
+                    ngx.say(body)
+                    return
+                end
+
+                local paths = {
+                    prefix .. "%3Fid=1", prefix .. "?id=1",
+                    prefix .. "%2Fa", prefix .. "//a", prefix .. "/%61", prefix .. "/a",
+                }
+                for _ = 1, 2 do
+                    for _, path in ipairs(paths) do
+                        fetch(path)
+                    end
+                end
+
+                fetch(prefix .. "%2Fa", "PURGE")
+                fetch(prefix .. "%2Fa")
+                fetch(prefix .. "/a")
+            end
+        }
+    }
+--- request
+GET /t
+--- response_body
+MISS /raw/default%3Fid=1
+MISS /raw/default?id=1
+MISS /raw/default%2Fa
+MISS /raw/default//a
+MISS /raw/default/%61
+MISS /raw/default/a
+HIT /raw/default%3Fid=1
+HIT /raw/default?id=1
+HIT /raw/default%2Fa
+HIT /raw/default//a
+HIT /raw/default/%61
+HIT /raw/default/a
+PURGE /raw/default%2Fa 200
+MISS /raw/default%2Fa
+HIT /raw/default/a
+MISS /raw/explicit%3Fid=1
+MISS /raw/explicit?id=1
+MISS /raw/explicit%2Fa
+MISS /raw/explicit//a
+MISS /raw/explicit/%61
+MISS /raw/explicit/a
+HIT /raw/explicit%3Fid=1
+HIT /raw/explicit?id=1
+HIT /raw/explicit%2Fa
+HIT /raw/explicit//a
+HIT /raw/explicit/%61
+HIT /raw/explicit/a
+PURGE /raw/explicit%2Fa 200
+MISS /raw/explicit%2Fa
+HIT /raw/explicit/a
+--- error_log
+proxy-cache cache key value:127.0.0.1/raw/default?id=1,
+proxy-cache cache key value:127.0.0.1/raw/explicit/a,
+
+
+
+=== TEST 50: path parameters are part of the cache key with normalize_uri_like_servlet
+--- yaml_config
+apisix:
+    node_listen: 1984
+    normalize_uri_like_servlet: true
+--- config
+    location /t {
+        content_by_lua_block {
+            local http = require("resty.http")
+            local base = "http://127.0.0.1:" .. ngx.var.server_port .. "/raw/default"
+            for _, path in ipairs({";v=1", ";v=2", ";v=1"}) do
+                local res = assert(http.new():request_uri(base .. path))
+                ngx.print(res.headers["Apisix-Cache-Status"], " ", res.body)
+            end
+        }
+    }
+--- request
+GET /t
+--- response_body
+MISS /raw/default;v=1
+MISS /raw/default;v=2
+HIT /raw/default;v=1
+
+
+
+=== TEST 51: a trailing slash is part of the cache key with delete_uri_tail_slash
+--- yaml_config
+apisix:
+    node_listen: 1984
+    delete_uri_tail_slash: true
+--- config
+    location /t {
+        content_by_lua_block {
+            local http = require("resty.http")
+            local base = "http://127.0.0.1:" .. ngx.var.server_port .. "/raw/default"
+            for _, path in ipairs({"/b", "/b/", "/b"}) do
+                local res = assert(http.new():request_uri(base .. path))
+                ngx.print(res.headers["Apisix-Cache-Status"], " ", res.body)
+            end
+        }
+    }
+--- request
+GET /t
+--- response_body
+MISS /raw/default/b
+MISS /raw/default/b/
+HIT /raw/default/b
+
+
+
+=== TEST 52: the 404 of a PURGE without a cache entry is not cached
+--- config
+    location /t {
+        content_by_lua_block {
+            local http = require("resty.http")
+            local uri = "http://127.0.0.1:" .. ngx.var.server_port .. "/raw/default/purge"
+
+            local res = assert(http.new():request_uri(uri, {method = "PURGE"}))
+            ngx.say("PURGE ", res.status)
+            for _ = 1, 2 do
+                res = assert(http.new():request_uri(uri))
+                ngx.print(res.status, " ", res.headers["Apisix-Cache-Status"], " ", res.body)
+            end
+        }
+    }
+--- request
+GET /t
+--- response_body
+PURGE 404
+200 MISS /raw/default/purge
+200 HIT /raw/default/purge

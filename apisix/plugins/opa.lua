@@ -139,12 +139,14 @@ function _M.access(conf, ctx)
         return status_code, reason
     else if conf.send_headers_upstream then
         local headers = result.headers or {}
-        -- set headers from the OPA response, clearing any client-supplied
-        -- values for configured headers not present in the OPA response
+        -- clear every client-supplied value first, so a configured name that
+        -- is a spelling of another one can not remove the value set for it
         for _, name in ipairs(conf.send_headers_upstream) do
-            local value = headers[name]
-            -- if value is nil, the client header's value will be removed if it exists
-            core.request.set_header(ctx, name, value)
+            core.request.clear_header(ctx, name)
+        end
+        -- set headers from the OPA response
+        for _, name in ipairs(conf.send_headers_upstream) do
+            core.request.set_header(ctx, name, headers[name])
         end
         -- discard cached request headers so downstream readers observe the update
         ctx.headers = nil

@@ -103,6 +103,39 @@ __DATA__
                     },
                     ["proxy-mirror"] = mirror,
                 },
+                native_cached = {
+                    ["serverless-pre-function"] = {
+                        phase = "rewrite",
+                        functions = {[[return function(conf, ctx)
+                            ngx.var.upstream_uri = '/other?fixed=2'
+                        end]]},
+                    },
+                },
+                native_same = {
+                    ["serverless-pre-function"] = {
+                        phase = "rewrite",
+                        functions = {[[return function(conf, ctx)
+                            ngx.var.upstream_uri = '/anything;jsessionid=x'
+                        end]]},
+                    },
+                },
+                native_mask = {
+                    ["serverless-pre-function"] = {
+                        phase = "rewrite",
+                        functions = {[[return function(conf, ctx)
+                            ngx.var.upstream_uri = '/other?password=secret&fixed=2'
+                        end]]},
+                    },
+                    ["data-mask"] = {
+                        request = {
+                            {type = "query", name = "password", action = "remove"},
+                        },
+                    },
+                    ["file-logger"] = {
+                        path = "servlet-native-mask.log",
+                        log_format = {upstream_uri = "$upstream_uri"},
+                    },
+                },
             }
             for name, plugins in pairs(cases) do
                 local code, body = t("/apisix/admin/routes/servlet-override-" .. name,
@@ -257,13 +290,68 @@ mirror-uri[/other?fixed=2]
 
 
 
-=== TEST 12: delete routes
+=== TEST 12: an assignment through ngx.var is kept although ctx.var still caches the old value
+--- request
+GET /anything;jsessionid=x?foo=1
+--- more_headers
+Host: native_cached.test
+--- response_body
+/other?fixed=2
+
+
+
+=== TEST 13: a same-path assignment through ngx.var removes the query
+--- request
+GET /anything;jsessionid=x?foo=1
+--- more_headers
+Host: native_same.test
+--- response_body
+/anything;jsessionid=x
+
+
+
+=== TEST 14: data-mask masks the query of a URI assigned through ngx.var
+--- request
+GET /anything;jsessionid=x?foo=1
+--- more_headers
+Host: native_mask.test
+--- response_body
+/other?password=secret&fixed=2
+
+
+
+=== TEST 15: verify the logged upstream URI is masked
+--- config
+    location /t {
+        content_by_lua_block {
+            local core = require("apisix.core")
+            local fd, err = io.open("servlet-native-mask.log", "r")
+            if not fd then
+                core.log.error("failed to open file: ", err)
+                return
+            end
+            local line = fd:read()
+            fd:close()
+            os.remove("servlet-native-mask.log")
+
+            ngx.say(core.json.decode(line).upstream_uri)
+        }
+    }
+--- request
+GET /t
+--- response_body
+/other?fixed=2
+
+
+
+=== TEST 16: delete routes
 --- config
     location /t {
         content_by_lua_block {
             local t = require("lib.test_admin").test
             for _, name in ipairs({"same", "different", "mirror", "default_order", "args",
-                                   "override", "later_args", "clear", "untouched", "native"}) do
+                                   "override", "later_args", "clear", "untouched", "native",
+                                   "native_cached", "native_same", "native_mask"}) do
                 local code, body = t("/apisix/admin/routes/servlet-override-" .. name,
                     ngx.HTTP_DELETE)
                 if code >= 300 then

@@ -43,7 +43,7 @@ import TabItem from '@theme/TabItem';
 | 名称 | 类型 | 必选项 | 默认值 | 有效值 | 描述 |
 |------|------|--------|--------|--------|------|
 | client_id | string | 是 | | | OAuth 客户端 ID。 |
-| client_secret | string | 是 | | | OAuth 客户端密钥。 |
+| client_secret | string | 是 | | | OAuth 客户端密钥。使用 `client_secret_jwt`，或 ID 令牌使用 `HS*` 算法签名时，不能为空，也不能包含 PEM 或 DER 格式的密钥或证书，否则需要用它签名或验签的请求会失败。 |
 | discovery | string | 是 | | | OpenID 提供商的 well-known 发现文档 URL，包含 OP API 端点列表。插件可直接使用发现文档中的端点。你也可以单独配置这些端点，单独配置的值优先于发现文档中提供的端点。 |
 | scope | string | 否 | openid | | 与认证用户相关信息对应的 OIDC 范围，也称为 [claims](https://openid.net/specs/openid-connect-core-1_0.html#StandardClaims)。用于授权具有适当权限的用户。默认值为 `openid`，这是 OIDC 返回唯一标识认证用户的 `sub` claim 所需的范围。可以附加额外的范围并以空格分隔，例如 `openid email profile`。 |
 | required_scopes | array[string] | 否 | | | 访问令牌中必须存在的范围。如果缺少任何必需范围，插件将以 403 forbidden 错误拒绝请求。在授权码流程中，已授予的范围取自访问令牌的 `scope` 声明；当访问令牌中没有该声明时，回退到 ID 令牌的同名声明。两者都无法确定已授予范围的会话会被拒绝。 |
@@ -75,7 +75,7 @@ import TabItem from '@theme/TabItem';
 | set_id_token_header | boolean | 否 | true | | 如果为 true 并且 ID 令牌可用，则在 `X-ID-Token` 请求标头中设置值。 |
 | set_userinfo_header | boolean | 否 | true | | 如果为 true 并且用户信息数据可用，则在 `X-Userinfo` 请求标头中设置值。 |
 | set_refresh_token_header | boolean | 否 | false | | 如果为 true 并且刷新令牌可用，则在 `X-Refresh-Token` 请求标头中设置值。 |
-| upstream_headers | array[object] | 否 | | | 以请求头形式转发给上游的 claim。插件会先清除所有声明的请求头，再只用已校验的 claim 设置，因此客户端无法自行提供这些值，包括 `unauth_action` 为 `pass` 时放行的请求。使用 `bearer_only`、`public_key`、`use_jwks` 或令牌自省时，claim 来自已校验的访问令牌负载或自省响应。授权码流程中，claim 先从 ID 令牌读取，ID 令牌中没有的再从用户信息读取。值为 `null` 或 `false` 的 claim 视为不存在，会继续从下一个来源读取。 |
+| upstream_headers | array[object] | 否 | | | 以请求头形式转发给上游的 claim。插件会先清除所有声明的请求头，包括仅在大小写或 `-` 与 `_` 上不同的写法，再只用已校验的 claim 设置，因此客户端无法自行提供这些值，包括 `unauth_action` 为 `pass` 时放行的请求。使用 `bearer_only`、`public_key`、`use_jwks` 或令牌自省时，claim 来自已校验的访问令牌负载或自省响应。授权码流程中，claim 先从 ID 令牌读取，ID 令牌中没有的再从用户信息读取。值为 `null` 或 `false` 的 claim 视为不存在，会继续从下一个来源读取。 |
 | upstream_headers.header | string | 是 | | | 上游请求头名称。 |
 | upstream_headers.path | array[string] | 是 | | | 定位 claim 的键，每层嵌套一个键，例如 `["org", "id"]`。键按字面匹配，因此包含 `://`、`/` 或 `.` 的 claim 名称是一个键。字符串原样转发，数字和 `true` 转为文本，数组和对象（包括空数组和空对象）以 base64 编码的 JSON 转发。claim 不存在、为 `null`、`false` 或空字符串时不设置该请求头。 |
 | session | object | 否 | | | 当 `bearer_only` 为 `false` 且插件使用 Authorization Code 流程时使用的 Session 配置。 |
@@ -86,12 +86,26 @@ import TabItem from '@theme/TabItem';
 | session.cookie_secure | boolean | 否 | | | 若为 true，则设置 Cookie 的 `Secure` 属性。作为 `cookie_secure` 透传到 lua-resty-session。 |
 | session.cookie_http_only | boolean | 否 | | | 若为 true，则设置 Cookie 的 `HttpOnly` 属性。作为 `cookie_http_only` 透传到 lua-resty-session。 |
 | session.cookie_same_site | string | 否 | | ["Strict", "Lax", "None", "Default"] | Cookie 的 `SameSite` 属性。作为 `cookie_same_site` 透传到 lua-resty-session。 |
+| session.cookie_prefix | string | 否 | | ["__Host-", "__Secure-"] | 会话 Cookie 名称的前缀。`__Host-` 要求设置 `cookie_secure` 且路径为 `/`。 |
+| session.cookie_partitioned | boolean | 否 | | | 设置会话 Cookie 的 `Partitioned` 属性。 |
 | session.idling_timeout | integer | 否 | | | 会话空闲超时时间（秒）。作为 `idling_timeout` 透传到 lua-resty-session。 |
 | session.rolling_timeout | integer | 否 | | | 会话滚动超时时间（秒）。作为 `rolling_timeout` 透传到 lua-resty-session。 |
 | session.absolute_timeout | integer | 否 | | | 会话绝对生存时间（秒）。作为 `absolute_timeout` 透传到 lua-resty-session。 |
 | session.cookie.lifetime | integer | 否 | | | 已弃用。当未设置 `session.absolute_timeout` 时，运行时会将该值映射到 `session.absolute_timeout`。请改用 `session.absolute_timeout`。 |
 | session.storage | string | 否 | cookie | ["cookie", "redis"] | 会话存储方式。 |
-| session.redis | object | 否 | | | `storage` 为 `redis` 时的 Redis 配置。 |
+| session.storage_cache_ttl | integer | 否 | 0 | >= 0 | 当 `storage` 为 `redis` 时，worker 缓存会话数据的秒数，这样并非每个请求都读取 Redis。`0` 表示禁用。登出在其他 worker 上会在其缓存条目过期后生效。 |
+| session.storage_cache_size | integer | 否 | 1024 | >= 1 | 与 `storage_cache_ttl` 配合使用，每个 worker 缓存的条目数。该缓存由 worker 上的所有路由共享，由首个使用它的配置决定其大小，因此修改后需要重新加载才会生效。 |
+| session.revocation | string | 否 | | ["redis"] | 会话吊销后端。设置为 `redis` 可为 Cookie 会话启用吊销功能。必须配置 `session.redis`，且不能在 `session.storage` 为 `redis` 时使用。 |
+| session.revocation_fail_mode | string | 否 | open | ["open", "closed"] | 当吊销存储不可用时，`open` 将无法检查的会话视为未吊销，`closed` 则拒绝该会话以及会话的刷新。无论哪种模式，登录和登出都需要该存储。 |
+| session.revocation_cache_ttl | integer | 否 | 5 | | 成功吊销查询的 worker 本地缓存 TTL（秒）。`0` 禁用。 |
+| session.revocation_error_cache_ttl | integer | 否 | 5（仅 `closed` 模式） | | `closed` 模式下每个 worker 缓存吊销存储错误的时长（秒）。`0` 禁用缓存。`open` 模式忽略此设置。 |
+| session.touch_threshold | integer | 否 | 60 | >= 0 | 会话 Cookie 两次 touch 之间的间隔（秒）。启用吊销后，每次 touch 都会检查吊销存储。 |
+| session.hash_storage_key | boolean | 否 | 设置 `revocation` 时为 true | | 启用吊销后，在 Redis 中存储会话 ID 的哈希而不是会话 ID 本身，这样读取 Redis 也无法得知有效会话的 ID。 |
+| session.exchange_once | boolean | 否 | | [true] | 设置 `revocation` 时由插件设为 `true`：会话只能被保存一次，这样登出才能吊销刷新所产生的 Cookie。没有 `revocation` 时不允许设置。 |
+| session.stale_ttl | integer | 否 | 10 | >= 1 | 启用吊销后，会话以新的会话 ID 保存之后，旧的会话 Cookie 仍可被读取的时间（秒），之后将被拒绝。 |
+| session.revoke_reuse | boolean | 否 | false | | 启用吊销后，将在 `stale_ttl` 之后再次使用的会话 Cookie 视为副本，并吊销由它保存出的所有 Cookie。详见 [Cookie 会话吊销](#cookie-会话吊销)。 |
+| session.revocation_cache_size | integer | 否 | 1024 | >= 1 | 启用吊销后，每个 worker 本地缓存的条目数，同时用于吊销查询结果的缓存和吊销存储错误的缓存。这些缓存由 worker 上的所有路由共享，由首个使用它们的配置决定其大小，因此修改后需要重新加载才会生效。 |
+| session.redis | object | 否 | | | Redis 连接配置。当 `storage` 为 `redis`，或 `revocation` 为 `redis` 时必填。 |
 | session.redis.host | string | 否 | 127.0.0.1 | | Redis 主机。 |
 | session.redis.port | integer | 否 | 6379 | | Redis 端口。 |
 | session.redis.username | string | 否 | | | Redis 用户名。 |
@@ -146,6 +160,8 @@ import TabItem from '@theme/TabItem';
 | claim_validator.audience.required | boolean | 否 | false | | 如果为 true，则受众 claim 为必填项，claim 名称为 `claim` 中定义的名称。 |
 | claim_validator.audience.match_with_client_id | boolean | 否 | false | | 如果为 true，则要求受众与客户端 ID 匹配。如果受众是字符串，则必须与客户端 ID 完全匹配。如果受众是字符串数组，则至少一个值必须与客户端 ID 匹配。如果未找到匹配，将收到 `mismatched audience` 错误。不含受众声明的令牌同样会被拒绝，因为它无法与客户端 ID 匹配。OpenID Connect 规范规定了此要求，以确保令牌是为特定客户端颁发的。 |
 | claim_schema | object | 否 | | | OIDC 响应 claim 的 JSON schema。示例：`{"type":"object","properties":{"access_token":{"type":"string"}},"required":["access_token"]}` - 验证响应包含必填的字符串字段 `access_token`。 |
+
+注意：使用 `public_key` 或 `use_jwks` 时，bearer 令牌必须是规范的紧凑格式 JWT：由单个点号分隔的三个非空部分组成，每个部分均使用 base64url 编码。允许使用正确的 `=` 填充。其他令牌即使签名有效也会被拒绝。唯一的例外：`accept_none_alg` 为 `true` 时，接受 `alg` 为 `none`、形如 `<header>.<payload>.` 的未签名令牌。
 
 注意：`par` 和 `dpop` 所对应的 `lua-resty-openidc` 扁平选项名（`use_par`、`pushed_authorization_request_endpoint`、`pushed_authorization_request_endpoint_auth_method`、`use_dpop`、`dpop_signing_alg`、`dpop_private_key`、`dpop_public_jwk`）会被拒绝。直接设置它们会绕过嵌套对象提供的校验以及 `dpop.private_key` 的加密存储，请改用嵌套属性。
 
@@ -355,6 +371,85 @@ spec:
 </Tabs>
 
 详见[实现授权码授权](../tutorials/keycloak-oidc.md#实现-authorization-code-grant)，获取使用 `openid-connect` 插件与 Keycloak 集成并使用授权码流程的完整示例。
+
+### Cookie 会话吊销
+
+Cookie 会话存储在客户端，APISIX 通常无法单独将其失效。要启用服务端吊销，请将 `session.revocation` 设置为 `redis` 并配置 Redis 拒绝列表：
+
+```json
+"session": {
+  "secret": "your-session-secret-min-16-chars",
+  "storage": "cookie",
+  "revocation": "redis",
+  "revocation_fail_mode": "closed",
+  "revoke_reuse": true,
+  "revocation_cache_ttl": 5,
+  "revocation_error_cache_ttl": 1,
+  "redis": {
+    "host": "127.0.0.1",
+    "port": 6379,
+    "prefix": "oidc:session"
+  }
+}
+```
+
+`revocation_fail_mode` 默认为 `open`，即接受无法检查的会话；`closed` 则拒绝这些会话。无论哪种模式，登录和登出都需要存储可写，否则返回 `503`；失败的登出仍会清除 Cookie。无法写入的刷新在 `closed` 模式下返回 `503`，在 `open` 模式下被跳过并保留旧 Cookie。各模式的行为请参见[选择会话模式](#选择会话模式)。要禁用吊销，请删除 `revocation` 和 `exchange_once`（后者由插件设置，Admin API 会返回它）。
+
+每次刷新都会以新的会话 ID 保存会话，并发送新的 Cookie。启用吊销后，会话只能被保存一次：旧的 Cookie 在 `session.stale_ttl` 秒内仍可读取，因此并发请求可以继续工作，之后将被拒绝。登出会吊销当前提交的 Cookie，以及由它保存出的所有 Cookie。
+
+每个 worker 将成功的查询结果缓存 `revocation_cache_ttl` 秒。在 `closed` 模式下，worker 还会将存储错误缓存 `revocation_error_cache_ttl` 秒。在 `open` 模式下，APISIX 不缓存因 Redis 出错而放行的结果，避免先前的错误影响已成功的登出。Redis 故障期间，每次未命中缓存的请求都会重试 Redis。
+
+登出在处理该请求的 worker 上立即生效，在其他 worker 上则在缓存条目过期后生效，因此 `revocation_cache_ttl` 限定了已吊销的会话仍可能被接受的最长时间。若要在每个请求中都检查 Redis，请将 `revocation_cache_ttl` 和 `revocation_error_cache_ttl` 都设置为 `0`。使用相同 `session.redis` 配置的路由共享同一份缓存。缓存以 Cookie 名称和会话 ID 为键，因此使用不同 `session.redis` 配置的路由应使用不同的 `session.cookie_name`，否则两个路由都接受的 Cookie 可能在最多 `revocation_cache_ttl` 秒内由另一个路由的缓存给出结果。
+
+每个 worker 最多缓存 1024 条查询结果和 1024 条存储错误；`session.revocation_cache_size` 同时作用于两者。这些缓存由 worker 上的所有路由共享，由首个使用它们的配置决定其大小，因此在路由上修改 `revocation_cache_size` 后需要重新加载才会生效。
+
+#### 选择会话模式
+
+默认情况下，Cookie 会话保存在 Cookie 中，不需要 Redis。要吊销会话，可以启用 `session.revocation`（无状态：会话仍在 Cookie 中，Redis 只保存很小的吊销记录），或将 `session.storage` 设为 `redis`（有状态：会话保存在 Redis 中）。
+
+| | 无状态，`open` | 无状态，`closed` | 有状态 |
+|---|---|---|---|
+| 会话数据 | 在 Cookie 中，已加密 | 在 Cookie 中，已加密 | 在 Redis 中，已加密 |
+| Redis 不可用，有效会话 | 被接受 | `503` | `500` |
+| Redis 不可用，已吊销的 Cookie | 被接受 | 被拒绝 | 被拒绝 |
+| 登录，Redis 无法写入 | `503` | `503` | 失败 |
+| 会话刷新，Redis 无法写入 | 跳过，保留旧 Cookie | `503` | 通过 |
+| 登出，Redis 无法写入 | `503`，Cookie 被清除 | `503`，Cookie 被清除 | 会话被删除；Redis 不可用时保留 |
+| 登出后的 Cookie 副本 | 被拒绝，其他 worker 最多在 `revocation_cache_ttl` 之后 | 被拒绝，其他 worker 最多在 `revocation_cache_ttl` 之后 | 被拒绝 |
+| 会话有效期间的 Cookie 副本 | 有效；`session.revoke_reuse` 可检测重用 | 有效；`session.revoke_reuse` 可检测重用 | 有效；没有重用检测 |
+| Redis 丢失数据 | 已吊销的 Cookie 再次有效 | 已吊销的 Cookie 再次有效 | 所有用户被登出 |
+| 读取 Redis 得到 | 吊销记录，没有令牌 | 吊销记录，没有令牌 | 加密的会话数据 |
+
+* **无状态，`open`：** 请求无需 Redis 即可通过，因此 Redis 不可用时已吊销的 Cookie 可能被接受。
+* **无状态，`closed`：** 与有状态会话一样，请求需要 Redis，但令牌仍在 Cookie 中，故障不会丢失任何数据。
+* **有状态：** 令牌保存在服务器上，登出会删除会话。每个请求都需要 Redis。
+
+只要登出无法吊销某个 Cookie，它的副本在超时之前就一直有效，因此请将超时设置得较短。更改 `session.secret` 会使所有用户登出。参见[登出行为与限制](#登出行为与限制)。
+
+#### 并发刷新
+
+同一会话的多个请求可能同时刷新已过期的访问令牌。启用刷新令牌轮换和重用检测时，身份提供商会拒绝刷新令牌的第二次使用，或吊销整个令牌族。`refresh` 共享字典会让这些请求等待第一次刷新完成，并使用其得到的令牌。启用 `revoke_tokens_on_logout` 的登出，还会吊销其他请求从所提交 Cookie 刷新出的令牌。
+
+当请求无法等待第一次刷新完成，或该刷新失败、未完成或结果未知时，请求返回 `503`。它不会使用可能已被消耗的刷新令牌，插件也不会为它调用身份提供商，这样第一个请求仍可保存新的会话 Cookie。当没有可用的缓存后继令牌时，带旧 Cookie 的请求也是如此；改用最新的 Cookie 即可恢复。已登出会话的请求返回 `401`。
+
+该字典会在会话保存之后将刷新得到的令牌保存 `session.stale_ttl` 秒。其大小由 `config.yaml` 中的 `nginx_config.http.lua_shared_dict.refresh` 设置，默认为 `1m`。名为 `refresh` 的 `custom_lua_shared_dict` 会与它冲突并导致 nginx 无法启动，请重命名。
+
+**多实例的限制。** 该字典仅在单个 APISIX 实例内有效，因此共享同一会话 Cookie 的多个实例不会协调各自的刷新。如果同一会话的两个请求同时到达不同实例，两者会使用同一个刷新令牌。对于启用刷新令牌轮换和重用检测的身份提供商，第二次使用会被拒绝，或整个令牌族被吊销，用户需要重新登录。
+
+要减轻这一问题，请在身份提供商上为刷新令牌配置较短的重用（宽限）时间，几秒即可覆盖同时到达的请求。例如，Keycloak 在启用 `Revoke Refresh Token` 后，领域令牌设置中有 `Refresh Token Max Reuse`（允许重用的次数，而非时间），Okta、Auth0 和 Amazon Cognito 则为刷新令牌轮换提供宽限时间或容差。很久之后才使用过期 Cookie 的请求不在此范围内。如果身份提供商没有此类设置，另一种做法是关闭刷新令牌轮换。
+
+#### 会话复用
+
+如果有人复制了会话 Cookie，并在用户下一次请求之前使用它，会话会以新的 ID 保存，用户的 Cookie 随之变成旧 Cookie。在 `stale_ttl` 之后提交的旧 Cookie 始终会被拒绝，插件会以 `warn` 级别记录 `an exchanged session was used again`，请对其进行监控。默认情况下不会有其他动作：使用用户的 Cookie 登出只能在副本保存后的 `stale_ttl` 秒内影响到副本，之后副本在超时之前一直有效。
+
+将 `session.revoke_reuse` 设置为 `true` 后，被拒绝的旧 Cookie 会被视为副本：由它保存出的所有 Cookie 都会被吊销，因此副本在用户下一次请求时就会失效。用户会被登出并需要重新登录，这与会话过期无异。如果旧 Cookie 因无害的原因（例如响应未能到达浏览器）而迟到，也会出现同样的结果；对于会同时发送大量请求的应用，请调大 `session.stale_ttl`。
+
+#### 登出行为与限制
+
+- **登出会吊销当前提交的 Cookie，以及由它保存出的 Cookie。** 在它之前由其他人保存的 Cookie（例如最先被使用的副本），只有启用 `revoke_reuse`，或登出发生在该次保存后的 `stale_ttl` 秒内时才会被吊销。
+- **启用吊销不会使现有会话失效。** 在未启用吊销时保存的 Cookie 仍然有效，登出时会像其他 Cookie 一样被吊销。
+- **无法写入 Redis 的登出，在两种失败模式下都会返回 `503` 并清除 Cookie。** 登出不会继续到身份提供方。被复制的 Cookie 在超时之前仍然有效，除非使用仍然持有的 Cookie 再次登出；再次登出会完成上一次失败尝试遗留的吊销。
+- **吊销标记只保存在 Redis 中。** 如果 Redis 丢失数据，已吊销的 Cookie 在过期之前会再次被接受。如果登出必须在重启后仍然有效，请启用持久化。
 
 ### 使用 PAR 和 DPoP 的授权码流程
 

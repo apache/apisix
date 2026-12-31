@@ -486,3 +486,109 @@ akey: secret
 zname: foo
 --- no_error_log
 no matching AI protocol
+
+
+
+=== TEST 18: set wildcard route for passthrough path encoding
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+            local code, body = t('/apisix/admin/routes/1',
+                 ngx.HTTP_PUT,
+                 [[{
+                    "uri": "/v1/images/*",
+                    "plugins": {
+                        "ai-proxy": {
+                            "provider": "openai",
+                            "auth": {
+                                "header": {
+                                    "Authorization": "Bearer token"
+                                },
+                                "query": {
+                                    "akey": "secret"
+                                }
+                            },
+                            "override": {
+                                "endpoint": "http://127.0.0.1:6740"
+                            },
+                            "ssl_verify": false
+                        }
+                    }
+                }]]
+            )
+
+            if code >= 300 then
+                ngx.status = code
+            end
+            ngx.say(body)
+        }
+    }
+--- response_body
+passed
+
+
+
+=== TEST 19: encoded percent signs in the path stay encoded
+--- http_config
+    server {
+        listen 6740;
+        location / {
+            content_by_lua_block {
+                ngx.say("request_uri: ", ngx.var.request_uri)
+                ngx.say("x-foo: ", ngx.var.http_x_foo)
+            }
+        }
+    }
+--- request
+POST /v1/images/%252e%252e/files
+{"prompt":"x"}
+--- more_headers
+Content-Type: application/json
+--- response_body
+request_uri: /v1/images/%252e%252e/files?akey=secret
+x-foo: nil
+
+
+
+=== TEST 20: encoded query and fragment delimiters stay part of the path
+--- http_config
+    server {
+        listen 6740;
+        location / {
+            content_by_lua_block {
+                ngx.say("request_uri: ", ngx.var.request_uri)
+                ngx.say("x-foo: ", ngx.var.http_x_foo)
+            }
+        }
+    }
+--- request
+POST /v1/images/a%3Fakey=client%23b
+{"prompt":"x"}
+--- more_headers
+Content-Type: application/json
+--- response_body
+request_uri: /v1/images/a%3Fakey=client%23b?akey=secret
+x-foo: nil
+
+
+
+=== TEST 21: encoded spaces and line breaks stay encoded
+--- http_config
+    server {
+        listen 6740;
+        location / {
+            content_by_lua_block {
+                ngx.say("request_uri: ", ngx.var.request_uri)
+                ngx.say("x-foo: ", ngx.var.http_x_foo)
+            }
+        }
+    }
+--- request
+POST /v1/images/a%20HTTP/1.1%0D%0AX-Foo:%20bar
+{"prompt":"x"}
+--- more_headers
+Content-Type: application/json
+--- response_body
+request_uri: /v1/images/a%20HTTP/1.1%0D%0AX-Foo:%20bar?akey=secret
+x-foo: nil

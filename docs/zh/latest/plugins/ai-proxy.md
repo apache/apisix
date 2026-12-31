@@ -60,6 +60,8 @@ import TabItem from '@theme/TabItem';
 
 包含 `Content-Type` 的请求必须使用 `application/json`。如果省略该请求头，插件会将请求体视为 JSON。请求体不能超过 `max_req_body_size`，其默认值为 67,108,864 字节；超过该限制的请求会收到 HTTP `413` 响应。
 
+当 `override.endpoint` 未包含路径时，透传模式会将请求发送到客户端的请求路径。该路径在发送前会重新进行百分号编码，因此客户端编码发送的字符（例如 `%3F` 或 `%25`）在到达 LLM 上游时仍保持编码。
+
 透传模式不会向下游 AI 感知插件提供具名 AI 协议。因此，透传请求体不会执行用量提取、提示词装饰、内容审核文本提取或协议转换。`ai-prompt-template` 插件在 rewrite 阶段更早运行，并可在协议检测前替换请求体，因此渲染后的请求体可以匹配具名协议，也可以保持透传模式。
 
 对于具名协议，如果所选提供商原生支持该协议，插件会直接使用它；否则，插件会使用已注册的转换器转换为提供商支持的协议。如果既不支持原生协议，也没有兼容的转换器，请求将被拒绝。
@@ -162,7 +164,7 @@ import TabItem from '@theme/TabItem';
 
 ## 请求头转发
 
-默认情况下，`ai-proxy` 会将传入的客户端请求头转发到所配置的 LLM 上游。仅 `Host`、`Content-Length` 和 `Accept-Encoding` 会被丢弃，并且 `Content-Type` 会被强制设置为 `application/json`。配置在 `auth.header` 中的请求头会在其之上合并，并优先于同名的客户端请求头。
+默认情况下，`ai-proxy` 会将传入的客户端请求头转发到所配置的 LLM 上游。仅 `Host`、`Content-Length`、`Transfer-Encoding`、`Accept-Encoding` 以及描述客户端连接的请求头（`Connection`、`Keep-Alive`、`Proxy-Connection`、`TE`、`Trailer`、`Upgrade`、`HTTP2-Settings` 和 `Expect`）会被丢弃，并且 `Content-Type` 会被强制设置为 `application/json`。配置在 `auth.header` 中的请求头会在其之上合并，并优先于同名的客户端请求头。
 
 由于 LLM 上游通常是第三方服务，请注意客户端发送的任何请求头（例如 `Authorization`、`Cookie` 或内部应用请求头）都会被转发到该服务商，除非被 `auth.header` 覆盖。如果不希望客户端将某些请求头暴露给 LLM 服务商，请在请求到达 `ai-proxy` 之前将其移除，例如使用 [`proxy-rewrite`](./proxy-rewrite.md) 插件。
 

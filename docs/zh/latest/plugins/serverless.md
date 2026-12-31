@@ -42,37 +42,60 @@ import TabItem from '@theme/TabItem';
 
 | 名称      | 类型          | 必选项 | 默认值   | 有效值                                                                       | 描述                                                                            |
 | --------- | ------------- | ----- | -------- | ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
-| phase     | string        | 否    | "access" | ["rewrite", "access", "header_filter", "body_filter", "log", "before_proxy"] | 执行 serverless 函数之前或之后的阶段。                                           |
+| phase     | string        | 否    | "access" | ["rewrite", "access", "header_filter", "body_filter", "log", "before_proxy"] | 插件执行函数的阶段。                                           |
 | functions | array[string] | 是    |          |                                                                              | 按顺序执行的函数列表。                                                          |
 
 ## 编写函数的提示
 
-serverless 插件中只允许使用 Lua 函数，不允许使用其他 Lua 代码。
+`functions` 数组中的每一项都是一段 Lua 代码。每段代码都必须返回一个函数。插件加载这段代码以获取函数，然后在指定阶段调用该函数。
 
-例如，匿名函数是合法的：
-
-```lua
-return function()
-    ngx.log(ngx.ERR, 'one')
-end
-```
-
-闭包也是合法的：
+这段代码可以先初始化局部变量。例如，以下函数会记录调用次数并将其写入错误日志。
 
 ```lua
-local count = 1
+local count = 0
 return function()
     count = count + 1
-    ngx.say(count)
+    ngx.log(ngx.WARN, "worker ", ngx.worker.id(), " function calls: ", count)
 end
 ```
 
-但不是函数类型的代码就是非法的：
+每个 worker 都有独立的计数器。worker 重新加载函数或重启时，计数器会重置。
+
+以下代码返回的是数字，插件会拒绝该配置。
 
 ```lua
 local count = 1
-ngx.say(count)
+return count
 ```
+
+### 提前返回响应
+
+在 `rewrite`、`access` 或 `before_proxy` 阶段，函数可以返回 HTTP 状态码和响应体，在请求转发到上游之前结束请求。如果函数没有返回值，插件会继续执行列表中的下一个函数。
+
+在同时允许 `GET` 和 `POST` 请求的测试路由上，为 `serverless-pre-function` 插件添加以下配置。
+
+```json
+{
+  "phase": "access",
+  "functions": [
+    "return function() if ngx.var.request_method == \"POST\" then return 403, \"POST is disabled\" end end",
+    "return function() ngx.log(ngx.WARN, \"continued request\") end"
+  ]
+}
+```
+
+向该路由发送以下两个请求。请将示例 URL 替换为测试路由的地址。
+
+```shell
+ROUTE_URL="http://127.0.0.1:9080/anything/early-response"
+curl -i -X POST "$ROUTE_URL"
+curl -i "$ROUTE_URL"
+```
+
+- 对于 `POST` 请求，APISIX 返回状态码 `403` 和响应体 `POST is disabled`，跳过第二个函数，且不会将请求转发到上游。
+- 对于 `GET` 请求，第二个函数会以 `warn` 级别将 `continued request` 写入错误日志，随后 APISIX 继续处理请求。
+
+在 `header_filter`、`body_filter` 和 `log` 阶段，返回状态码和响应体会跳过本次调用中同一列表的后续函数，但不会发送新的 HTTP 响应。
 
 ## 示例
 
@@ -83,6 +106,8 @@ ngx.say(count)
 ```bash
 admin_key=$(yq '.deployment.admin.admin_key[0].key' conf/config.yaml | sed 's/"//g')
 ```
+
+请在独立的 APISIX 测试实例上运行 ADC 示例。每次执行 `adc sync` 前，先运行 `adc diff -f adc.yaml`，检查是否有意外的变更或删除操作。如果后续步骤依赖前面创建的资源，请在 `adc.yaml` 中保留这些资源。
 
 :::
 

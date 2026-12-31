@@ -24,6 +24,11 @@ local function check(fn)
     local callbacks = {}
     local timer = ngx.timer
     local old_every = timer.every
+    local old_at = timer.at
+    rawset(timer, "at", function(_, callback, ...)
+        callback(false, ...)
+        return true
+    end)
     rawset(timer, "every", function(_, callback)
         callbacks[#callbacks + 1] = callback
         return true
@@ -33,6 +38,7 @@ local function check(fn)
     package.loaded["apisix.core.lrucache"] = nil
     local lru = require("apisix.core.lrucache")
     local monitor = require("apisix.core.lrucache_stats")
+    rawset(timer, "at", old_at)
     rawset(timer, "every", old_every)
     rawset(ngx, "now", old_now)
     local function advance(seconds)
@@ -234,6 +240,12 @@ function _M.inactive_and_refresh()
         callbacks[1]()
         assert(lru.get_stats(get).loads_expired == 1) -- refresh stale entries
         assert(get("a", 1, create) == "new")
+        advance(0.2)
+        assert(get("a", 1, create, "obsolete") == "new")
+        assert(get("b", 1, create, "current") == "current")
+        callbacks[1]()
+        assert(lru.get_stats(get).loads_expired == 1)
+        assert(get("b", 1, create) == "current")
         assert(lru.get_stats(get).capacity_evictions == 0)
     end)
 end

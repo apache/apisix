@@ -447,3 +447,45 @@ failed to decode result, secret: apisix/full/path, field: field
 --- no_error_log
 full-value
 --- timeout: 10
+
+
+
+=== TEST 13: fetch a json key of a secret by uri, with the secret name and the key separated by a colon
+--- request
+GET /t
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin").test
+            local code, body = t('/apisix/admin/secrets/aws/mysecret',
+                ngx.HTTP_PUT,
+                [[{
+                    "endpoint_url": "http://127.0.0.1:4566",
+                    "region": "us-east-1",
+                    "access_key_id": "access",
+                    "secret_access_key": "secret",
+                    "session_token": "token"
+                }]]
+                )
+            if code >= 300 then
+                ngx.status = code
+                return ngx.say(body)
+            end
+
+            ngx.sleep(1)
+
+            local secret = require("apisix.secret")
+            for _, uri in ipairs({
+                "$secret://aws/mysecret/john/secret:john-key-auth",
+                "$secret://aws/mysecret/apisix-key:jack",
+                "$secret://aws/mysecret/apisix-key:missing",
+            }) do
+                ngx.say(secret.fetch_by_uri(uri))
+            end
+        }
+    }
+--- response_body
+value
+value
+nil
+--- timeout: 10

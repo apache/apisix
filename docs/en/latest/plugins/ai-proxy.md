@@ -60,6 +60,8 @@ The URI-specific rules run before the body-only rules. This prevents Bedrock Con
 
 Requests that include `Content-Type` must use `application/json`. If the header is omitted, the Plugin treats the body as JSON. The request body cannot exceed `max_req_body_size`, which defaults to 67,108,864 bytes; a larger body is rejected with HTTP `413`.
 
+When `override.endpoint` has no path, passthrough sends the request to the client's request path. The path is percent-encoded again before it is sent, so characters the client sent encoded, such as `%3F` or `%25`, reach the LLM upstream encoded.
+
 Passthrough does not provide a named AI protocol to downstream AI-aware Plugins. Usage extraction, prompt decoration, content-moderation text extraction, and protocol conversion therefore do not run for a passthrough body. The `ai-prompt-template` Plugin runs earlier in the rewrite phase and can replace the body before protocol detection, so the rendered body can match a named protocol or remain passthrough.
 
 For a named protocol, the Plugin uses it directly when the selected provider supports it. Otherwise, it uses a registered converter to a protocol supported by the provider. The request is rejected when neither native support nor a compatible converter is available.
@@ -163,7 +165,7 @@ When both `llm_options` and `request_body` are configured, `llm_options` is appl
 
 ## Request Header Forwarding
 
-By default, `ai-proxy` forwards the incoming client request headers to the configured LLM upstream. Only `Host`, `Content-Length`, and `Accept-Encoding` are dropped, and `Content-Type` is forced to `application/json`. Headers configured under `auth.header` are merged on top and take precedence over client headers of the same name.
+By default, `ai-proxy` forwards the incoming client request headers to the configured LLM upstream. Only `Host`, `Content-Length`, `Transfer-Encoding`, `Accept-Encoding`, and the headers that describe the client connection (`Connection`, `Keep-Alive`, `Proxy-Connection`, `TE`, `Trailer`, `Upgrade`, `HTTP2-Settings`, and `Expect`) are dropped, and `Content-Type` is forced to `application/json`. Headers configured under `auth.header` are merged on top and take precedence over client headers of the same name.
 
 Because the LLM upstream is often a third-party service, be aware that any header the client sends (for example `Authorization`, `Cookie`, or internal application headers) is forwarded to that provider unless it is overridden by `auth.header`. If the client should not expose certain headers to the LLM provider, strip them before the request reaches `ai-proxy`, for example with the [`proxy-rewrite`](./proxy-rewrite.md) plugin.
 

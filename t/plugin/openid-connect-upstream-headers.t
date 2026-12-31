@@ -428,6 +428,7 @@ passed
                 local headers = {
                     ["X-Claim-Client-Id"] = "spoofed",
                     ["X-Claim-Client-Scopes"] = "spoofed",
+                    ["X_Claim_Client_Id"] = "spoofed",
                 }
                 if case.tok then
                     headers["Authorization"] = "Bearer " .. case.tok
@@ -440,7 +441,7 @@ passed
                 })
                 ngx.say(case.name, ": ", res.status)
                 for line in res.body:gmatch("[^\n]+") do
-                    if line:find("^x%-claim%-") then
+                    if line:find("^x[%-_]claim") then
                         ngx.say("  ", line)
                     end
                 end

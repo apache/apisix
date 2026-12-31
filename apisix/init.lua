@@ -518,15 +518,76 @@ local function uri_matches_skip_mtls_route_patterns(ssl, uri)
 end
 
 
+local function normalize_uri_like_servlet(uri)
+    local found = core.string.find(uri, ';')
+    if not found then
+        return uri
+    end
+
+    local segs, err = re_split(uri, "/", "jo")
+    if not segs then
+        return nil, err
+    end
+
+    local len = #segs
+    for i = 1, len do
+        local seg = segs[i]
+        local pos = core.string.find(seg, ';')
+        if pos then
+            seg = seg:sub(1, pos - 1)
+            -- reject bad uri which bypasses with ';'
+            if seg == "." or seg == ".." then
+                return nil, "dot segment with parameter"
+            end
+            if seg == "" and i < len then
+                return nil, "empty segment with parameters"
+            end
+
+            segs[i] = seg
+
+            seg = seg:lower()
+            if seg == "%2e" or seg == "%2e%2e" then
+                return nil, "encoded dot segment"
+            end
+        end
+    end
+
+    return core.table.concat(segs, '/')
+end
+
+
+-- the uri routes are matched on, before the encoded slash handling
+local function route_uri(uri)
+    local conf = local_conf.apisix
+    if not conf then
+        return uri
+    end
+
+    if conf.normalize_uri_like_servlet then
+        return normalize_uri_like_servlet(uri)
+    end
+
+    if conf.delete_uri_tail_slash and str_byte(uri, #uri) == str_byte("/") then
+        return str_sub(uri, 1, #uri - 1)
+    end
+
+    return uri
+end
+
+
 local function skip_mtls(ssl, ctx)
     local uri = ngx.var.uri
     if not uri_matches_skip_mtls_route_patterns(ssl, uri) then
         return false
     end
 
-    -- the router sees %2F as part of a segment, check that form too
-    local match_uri = encoded_slash_match_uri(ctx.var.request_uri, uri)
-    if match_uri and not uri_matches_skip_mtls_route_patterns(ssl, match_uri) then
+    -- the router may see another form of the uri, check that form too
+    local routed_uri = route_uri(uri)
+    if not routed_uri then
+        return false
+    end
+    routed_uri = encoded_slash_match_uri(ctx.var.request_uri, routed_uri) or routed_uri
+    if routed_uri ~= uri and not uri_matches_skip_mtls_route_patterns(ssl, routed_uri) then
         return false
     end
 
@@ -604,54 +665,22 @@ local function verify_https_client(ctx)
 end
 
 
-local function normalize_uri_like_servlet(uri)
-    local found = core.string.find(uri, ';')
-    if not found then
-        return uri
-    end
-
-    local segs, err = re_split(uri, "/", "jo")
-    if not segs then
-        return nil, err
-    end
-
-    local len = #segs
-    for i = 1, len do
-        local seg = segs[i]
-        local pos = core.string.find(seg, ';')
-        if pos then
-            seg = seg:sub(1, pos - 1)
-            -- reject bad uri which bypasses with ';'
-            if seg == "." or seg == ".." then
-                return nil, "dot segment with parameter"
-            end
-            if seg == "" and i < len then
-                return nil, "empty segment with parameters"
-            end
-
-            segs[i] = seg
-
-            seg = seg:lower()
-            if seg == "%2e" or seg == "%2e%2e" then
-                return nil, "encoded dot segment"
-            end
-        end
-    end
-
-    return core.table.concat(segs, '/')
-end
-
-
 -- Forward the original path so servlet upstreams can consume params after ';'.
 -- URI-encode it before proxying to keep delimiters as path data.
 --
 -- We set api_ctx.var.upstream_uri early so early plugins (like ext-plugin,
 -- graphql-limit-count) observe the servlet path parameters.
--- Query arguments are appended after rewrite and access plugin phases complete.
+-- The initial value keeps the original query, so that a plugin that writes
+-- ngx.var.upstream_uri directly, which ctx.var cannot track, still differs from
+-- it when it drops the query. After the rewrite and access phases, an unchanged
+-- value is rebuilt with the current query arguments.
 local function set_servlet_upstream_uri(api_ctx, uri)
     local servlet_uri = core.utils.uri_safe_encode(uri)
-    api_ctx.var.upstream_uri = servlet_uri
+    local initial_uri = servlet_uri .. (api_ctx.var.is_args or "")
+                        .. (api_ctx.var.args or "")
+    api_ctx.var.upstream_uri = initial_uri
     api_ctx.servlet_upstream_uri = servlet_uri
+    api_ctx.servlet_upstream_uri_initial = initial_uri
     api_ctx.servlet_upstream_uri_overridden = false
 end
 
@@ -698,6 +727,13 @@ local function common_phase(phase_name)
 end
 
 
+-- The upstream schemes whose connection presents `api_ctx.upstream_ssl`: in
+-- http, https and grpcs in set_http_upstream_tls (apisix/upstream.lua) and wss
+-- in websocket_content_phase below; in stream, tls in
+-- set_stream_upstream_client_cert (apisix/upstream.lua).
+local CLIENT_CERT_SCHEMES = is_http and {https = true, grpcs = true, wss = true}
+                            or {tls = true}
+
 -- Resolve the upstream client certificate referenced by `tls.client_cert_id`
 -- into `api_ctx.upstream_ssl`. Shared by the http and stream subsystems.
 -- Returns false on error (invalid/missing referenced ssl object).
@@ -721,10 +757,15 @@ local function resolve_upstream_client_cert(api_ctx)
     core.log.info("matched upstream client ssl object, id: ", cert_id,
                   ", type: ", upstream_ssl.type)
 
-    -- avoid the per-request deepcopy done by fetch_secrets when the ssl object
-    -- holds plain cert/key
-    if apisix_secret.has_secret_ref(upstream_ssl) then
-        upstream_ssl = apisix_secret.fetch_secrets(upstream_ssl, true) or upstream_ssl
+    if not CLIENT_CERT_SCHEMES[up_conf.scheme] then
+        return true
+    end
+
+    local err
+    upstream_ssl, err = apisix_secret.fetch_ssl_secrets(upstream_ssl)
+    if not upstream_ssl then
+        core.log.error("failed to get ssl cert: ", err)
+        return false
     end
 
     api_ctx.upstream_ssl = upstream_ssl
@@ -1174,12 +1215,18 @@ function _M.http_access_phase()
     span:finish(ngx_ctx)
 
     if api_ctx.servlet_upstream_uri then
+        -- read nginx's value: a plugin may have set it through ngx.var,
+        -- which leaves the cached ctx.var value outdated
+        local upstream_uri = ngx_var.upstream_uri
         if (not api_ctx.servlet_upstream_uri_overridden and
-            api_ctx.var.upstream_uri == api_ctx.servlet_upstream_uri) or
-           not api_ctx.var.upstream_uri or api_ctx.var.upstream_uri == "" then
+            upstream_uri == api_ctx.servlet_upstream_uri_initial) or
+           not upstream_uri or upstream_uri == "" then
             api_ctx.var.upstream_uri = api_ctx.servlet_upstream_uri
                                        .. (api_ctx.var.is_args or "")
                                        .. (api_ctx.var.args or "")
+        elseif upstream_uri ~= api_ctx.var.upstream_uri then
+            -- refresh the cached value for later readers, such as data-mask
+            api_ctx.var.upstream_uri = upstream_uri
         end
     end
 
