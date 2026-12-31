@@ -307,6 +307,10 @@ local function find_consumer(conf, ctx)
 
     local key_claim_name = conf.key_claim_name
     local user_key = jwt.payload and jwt.payload[key_claim_name]
+    -- fall back to the header only when the payload claim is absent, not when it is false
+    if user_key == nil then
+        user_key = jwt.header and jwt.header[key_claim_name]
+    end
     if not user_key then
         return nil, nil, "missing user key in JWT token"
     end
