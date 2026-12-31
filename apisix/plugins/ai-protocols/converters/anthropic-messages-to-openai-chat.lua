@@ -39,6 +39,8 @@ local ngx_re_gsub = ngx.re.gsub
 local math_max = math.max
 local string_sub = string.sub
 local string_len = string.len
+local string_find = string.find
+local string_byte = string.byte
 
 local _M = {
     from = "anthropic-messages",
@@ -831,6 +833,83 @@ function _M.convert_response(res_body, ctx)
 end
 
 
+local BYTE_QUOTE = string_byte('"')
+local BYTE_BACKSLASH = string_byte("\\")
+local BYTE_OPEN_BRACE = string_byte("{")
+
+-- Follow the braces of a tool call's arguments across fragments, and mark the
+-- tool call as complete once its top-level JSON object is closed.
+local function track_tool_arguments(tool, args)
+    local pos = 1
+    if tool.escaped then
+        tool.escaped = false
+        pos = 2
+    end
+
+    while true do
+        pos = string_find(args, tool.in_string and '["\\]' or '["{}]', pos)
+        if not pos then
+            return
+        end
+
+        local byte = string_byte(args, pos)
+        if byte == BYTE_QUOTE then
+            tool.in_string = not tool.in_string
+        elseif byte == BYTE_BACKSLASH then
+            -- the escaped character may only come with the next fragment
+            tool.escaped = pos == string_len(args)
+            pos = pos + 1
+        elseif byte == BYTE_OPEN_BRACE then
+            tool.depth = tool.depth + 1
+        else
+            tool.depth = tool.depth - 1
+            if tool.depth <= 0 then
+                tool.complete = true
+                return
+            end
+        end
+        pos = pos + 1
+    end
+end
+
+
+-- Open the waiting tool calls in order. Anthropic streams one content block at a
+-- time, so a tool call has to wait until the arguments of the open one are
+-- complete. With `flush` set, no more arguments will come and none has to wait.
+local function open_waiting_tools(events, state, flush)
+    while state.waiting_tools[1] do
+        if state.open_tool and not state.open_tool.complete and not flush then
+            return
+        end
+
+        local tool = table.remove(state.waiting_tools, 1)
+        if state.current_open_block ~= nil then
+            push_content_block_stop(events, state.current_open_block)
+        end
+        local idx = state.next_content_index
+        state.next_content_index = idx + 1
+        state.current_open_block = idx
+        state.current_block_type = "tool_use"
+        state.open_tool = tool
+
+        tool.block_index = idx
+        push_content_block_start(events, idx, {
+            type  = "tool_use",
+            id    = tool.id,
+            name  = tool.name,
+            input = {},
+        })
+        if #tool.fragments > 0 then
+            push_content_block_delta(events, idx, {
+                type         = "input_json_delta",
+                partial_json = table.concat(tool.fragments),
+            })
+        end
+        tool.fragments = nil
+    end
+end
+
+
 --- Convert an OpenAI SSE chunk to Anthropic SSE events.
 local function openai_to_anthropic_sse(openai_chunk, state, tool_name_map)
     if type(openai_chunk) ~= "table" then
@@ -891,7 +970,9 @@ local function openai_to_anthropic_sse(openai_chunk, state, tool_name_map)
         state.next_content_index = 0
         state.current_open_block = nil
         state.current_block_type = nil
-        state.tool_call_indices = {}
+        state.tool_calls = {}
+        state.waiting_tools = {}
+        state.open_tool = nil
     end
 
     -- Normalize finish_reason: nil, empty, "null", whitespace → no finish
@@ -919,6 +1000,7 @@ local function openai_to_anthropic_sse(openai_chunk, state, tool_name_map)
                 state.next_content_index = idx + 1
                 state.current_open_block = idx
                 state.current_block_type = "thinking"
+                state.open_tool = nil
                 push_content_block_start(events, idx, {
                     type = "thinking",
                     thinking = "",
@@ -943,6 +1025,7 @@ local function openai_to_anthropic_sse(openai_chunk, state, tool_name_map)
             state.next_content_index = idx + 1
             state.current_open_block = idx
             state.current_block_type = "text"
+            state.open_tool = nil
             push_content_block_start(events, idx, { type = "text", text = "" })
         end
         push_content_block_delta(events, state.current_open_block, {
@@ -962,36 +1045,40 @@ local function openai_to_anthropic_sse(openai_chunk, state, tool_name_map)
                 goto continue_tc
             end
 
-            if not state.tool_call_indices[tc_idx] then
-                if state.current_open_block ~= nil then
-                    push_content_block_stop(events, state.current_open_block)
-                end
-                local idx = state.next_content_index
-                state.next_content_index = idx + 1
-                state.tool_call_indices[tc_idx] = idx
-                state.current_open_block = idx
-                state.current_block_type = "tool_use"
-
+            local tool = state.tool_calls[tc_idx]
+            if not tool then
                 local fn = tc_delta["function"] or {}
                 local tool_name = fn.name or ""
                 if tool_name_map and tool_name_map[tool_name] then
                     tool_name = tool_name_map[tool_name]
                 end
-                push_content_block_start(events, idx, {
-                    type  = "tool_use",
-                    id    = tc_delta.id or "",
-                    name  = tool_name,
-                    input = {},
-                })
+                tool = {
+                    id = tc_delta.id or "",
+                    name = tool_name,
+                    fragments = {},
+                    depth = 0,
+                }
+                state.tool_calls[tc_idx] = tool
+                table.insert(state.waiting_tools, tool)
+                open_waiting_tools(events, state)
             end
 
             local fn = tc_delta["function"]
             local args = fn and fn.arguments
             if type(args) == "string" and args ~= "" then
-                push_content_block_delta(events, state.tool_call_indices[tc_idx], {
-                    type         = "input_json_delta",
-                    partial_json = args,
-                })
+                if not tool.block_index then
+                    table.insert(tool.fragments, args)
+                elseif tool == state.open_tool or not tool.complete then
+                    push_content_block_delta(events, tool.block_index, {
+                        type         = "input_json_delta",
+                        partial_json = args,
+                    })
+                end
+
+                if not tool.complete then
+                    track_tool_arguments(tool, args)
+                    open_waiting_tools(events, state)
+                end
             end
 
             ::continue_tc::
@@ -1000,6 +1087,7 @@ local function openai_to_anthropic_sse(openai_chunk, state, tool_name_map)
 
     -- 5. Handle stream completion (only when finish_reason is valid)
     if finish_reason then
+        open_waiting_tools(events, state, true)
         if state.current_open_block ~= nil then
             push_content_block_stop(events, state.current_open_block)
             state.current_open_block = nil
@@ -1060,6 +1148,7 @@ function _M.convert_sse_events(parsed, ctx, state)
         -- so emit message_stop regardless to avoid leaving the client hanging.
         if not state.is_done and state.is_first == false then
             local events = {}
+            open_waiting_tools(events, state, true)
             if state.current_open_block ~= nil then
                 push_content_block_stop(events, state.current_open_block)
                 state.current_open_block = nil
