@@ -21,6 +21,7 @@ local http            = require("resty.http")
 local new_tab         = require("table.new")
 
 local pairs        = pairs
+local setmetatable = setmetatable
 local ipairs       = ipairs
 local tostring     = tostring
 local math_random  = math.random
@@ -31,6 +32,11 @@ local ngx          = ngx
 local str_format   = core.string.format
 
 local plugin_name = "loki-logger"
+
+-- structured metadata of each pending entry, kept out of the entry itself so
+-- it can't clash with a user-defined log field of the same name. Weak keys
+-- let it go once the batch processor drops the entry.
+local metadata_by_entry = setmetatable({}, {__mode = "k"})
 local batch_processor_manager = bp_manager_mod.new("loki logger", plugin_name)
 
 local schema = {
@@ -67,6 +73,15 @@ local schema = {
             },
             default = {
                 job = "apisix",
+            },
+        },
+        structured_metadata = {
+            type = "object",
+            patternProperties = {
+                [".*"] = {
+                    type = "string",
+                    minLength = 1,
+                },
             },
         },
 
@@ -249,6 +264,28 @@ function _M.log(conf, ctx)
     end
     entry.loki_labels = labels
 
+    -- structured metadata is resolved the same way, but a key whose value
+    -- resolves to an empty string (e.g. a missing request header) is dropped,
+    -- since Loki has nothing to index for it
+    if conf.structured_metadata then
+        local metadata = new_tab(0, 4)
+        local has_metadata = false
+        for key, value in pairs(conf.structured_metadata) do
+            local new_val, err = core.utils.resolve_var(value, ctx.var)
+            if err then
+                core.log.warn("failed to resolve structured metadata '", key,
+                              "' value '", value, "': ", err)
+            elseif new_val ~= "" then
+                metadata[key] = new_val
+                has_metadata = true
+            end
+        end
+
+        if has_metadata then
+            metadata_by_entry[entry] = metadata
+        end
+    end
+
     if batch_processor_manager:add_entry(conf, entry) then
         return
     end
@@ -263,6 +300,7 @@ function _M.log(conf, ctx)
         for _, entry in ipairs(entries) do
             local entry_labels = entry.loki_labels
             local log_time = entry.loki_log_time
+            local metadata = metadata_by_entry[entry]
             -- remove logger internal fields so they don't leak into the encoded
             -- log line, then restore them: the batch processor reuses the same
             -- entry tables on retry, so they must survive a failed flush
@@ -283,9 +321,18 @@ function _M.log(conf, ctx)
                 table_insert(streams, stream)
             end
 
-            table_insert(stream.values, {
-                log_time, line
-            })
+            -- Loki accepts an optional third element holding the structured
+            -- metadata of the line; leave it out when there is none so older
+            -- Loki versions keep working
+            if metadata then
+                table_insert(stream.values, {
+                    log_time, line, metadata
+                })
+            else
+                table_insert(stream.values, {
+                    log_time, line
+                })
+            end
         end
 
         -- build loki request data
