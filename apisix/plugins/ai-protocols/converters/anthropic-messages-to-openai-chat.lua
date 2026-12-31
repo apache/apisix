@@ -573,7 +573,7 @@ function _M.convert_request(request_table, ctx)
                         type = "function",
                         ["function"] = {
                             name = openai_tool_name(block.name, tool_name_map),
-                            arguments = core.json.encode(block.input or {})
+                            arguments = core.json.canonical_encode(block.input or {})
                         }
                     })
                 end
