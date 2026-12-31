@@ -559,3 +559,131 @@ GET /hello
 headtail
 --- error_log eval
 qr/"upstream_latency":[3-9]\d\d\b/
+
+
+
+=== TEST 22: add route with route timeout
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin")
+
+            local code, message, res = t.test('/apisix/admin/routes/1',
+                ngx.HTTP_PUT,
+                 [[{
+                    "uri": "/mysleep",
+                    "timeout": {"connect": 1, "send": 1, "read": 0.5},
+                    "plugins": {
+                        "ext-plugin-post-resp": {}
+                    },
+                    "upstream": {
+                        "nodes": {
+                            "127.0.0.1:1980": 1
+                        },
+                        "type": "roundrobin"
+                    }
+                }]]
+            )
+
+            if code >= 300 then
+                ngx.status = code
+            end
+            ngx.say(message)
+        }
+    }
+--- response_body
+passed
+
+
+
+=== TEST 23: route read timeout is honored
+--- request
+GET /mysleep?seconds=1
+--- error_code: 502
+--- error_log
+failed to request: timeout
+
+
+
+=== TEST 24: add route with upstream timeout only
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin")
+
+            local code, message, res = t.test('/apisix/admin/routes/1',
+                ngx.HTTP_PUT,
+                 [[{
+                    "uri": "/mysleep",
+                    "plugins": {
+                        "ext-plugin-post-resp": {}
+                    },
+                    "upstream": {
+                        "nodes": {
+                            "127.0.0.1:1980": 1
+                        },
+                        "timeout": {"connect": 1, "send": 1, "read": 0.5},
+                        "type": "roundrobin"
+                    }
+                }]]
+            )
+
+            if code >= 300 then
+                ngx.status = code
+            end
+            ngx.say(message)
+        }
+    }
+--- response_body
+passed
+
+
+
+=== TEST 25: upstream read timeout is honored
+--- request
+GET /mysleep?seconds=1
+--- error_code: 502
+--- error_log
+failed to request: timeout
+
+
+
+=== TEST 26: add route with route timeout overriding upstream timeout
+--- config
+    location /t {
+        content_by_lua_block {
+            local t = require("lib.test_admin")
+
+            local code, message, res = t.test('/apisix/admin/routes/1',
+                ngx.HTTP_PUT,
+                 [[{
+                    "uri": "/mysleep",
+                    "timeout": {"connect": 1, "send": 1, "read": 2},
+                    "plugins": {
+                        "ext-plugin-post-resp": {}
+                    },
+                    "upstream": {
+                        "nodes": {
+                            "127.0.0.1:1980": 1
+                        },
+                        "timeout": {"connect": 1, "send": 1, "read": 0.5},
+                        "type": "roundrobin"
+                    }
+                }]]
+            )
+
+            if code >= 300 then
+                ngx.status = code
+            end
+            ngx.say(message)
+        }
+    }
+--- response_body
+passed
+
+
+
+=== TEST 27: route timeout overrides upstream timeout
+--- request
+GET /mysleep?seconds=1
+--- error_code: 200
