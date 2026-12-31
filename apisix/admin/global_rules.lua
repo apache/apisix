@@ -51,7 +51,7 @@ local function check_conf(id, conf, need_id, schema)
         return nil, {error_msg = "invalid configuration: " .. err}
     end
 
-    local ok, err = schema_plugin(conf.plugins)
+    local ok, err = schema_plugin(conf.plugins, nil, true)
     if not ok then
         return nil, {error_msg = err}
     end

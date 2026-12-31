@@ -16,7 +16,7 @@
 --
 
 local core           = require("apisix.core")
-local plugin_checker = require("apisix.plugin").plugin_checker
+local plugin_checker = require("apisix.plugin").global_rule_plugin_checker
 local plugin         = require("apisix.plugin")
 
 local error = error

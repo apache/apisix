@@ -1225,6 +1225,13 @@ _M.plugin_injected_schema = {
                               "to two arguments: `conf` and `ctx`.",
                 type = "string",
             },
+            run_policy = {
+                description = "only in a global rule: when set to prefer_route, the " ..
+                              "global rule's instance of the plugin is skipped for " ..
+                              "requests where the matched route's own instance runs",
+                type = "string",
+                enum = {"prefer_route"},
+            },
         },
         additionalProperties = false,
     }
