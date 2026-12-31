@@ -57,7 +57,7 @@ Every worker process applies the published keys to the TLS listeners of the busi
 
 The Admin API, the Control API, the Status API, the Prometheus export server, the TLS passthrough of Stream, plain TCP and UDP, and the TLS connections to the upstreams keep their own configuration.
 
-A worker applies a new set of keys within a second, then aligns each new connection with it when the connection reaches its ClientHello, without waiting for handshakes to happen. A listener issues stateless tickets only once the complete set of keys is in place, and stops issuing and accepting them before the keys are removed. Changing the keys closes no connection.
+A worker applies a new set of keys within about a second, without waiting for handshakes to happen. A listener issues stateless tickets only once the complete set of keys is in place, and stops issuing and accepting them before the keys are removed. Changing the keys closes no connection.
 
 The local switch `apisix.ssl.ssl_session_tickets` decides whether the business listeners of a node use the shared keys. It is true unless it is set to false. When it is false, or when there is no key to use (the Plugin is not enabled, the keys are empty or cannot be loaded), the business listeners issue no stateless ticket:
 

@@ -219,9 +219,6 @@ end
 
 
 function _M.ssl_client_hello_phase()
-    -- the session ticket keys of this connection follow its context
-    session_ticket_consumer.client_hello()
-
     local sni, err = apisix_ssl.server_name(true)
     if not sni or type(sni) ~= "string" then
         local advise = "please check if the client requests via IP or uses an outdated " ..

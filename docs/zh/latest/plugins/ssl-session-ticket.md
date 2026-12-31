@@ -57,7 +57,7 @@ description: ssl-session-ticket 插件让各个 APISIX 节点的业务 TLS 监�
 
 Admin API、Control API、Status API、Prometheus 导出服务、Stream 的 TLS 透传、普通 TCP 与 UDP，以及到上游的 TLS 连接都保持各自的配置。
 
-worker 会在一秒内应用新的密钥集合，并在每个新连接到达 ClientHello 时让该连接与之对齐，不需要等待握手发生。监听只有在完整的密钥集合安装好之后才签发无状态 ticket，移除密钥之前先停止签发和接受 ticket。更换密钥不会关闭任何连接。
+worker 会在约一秒内应用新的密钥集合，不需要等待握手发生。监听只有在完整的密钥集合安装好之后才签发无状态 ticket，移除密钥之前先停止签发和接受 ticket。更换密钥不会关闭任何连接。
 
 本地开关 `apisix.ssl.ssl_session_tickets` 决定本节点的业务监听是否使用共享密钥，未设置为 false 时即为 true。开关为 false，或者没有可用的密钥（插件未启用，密钥为空或无法加载）时，业务监听不签发无状态 ticket：
 
