@@ -102,6 +102,8 @@ curl -X PUT 'http://127.0.0.1:9180/apisix/admin/ssls/1' \
 - `key`: The private key of the server certificate.
 - `client.ca`: The CA (certificate authority) file to verify the client certificate. For demonstration purposes, the same `CA` is used here.
 
+A TLS session is only resumed under the same `client.ca` and `client.depth` it was created with. After either one changes, clients go through a full handshake. Connections that are already open are kept.
+
 ### Configure the route in APISIX
 
 Use the `curl` command to request the APISIX Admin API to create a route.

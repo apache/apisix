@@ -351,15 +351,19 @@ echo "" | timeout 1 openssl s_client -ign_eof -connect 127.0.0.1:2005 \
 
 
 
-=== TEST 9: request test.com with saved tls session
+=== TEST 9: the saved tls session is not resumed on test.com
 --- legacy_ssl_session_tickets
 --- stream_enable
 --- max_size: 1048576
 --- exec
-echo "" | openssl s_client -connect 127.0.0.1:2005 -servername test.com \
-    -sess_in session.dat
+echo "" | openssl s_client -ign_eof -connect 127.0.0.1:2005 -servername test.com \
+    -sess_in session.dat 2>&1 || true
+--- response_body_like eval
+qr/certificate required/
+--- response_body_unlike eval
+qr/Reused, TLSv|hello world/
 --- error_log
-sni in client hello mismatch hostname of ssl session, sni: test.com, hostname: localhost
+peer did not return a certificate
 
 
 
@@ -402,10 +406,10 @@ qr/hello world[\s\S]*ticket-name-0001|ticket-name-0001[\s\S]*hello world/
 --- max_size: 1048576
 --- exec
 sleep 2; echo "" | timeout 1 openssl s_client -ign_eof -connect 127.0.0.1:2005 \
-    -servername test.com -sess_in session-shared.dat
+    -servername test.com -sess_in session-shared.dat 2>&1 || true
 --- response_body_like eval
-qr/Reused, TLSv/
+qr/certificate required/
 --- response_body_unlike eval
-qr/hello world/
+qr/Reused, TLSv|hello world/
 --- error_log
-sni in client hello mismatch hostname of ssl session, sni: test.com, hostname: localhost
+peer did not return a certificate
