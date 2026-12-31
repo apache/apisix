@@ -19,18 +19,8 @@ local _M = {}
 
 
 local function check(fn)
-    local log = require("apisix.core.log")
-    local old_warn = log.warn
-    local warnings = {}
     local clock = 100
     local old_now = ngx.now
-    log.warn = function(...)
-        local parts = {...}
-        for i, part in ipairs(parts) do
-            parts[i] = tostring(part)
-        end
-        warnings[#warnings + 1] = table.concat(parts)
-    end
     local callbacks = {}
     local timer = ngx.timer
     local old_every = timer.every
@@ -49,9 +39,7 @@ local function check(fn)
         clock = clock + seconds
         ngx.sleep(seconds * 0.06)
     end
-    local ok, err = pcall(fn, lru, monitor, advance, warnings, callbacks)
-    log.warn = old_warn
-    assert(ok, err)
+    fn(lru, monitor, advance, callbacks)
 end
 
 
@@ -59,14 +47,7 @@ local function options(count)
     return {
         count = count,
         ttl = 1000,
-        stats = {
-            name = "test-cache",
-            config = "example.cache_count",
-            interval = 1,
-            min_requests = 3,
-            min_evictions = 1,
-            warning_interval = 4,
-        },
+        stats = {name = "test-cache"},
     }
 end
 
@@ -121,51 +102,31 @@ function _M.capacity()
 end
 
 
-function _M.warnings()
-    check(function(lru, monitor, advance, warnings)
-        local get = lru.new(options(2))
-        for window = 1, 6 do
-            for key = 1, 3 do
-                get("private-key-" .. key, 1, create, "private-value")
-            end
-            advance(1)
-            monitor.report()
-            local expected = window < 2 and 0 or (window < 6 and 1 or 2)
-            assert(#warnings == expected, "warning interval or sustained window threshold")
-        end
-        assert(warnings[1]:find("name=test-cache", 1, true))
-        assert(warnings[1]:find("capacity=2", 1, true))
-        assert(warnings[1]:find("window=", 1, true))
-        assert(warnings[1]:find("misses=3", 1, true))
-        assert(warnings[1]:find("capacity_evictions=3", 1, true))
-        assert(warnings[1]:find("example.cache_count", 1, true))
-        assert(not warnings[1]:find("private", 1, true))
+function _M.snapshot()
+    check(function(lru, monitor, advance)
+        local get = lru.new(options(1))
+        get("private-key", 1, create, "private-value")
+        advance(1)
         local stats = lru.get_stats(get)
-        assert(stats.hits == 0 and stats.misses == 0 and stats.capacity_evictions == 0)
+        assert(stats.window_start == 100 and stats.occupied == 1 and stats.ttl == 1000)
+        assert(not require("cjson").encode(stats):find("private"))
+        assert(not monitor.read().enabled)
     end)
 end
 
 
-function _M.high_hit_rate()
-    check(function(lru, monitor, advance, warnings)
-        local get = lru.new(options(2))
-        for _ = 1, 4 do
-            for key = 1, 3 do
-                get(key, 1, create, key)
-                for _ = 1, 20 do
-                    get(key, 1, create, key)
-                end
-            end
-            advance(1)
-            monitor.report()
-        end
-        assert(#warnings == 0, "a full cache with a high hit rate must stay quiet")
+function _M.same_name()
+    check(function(lru)
+        local a, b = lru.new(options(2)), lru.new(options(2))
+        a("k", 1, create, 1)
+        assert(lru.get_stats(a).id ~= lru.get_stats(b).id)
+        assert(lru.get_stats(b).occupied == 0)
     end)
 end
 
 
 function _M.expiry_and_versions()
-    check(function(lru, monitor, advance, warnings)
+    check(function(lru, _, advance)
         local opts = options(1)
         opts.ttl = 0.01
         opts.invalid_stale = true
@@ -173,13 +134,15 @@ function _M.expiry_and_versions()
         for i = 1, 6 do
             get(i, 1, create, i)
             advance(1)
-            monitor.report()
         end
-        assert(#warnings == 0, "expired victims are not capacity evictions")
+        get(6, 1, create, 6)
+        advance(1)
         for version = 1, 6 do
             get("same-key", version, create, version)
         end
-        assert(lru.get_stats(get).capacity_evictions == 0, "overwrites are not evictions")
+        local stats = lru.get_stats(get)
+        assert(stats.capacity_evictions == 0)
+        assert(stats.loads_missing == 7 and stats.loads_expired == 1 and stats.loads_version == 5)
     end)
 end
 
@@ -241,13 +204,14 @@ function _M.serial()
         assert(ngx.thread.wait(b))
         assert(get("a", 1, slow) == "value" and calls == 1)
         local stats = lru.get_stats(get)
+        assert(stats.loads_missing == 1)
         assert(stats.misses == 2 and stats.hits == 1 and stats.capacity_evictions == 0)
     end)
 end
 
 
 function _M.inactive_and_refresh()
-    check(function(lru, _, advance, _, callbacks)
+    check(function(lru, _, advance, callbacks)
         lru.init_worker()
         local opts = options(1)
         opts.inactive = 0.005
@@ -266,7 +230,9 @@ function _M.inactive_and_refresh()
         get("a", 1, create, "old")
         advance(0.2)
         assert(get("a", 1, create, "new") == "old")
-        callbacks[1]() -- refresh stale entries
+        assert(lru.get_stats(get).loads_expired == 0)
+        callbacks[1]()
+        assert(lru.get_stats(get).loads_expired == 1) -- refresh stale entries
         assert(get("a", 1, create) == "new")
         assert(lru.get_stats(get).capacity_evictions == 0)
     end)
@@ -275,13 +241,7 @@ end
 
 function _M.validation()
     check(function(lru)
-        local invalid = {
-            {}, {name = ""}, {name = "ok", interval = 0},
-            {name = "ok", min_requests = 1.5}, {name = "ok", min_evictions = -1},
-            {name = "ok", miss_ratio = 2}, {name = "ok", config = {}},
-            {name = "ok", warning_interval = math.huge},
-            {name = "ok", consecutive_windows = 0}, {name = "ok", miss_ratio = false},
-        }
+        local invalid = {{}, {name = ""}, {name = 1}}
         assert(not pcall(lru.new, {count = 1.5, stats = {name = "ok"}}))
         for _, stats in ipairs(invalid) do
             assert(not pcall(lru.new, {stats = stats}))
@@ -291,50 +251,31 @@ end
 
 
 function _M.collection()
-    check(function(lru, monitor, advance, warnings)
+    check(function(lru)
         local weak
         do
             local get = lru.new(options(1))
             get("a", 1, create, "a")
-            get("b", 1, create, "b")
+            get("b", 1, create, {owner = get})
             weak = setmetatable({get}, {__mode = "v"})
         end
         collectgarbage("collect")
         collectgarbage("collect")
         assert(weak[1] == nil, "statistics must not keep a cache alive")
-        advance(10)
-        monitor.report()
-        assert(#warnings == 0)
     end)
 end
 
 
-function _M.quiet_window()
-    check(function(lru, monitor, advance, warnings)
-        local get = lru.new(options(2))
-        local function churn()
-            for key = 1, 3 do
-                get(key, 1, create, key)
-            end
-            advance(1)
-            monitor.report()
-        end
-        churn()
+function _M.reuse()
+    check(function(lru, _, advance)
+        local opts = options(1)
+        opts.ttl = 0.01
+        local get = lru.new(opts)
+        get("a", 1, create, "a")
         advance(1)
-        monitor.report() -- an idle interval breaks the pressure streak
-        churn()
-        assert(#warnings == 0)
-        churn()
-        assert(#warnings == 1)
-        get = lru.new(options(3))
-        for _ = 1, 6 do
-            for key = 1, 3 do
-                get(key, 1, create, key)
-            end
-            advance(1)
-            monitor.report()
-        end
-        assert(#warnings == 1, "sufficient capacity should stop warnings after warmup")
+        assert(get("a", 1, create, "b") == "a")
+        local stats = lru.get_stats(get)
+        assert(stats.hits == 1 and stats.loads_expired == 0)
     end)
 end
 
@@ -342,6 +283,35 @@ end
 function _M.queue_parity()
     check(function(_, monitor)
         local new = require("resty.lrucache").new
+        local cache = new(2)
+        local counts = monitor.new(cache, options(2).stats, 2)
+        cache:set("a", false, 0.001)
+        cache:set("b", true, 1000)
+        ngx.sleep(0.02)
+        local _, stale = cache:get("a")
+        assert(stale == false)
+        cache:set("a", true, 1000)
+        assert(cache:get("a"))
+        cache:set("c", true, 1000)
+        assert(cache:get("b") == nil and counts.capacity_evictions == 1)
+        -- A reload can finish after another key has moved to the front.
+        cache:set("a", true, 1000)
+        cache:set("d", true, 1000)
+        assert(cache:get("c") == nil and counts.capacity_evictions == 2)
+        assert(cache:get("a"))
+        cache:set("a", false, 1000, 12)
+        local val, _, flags = cache:get("a")
+        assert(val == false and flags == 12)
+        cache:set("e", true, 1000)
+        assert(counts.capacity_evictions == 3)
+
+        local mt = {__eq = function() return true end}
+        local x, y = setmetatable({}, mt), setmetatable({}, mt)
+        cache:set(x, 10, 1000)
+        cache:set(y, 20, 1000)
+        assert(cache:get(x) == 10 and cache:get(y) == 20)
+        assert(counts.capacity_evictions == 5)
+
         local actual, reference = new(3), new(3)
         local stats = monitor.new(actual, options(3).stats, 3)
         local seed, evictions = 13, 0
@@ -373,35 +343,6 @@ function _M.queue_parity()
             assert(stats.capacity_evictions == evictions)
         end
     end)
-end
-
-
-function _M.real_timer()
-    local lru = require("apisix.core.lrucache")
-    local log = require("apisix.core.log")
-    local old_warn = log.warn
-    local warnings = 0
-    log.warn = function()
-        warnings = warnings + 1
-    end
-    local opts = options(2)
-    opts.stats.interval = 0.1
-    local get = lru.new(opts)
-    lru.init_worker()
-    local ok, err = pcall(function()
-        for key = 1, 3 do
-            get(key, 1, create, key)
-        end
-        ngx.sleep(1.1)
-        assert(warnings == 0)
-        for key = 1, 3 do
-            get(key, 1, create, key)
-        end
-        ngx.sleep(1.1)
-        assert(warnings == 1, "the worker timer must report sustained capacity pressure")
-    end)
-    log.warn = old_warn
-    assert(ok, err)
 end
 
 

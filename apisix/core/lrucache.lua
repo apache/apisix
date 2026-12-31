@@ -22,6 +22,7 @@
 local cache_stats = require("apisix.core.lrucache_stats")
 local lru_new = require("resty.lrucache").new
 local resty_lock = require("resty.lock")
+local getinfo = debug.getinfo
 local log = require("apisix.core.log")
 local pairs = pairs
 local ipairs = ipairs
@@ -100,7 +101,10 @@ local function fetch_valid_cache(lru_obj, invalid_stale, refresh_stale, item_ttl
         end
     end
 
-    return nil
+    if obj or (stale_obj and stale_obj.ver ~= version) then
+        return nil, "loads_version"
+    end
+    return nil, stale_obj and "loads_expired" or "loads_missing"
 end
 
 
@@ -120,8 +124,18 @@ local function new_lru_fun(opts)
     local lru_obj = lru_new(item_count)
 
     local stats
-    if opts and opts.stats then
-        stats = cache_stats.new(lru_obj, opts.stats, item_count)
+    local settings = opts and opts.stats
+    if cache_stats.enabled and not settings then
+        local source = getinfo(2, "Sl")
+        local name = source and source.source:match("^@.*/(apisix/.+%.lua)$")
+        if source and not name then
+            name = source.source:match("^@(apisix/.+%.lua)$")
+                   or source.source:match("^@.*/([^/]+)$")
+        end
+        settings = {name = name and name .. ":" .. source.currentline or "anonymous"}
+    end
+    if settings then
+        stats = cache_stats.new(lru_obj, settings, item_count, item_ttl)
     end
 
     local neg_lru_obj
@@ -152,7 +166,7 @@ local function new_lru_fun(opts)
         end
 
         if not serial_creating or not can_yield_phases[get_phase()] then
-            local cache_obj = fetch_valid_cache(lru_obj, invalid_stale, refresh_stale,
+            local cache_obj, reason = fetch_valid_cache(lru_obj, invalid_stale, refresh_stale,
                                 item_ttl, key, version, create_obj_fun, ...)
             if cache_obj then
                 if stats then
@@ -166,6 +180,7 @@ local function new_lru_fun(opts)
 
             if stats then
                 stats.misses = stats.misses + 1
+                stats[reason] = stats[reason] + 1
             end
             local obj, err = create_obj_fun(...)
             if obj ~= nil then
@@ -210,7 +225,8 @@ local function new_lru_fun(opts)
             return nil, "failed to acquire the lock: " .. err
         end
 
-        cache_obj = fetch_valid_cache(lru_obj, invalid_stale, refresh_stale, item_ttl,
+        local reason
+        cache_obj, reason = fetch_valid_cache(lru_obj, invalid_stale, refresh_stale, item_ttl,
                         key, version, create_obj_fun, ...)
         if cache_obj then
             lock:unlock()
@@ -221,6 +237,9 @@ local function new_lru_fun(opts)
             return cache_obj.val
         end
 
+        if stats then
+            stats[reason] = stats[reason] + 1
+        end
         local obj, err = create_obj_fun(...)
         if obj ~= nil then
             lru_obj:set(key, {val = obj, ver = version}, item_ttl)
@@ -244,7 +263,7 @@ local function new_lru_fun(opts)
 end
 
 
-global_lru_fun = new_lru_fun()
+global_lru_fun = new_lru_fun(cache_stats.enabled and {stats = {name = "global"}})
 
 
 local function plugin_ctx_key_and_ver(api_ctx, extra_key)
@@ -303,6 +322,7 @@ local function refresh_stale_objs()
         end
 
         local ver, ttl = new_obj.ver, new_obj.ttl
+        cache_stats.refresh(lru_obj)
         local obj, err = new_obj.fn(unpack(new_obj.args))
         if obj ~= nil then
             -- the item may have been purged while refreshing; writing it back
@@ -364,7 +384,7 @@ local function init_worker()
     run_every_second("timer_refresh_stale", refresh_stale_objs)
     -- a separate timer, so a slow refresh does not hold up purging
     run_every_second("timer_purge_inactive", purge_inactive_objs)
-    run_every_second("timer_lrucache_stats", cache_stats.report)
+    cache_stats.init_worker()
 end
 
 

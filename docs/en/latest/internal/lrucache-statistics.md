@@ -21,64 +21,80 @@ title: LRU Cache Statistics
 #
 -->
 
-Plugin developers can opt into worker-local statistics when creating a cache:
+## Inspect LRU caches
 
-```lua
-local lrucache = require("apisix.core.lrucache")
-local cached_lookup = lrucache.new({
-    count = 1024,
-    ttl = 60,
-    stats = {
-        name = "example-lookup",
-        config = "plugin_attr.example.cache_count",
-    },
-})
+To collect statistics for HTTP caches created with `core.lrucache.new`, reserve
+a dedicated shared memory zone in `conf/config.yaml` and reload APISIX.
 
-local value, err = cached_lookup(key, version, create_value, arg)
-local stats = lrucache.get_stats(cached_lookup)
+```yaml
+nginx_config:
+  http:
+    custom_lua_shared_dict:
+      lrucache-stats: 1m
 ```
 
-`get_stats` returns a snapshot of `name`, `config`, `capacity`, `window_start`,
-`elapsed`, `hits`, `misses`, and `capacity_evictions` for the current reporting
-window. It returns `nil` for a cache without statistics. Changing the snapshot
-does not change the cache or its counters. Counts are per cache instance and
-worker; equal names do not combine caches.
+Open `http://127.0.0.1:9090/v1/lrucache` in a browser on the data plane.
+The first worker is open by default. Each cache has its own row showing
+entries, capacity and hit rate. Open any number of rows to compare their
+details. Worker labels start at 01 and correspond to the zero-based
+`worker_id` in JSON. The privileged agent has no worker ID.
+The page is read-only and requires no Dashboard. Refresh it to fetch
+another snapshot. For JSON, run the following command.
 
-A hit means the positive cache served the lookup, including a reusable stale
-value. A miss means the initial positive lookup required creation or a lock
-wait. A request is counted once even if the second lookup after acquiring the
-lock finds the value. Negative-cache hits bypass these counters.
+```shell
+curl http://127.0.0.1:9090/v1/lrucache
+```
 
-`capacity_evictions` counts replacements of live least-recently-used entries
-when capacity is exhausted. Replacing an expired entry, updating the same key
-or its version, refreshing a stale value, and deleting an inactive entry do not
-count as capacity evictions. Failed value creation does not insert an entry.
-The accounting follows public cache operations and does not inspect the
-underlying library's private fields.
+Without the zone, the endpoint returns `enabled: false` and an empty process
+list. No publisher runs. Keep the Control API accessible only to trusted clients.
 
-APISIX's worker timer reports each cache after its interval and resets its
-counters. A warning requires both frequent live-entry evictions and a high miss
-rate in consecutive reporting windows. A full cache with a high hit rate stays
-quiet. An idle or healthy reporting window resets the pressure streak.
+## Read a snapshot
 
-| `stats` option | Default | Meaning |
-| --- | --- | --- |
-| `name` | Required | Static cache name for diagnostics. |
-| `config` | `cache count` | Configuration setting to mention in the warning. |
-| `interval` | `60` | Minimum reporting window in seconds. |
-| `min_requests` | `1000` | Minimum positive lookups per window. |
-| `min_evictions` | `100` | Minimum live-entry evictions per window. |
-| `miss_ratio` | `0.5` | Minimum fraction of positive lookups that miss. |
-| `consecutive_windows` | `2` | Consecutive unhealthy windows before warning. |
-| `warning_interval` | `300` | Minimum seconds between warnings for this cache. |
+Each worker and the privileged agent publishes its PID, role and caches every
+two seconds. Every worker reads the same snapshots. A new process replaces the
+previous snapshot for its slot. A snapshot expires after six seconds without
+an update. The page lists unavailable snapshots separately. In JSON,
+`processes` contains the available snapshots and `missing` identifies each
+unavailable worker by role and worker ID, or the privileged agent by role.
+Missing snapshots have no PID or counters. With statistics disabled, both
+lists are empty.
 
-Warnings include the static cache name, capacity, elapsed window, hit and miss
-counts, live-entry eviction count, and configuration hint. Use static names and
-configuration paths, never request-derived names. Cache keys, values and request
-URIs are not included in these diagnostics.
+A cache disappears after garbage collection and the next update.
+If a snapshot no longer fits, the process logs an error and lets its last
+snapshot expire. Increase the zone size if needed.
 
-Statistics are disabled by default. Enabled caches maintain an additional
-bounded queue with at most `count` entries and perform constant-time accounting
-on cache operations. The reporting timer holds weak references, so a cache that
-is no longer used can be collected. This feature does not resize caches or
-change their TTL or invalidation policy.
+The counters cover the last 30 sampling intervals (about 60 seconds), or the
+time since the cache was created if shorter. The JSON fields `window_start`
+and `sampled_at` give the actual bounds in Unix seconds. The page uses UTC.
+A new PID or cache ID starts a new series.
+
+| Field | Meaning |
+| --- | --- |
+| `name`, `id` | Static name or creation site and a process-local ID. |
+| `capacity`, `occupied` | Maximum and used slots, including expired entries still occupying slots. |
+| `ttl` | Configured lifetime in seconds. |
+| `hits`, `misses` | Initial positive-cache lookups. Reused stale values count as hits. |
+| `capacity_evictions` | Unexpired entries displaced when inserting into a full cache. |
+| `loads_missing` | Loader calls for absent keys. |
+| `loads_expired` | Loader calls after expiry, including background refresh attempts. |
+| `loads_version` | Loader calls for a changed version, including expired entries with a different version. |
+
+Load counts include failed calls. Two requests can miss while only one calls
+the loader after locking. A negative-cache hit bypasses the positive cache.
+The hit rate is hits divided by hits plus misses, and is undefined without
+lookups. Occupancy and TTL are current values at the sampling time.
+
+## Name a cache
+
+Use a static name to distinguish caches created at the same location.
+
+```lua
+local get = core.lrucache.new({count = 256, ttl = 60, stats = {name = "routes"}})
+```
+
+An explicit `stats` option also enables local accounting without a shared zone.
+`core.lrucache.get_stats(get)` returns a copy of the local totals since creation.
+Without a name, the page uses a source file and line number when available.
+Snapshots contain no keys or values. Each monitored cache tracks recency and
+expiry for up to its configured capacity. Shared memory writes happen on the
+timer, outside the request path.

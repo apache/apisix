@@ -15,9 +15,15 @@
 -- limitations under the License.
 --
 
--- Opt-in, worker-local accounting. A bounded shadow queue follows the public
+-- Opt-in, worker-local accounting. A bounded queue follows the public
 -- get/set/delete operations, without depending on lua-resty-lrucache internals.
+local json = require("cjson.safe")
+local process = require("ngx.process")
 local log = require("apisix.core.log")
+local ngx = ngx
+local tostring = tostring
+local tonumber = tonumber
+local sort = table.sort
 local now = ngx.now
 local pairs = pairs
 local type = type
@@ -25,9 +31,13 @@ local setmetatable = setmetatable
 local error = error
 local huge = math.huge
 
-local caches = setmetatable({}, {__mode = "k"})
-local getters = setmetatable({}, {__mode = "k"})
-local _M = {}
+local caches = setmetatable({}, {__mode = "kv"})
+local getters = setmetatable({}, {__mode = "kv"})
+local dict = ngx.shared["lrucache-stats"]
+local next_id = 0
+local interval = 2
+local samples = 60 / interval
+local _M = {enabled = dict ~= nil}
 
 
 local function unlink(stats, node)
@@ -56,22 +66,7 @@ local function touch(stats, node)
 end
 
 
-local function positive(opts, name, default, integer)
-    local value = opts[name]
-    if value == nil then
-        return default
-    end
-    if type(value) ~= "number" or not (value > 0 and value < huge)
-       or (integer and value % 1 ~= 0)
-    then
-        error("lrucache stats " .. name .. " must be a positive " ..
-              (integer and "integer" or "number"), 3)
-    end
-    return value
-end
-
-
-function _M.new(cache, opts, capacity)
+function _M.new(cache, opts, capacity, cache_ttl)
     if type(capacity) ~= "number" or not (capacity > 0 and capacity < huge)
        or capacity % 1 ~= 0
     then
@@ -80,58 +75,58 @@ function _M.new(cache, opts, capacity)
     if type(opts) ~= "table" or type(opts.name) ~= "string" or opts.name == "" then
         error("lrucache stats requires a non-empty name", 2)
     end
-    if opts.config ~= nil and type(opts.config) ~= "string" then
-        error("lrucache stats config must be a string", 2)
-    end
-    local miss_ratio = opts.miss_ratio
-    if miss_ratio == nil then
-        miss_ratio = 0.5
-    end
-    if type(miss_ratio) ~= "number" or not (miss_ratio >= 0 and miss_ratio <= 1) then
-        error("lrucache stats miss_ratio must be between zero and one", 2)
-    end
+    next_id = next_id + 1
     local stats = {
+        id = next_id,
         name = opts.name,
-        config = opts.config or "cache count",
         capacity = capacity,
-        interval = positive(opts, "interval", 60),
-        min_requests = positive(opts, "min_requests", 1000, true),
-        min_evictions = positive(opts, "min_evictions", 100, true),
-        consecutive_windows = positive(opts, "consecutive_windows", 2, true),
-        warning_interval = positive(opts, "warning_interval", 300),
-        miss_ratio = miss_ratio,
+        ttl = cache_ttl,
         start = now(),
-        last_warning = -huge,
-        consecutive = 0,
+        loads_missing = 0,
+        loads_expired = 0,
+        loads_version = 0,
         hits = 0,
         misses = 0,
         capacity_evictions = 0,
-        nodes = {},
         size = 0,
     }
 
+    -- Store the accounting node in the cache itself. A second key index
+    -- would also have to remove and insert a key on every eviction.
     local get, set, delete = cache.get, cache.set, cache.delete
     cache.get = function(self, key)
         local value, stale, flags = get(self, key)
-        local node = stats.nodes[key]
-        if node then
+        local node = value or stale
+        if not node then
+            return nil
+        end
+        if node ~= stats.head then
             unlink(stats, node)
             touch(stats, node)
         end
-        return value, stale, flags
+        if stale then
+            return nil, node.value, flags
+        end
+        return node.value, nil, flags
     end
     cache.set = function(self, key, value, ttl, flags)
-        set(self, key, value, ttl, flags)
-        local node = stats.nodes[key]
-        if node then
-            unlink(stats, node)
-        else
+        -- A stale lookup normally leaves this key at the front. Recheck
+        -- after a yielding loader, since another request may have run.
+        local node = stats.head
+        -- Only compare primitive keys here. An __eq metamethod can consider
+        -- distinct table keys equal even though they occupy different slots.
+        if not node or (type(key) ~= "string" and type(key) ~= "number")
+           or node.key ~= key
+        then
+            local live, stale = get(self, key)
+            node = live or stale
+        end
+        local current = now()
+        if not node then
             if stats.size == capacity then
                 node = stats.tail
                 unlink(stats, node)
-                stats.nodes[node.key] = nil
-                -- Replacing an expired slot is not live capacity pressure.
-                if node.expire < 0 or node.expire >= now() then
+                if node.expire < 0 or node.expire >= current then
                     stats.capacity_evictions = stats.capacity_evictions + 1
                 end
             else
@@ -139,17 +134,20 @@ function _M.new(cache, opts, capacity)
                 stats.size = stats.size + 1
             end
             node.key = key
-            stats.nodes[key] = node
+            touch(stats, node)
+        elseif node ~= stats.head then
+            unlink(stats, node)
+            touch(stats, node)
         end
-        node.expire = ttl and now() + ttl or -1
-        touch(stats, node)
+        node.value = value
+        node.expire = ttl and current + ttl or -1
+        set(self, key, node, ttl, flags)
     end
     cache.delete = function(self, key)
+        local live, stale = get(self, key)
         local deleted = delete(self, key)
         if deleted then
-            local node = stats.nodes[key]
-            unlink(stats, node)
-            stats.nodes[key] = nil
+            unlink(stats, live or stale)
             stats.size = stats.size - 1
         end
         return deleted
@@ -164,56 +162,140 @@ function _M.bind(getter, stats)
 end
 
 
-function _M.get(getter)
-    local stats = getters[getter]
-    if not stats then
-        return nil
-    end
-    -- Return a copy: callers cannot reset counters or change warning policy.
+local function snapshot(stats)
     return {
+        id = stats.id,
         name = stats.name,
-        config = stats.config,
         capacity = stats.capacity,
+        occupied = stats.size,
+        ttl = stats.ttl,
         window_start = stats.start,
-        elapsed = now() - stats.start,
         hits = stats.hits,
         misses = stats.misses,
         capacity_evictions = stats.capacity_evictions,
+        loads_missing = stats.loads_missing,
+        loads_expired = stats.loads_expired,
+        loads_version = stats.loads_version,
     }
 end
 
 
-function _M.report()
-    local current = now()
-    for _, stats in pairs(caches) do
-        local elapsed = current - stats.start
-        if elapsed >= stats.interval then
-            local requests = stats.hits + stats.misses
-            if requests >= stats.min_requests
-               and stats.capacity_evictions >= stats.min_evictions
-               and stats.misses / requests >= stats.miss_ratio
-            then
-                stats.consecutive = stats.consecutive + 1
-            else
-                stats.consecutive = 0
-            end
+function _M.get(getter)
+    local stats = getters[getter]
+    if stats then
+        return snapshot(stats)
+    end
+end
 
-            if stats.consecutive >= stats.consecutive_windows
-               and current - stats.last_warning >= stats.warning_interval
-            then
-                log.warn("lrucache capacity pressure: name=", stats.name,
-                         ", capacity=", stats.capacity, ", window=", elapsed,
-                         "s, hits=", stats.hits, ", misses=", stats.misses,
-                         ", capacity_evictions=", stats.capacity_evictions,
-                         "; consider increasing ", stats.config)
-                stats.last_warning = current
-            end
-            stats.hits = 0
-            stats.misses = 0
-            stats.capacity_evictions = 0
-            stats.start = current
+
+function _M.refresh(cache)
+    local stats = caches[cache]
+    if stats then
+        stats.loads_expired = stats.loads_expired + 1
+    end
+end
+
+
+-- Subtract the totals from 30 ticks ago. No per-request timestamp or bucket writes.
+local function recent(stats, timestamp)
+    local row = snapshot(stats)
+    local history = stats.history
+    if not history then
+        history = {}
+        stats.history = history
+        stats.cursor = 1
+    end
+    local previous = history[stats.cursor]
+    history[stats.cursor] = {
+        timestamp = timestamp, hits = row.hits, misses = row.misses,
+        capacity_evictions = row.capacity_evictions, loads_missing = row.loads_missing,
+        loads_expired = row.loads_expired, loads_version = row.loads_version,
+    }
+    stats.cursor = stats.cursor % samples + 1
+    if not previous then
+        return row
+    end
+
+    row.window_start = previous.timestamp
+    row.hits = row.hits - previous.hits
+    row.misses = row.misses - previous.misses
+    row.capacity_evictions = row.capacity_evictions - previous.capacity_evictions
+    row.loads_missing = row.loads_missing - previous.loads_missing
+    row.loads_expired = row.loads_expired - previous.loads_expired
+    row.loads_version = row.loads_version - previous.loads_version
+    return row
+end
+
+
+local function publish(premature)
+    if premature or ngx.worker.exiting() then
+        return
+    end
+
+    local timestamp = now()
+    local rows = setmetatable({}, json.array_mt)
+    for _, stats in pairs(caches) do
+        rows[#rows + 1] = recent(stats, timestamp)
+    end
+    local role = process.type()
+    local slot = role == "privileged agent" and role or tostring(ngx.worker.id())
+    local data, err = json.encode({
+        pid = ngx.worker.pid(),
+        role = role,
+        sampled_at = timestamp,
+        caches = rows,
+    })
+    if data then
+        -- Replace a whole process atomically. Never evict another worker's snapshot.
+        local ok
+        ok, err = dict:safe_set(slot, data, 3 * interval)
+        if ok then
+            return
         end
     end
+    log.error("failed to publish LRU cache statistics: ", err)
+end
+
+
+function _M.init_worker()
+    if not dict then
+        return
+    end
+    publish(false)
+    local ok, err = ngx.timer.every(interval, publish)
+    if not ok then
+        log.error("failed to start LRU cache statistics timer: ", err)
+    end
+end
+
+
+function _M.read()
+    local processes = setmetatable({}, json.array_mt)
+    local missing = setmetatable({}, json.array_mt)
+    local result = {enabled = _M.enabled, processes = processes, missing = missing}
+    if not dict then
+        return result
+    end
+
+    local function append(slot)
+        local data = dict:get(slot)
+        local row = data and json.decode(data)
+        if row then
+            row.worker_id = tonumber(slot)
+            sort(row.caches, function(a, b) return a.id < b.id end)
+            processes[#processes + 1] = row
+        else
+            -- A missing slot has no reliable PID or counters.
+            local id = tonumber(slot)
+            missing[#missing + 1] = {role = id and "worker" or slot, worker_id = id}
+        end
+    end
+
+    for id = 0, ngx.worker.count() - 1 do
+        append(tostring(id))
+    end
+    append("privileged agent")
+    return result
 end
 
 

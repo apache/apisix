@@ -216,8 +216,8 @@ A/B testing, canary release, blue-green deployment, limit rate, defense against 
   - [Azure Functions](docs/en/latest/plugins/azure-functions.md): Seamless integration with Azure Serverless Function as a dynamic upstream to proxy all requests for a particular URI to the Microsoft Azure cloud.
   - [Apache OpenWhisk](docs/en/latest/plugins/openwhisk.md): Seamless integration with Apache OpenWhisk as a dynamic upstream to proxy all requests for a particular URI to your own OpenWhisk cluster.
 
-Plugin developers can enable [worker-local LRU cache statistics](docs/en/latest/internal/lrucache-statistics.md)
-to diagnose sustained capacity evictions and cache misses.
+The [LRU cache statistics page](docs/en/latest/internal/lrucache-statistics.md)
+shows caches across workers and the privileged agent on one APISIX instance.
 
 ## Benchmark
 

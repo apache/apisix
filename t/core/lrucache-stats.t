@@ -22,9 +22,11 @@ plan 'no_plan';
 my $root = cwd();
 add_block_preprocessor(sub {
     my ($block) = @_;
+    my $extra = $block->http_config // "";
     $block->set_value("http_config", qq{
         lua_package_path "$root/?.lua;$root/t/?.lua;;";
         lua_shared_dict lrucache-lock 1m;
+        $extra
     });
 });
 
@@ -92,11 +94,11 @@ passed
 
 
 
-=== TEST 4: warnings
+=== TEST 4: snapshot
 --- config
     location /t {
         content_by_lua_block {
-            require("lib.test_lrucache_stats").warnings()
+            require("lib.test_lrucache_stats").snapshot()
             ngx.say("passed")
         }
     }
@@ -110,11 +112,11 @@ passed
 
 
 
-=== TEST 5: high hit rate
+=== TEST 5: same name
 --- config
     location /t {
         content_by_lua_block {
-            require("lib.test_lrucache_stats").high_hit_rate()
+            require("lib.test_lrucache_stats").same_name()
             ngx.say("passed")
         }
     }
@@ -254,11 +256,11 @@ passed
 
 
 
-=== TEST 13: quiet window
+=== TEST 13: reuse
 --- config
     location /t {
         content_by_lua_block {
-            require("lib.test_lrucache_stats").quiet_window()
+            require("lib.test_lrucache_stats").reuse()
             ngx.say("passed")
         }
     }
@@ -290,11 +292,47 @@ passed
 
 
 
-=== TEST 15: real worker reporting timer
+=== TEST 15: old counts leave the sampling window and collected caches disappear
+--- http_config
+    lua_shared_dict lrucache-stats 1m;
 --- config
     location /t {
         content_by_lua_block {
-            require("lib.test_lrucache_stats").real_timer()
+            local lru = require("apisix.core.lrucache")
+            local stats = require("apisix.core.lrucache_stats")
+            local every = ngx.timer.every
+            local publish
+            ngx.timer.every = function(interval, fn)
+                assert(interval == 2)
+                publish = fn
+                return true
+            end
+            stats.init_worker()
+            ngx.timer.every = every
+            local function find()
+                for _, row in ipairs(stats.read().processes[1].caches) do
+                    if row.name == "window" then
+                        return row
+                    end
+                end
+            end
+            local get = lru.new({stats = {name = "window"}})
+            get("a", 1, function() return true end)
+            publish()
+            assert(find().loads_missing == 1)
+            get("a", 1)
+            for _ = 1, 29 do
+                publish()
+            end
+            assert(find().hits == 1 and find().misses == 1)
+            publish()
+            assert(find().hits == 1 and find().misses == 0)
+            assert(lru.get_stats(get).misses == 1)
+            get = nil
+            collectgarbage("collect")
+            collectgarbage("collect")
+            publish()
+            assert(not find())
             ngx.say("passed")
         }
     }
@@ -302,7 +340,6 @@ passed
 GET /t
 --- response_body
 passed
---- timeout: 5
 --- no_error_log
 [error]
 [alert]
