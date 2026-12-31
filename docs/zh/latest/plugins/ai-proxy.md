@@ -607,6 +607,229 @@ curl "http://127.0.0.1:9080/anything" -X POST \
 }
 ```
 
+### 代理到 OpenAI 兼容服务
+
+以下示例演示了如何配置 `ai-proxy` 插件，将请求代理到没有专用 `provider` 值但提供 OpenAI 兼容 API 的服务。将 `provider` 设置为 `openai-compatible`，并将 `override.endpoint` 设置为该服务 Chat Completions 端点的完整 URL。此示例使用 [MartLLM](https://martllm.com/docs/quickstart)，其模型名称包含模型厂商，例如 `deepseek/deepseek-v4-flash`。
+
+获取该服务的 API 密钥并保存到环境变量：
+
+```shell
+export MARTLLM_API_KEY='<your-api-key>'
+```
+
+<Tabs
+groupId="api"
+defaultValue="admin-api"
+values={[
+{label: 'Admin API', value: 'admin-api'},
+{label: 'ADC', value: 'adc'},
+{label: 'Ingress Controller', value: 'aic'}
+]}>
+
+<TabItem value="admin-api">
+
+创建路由并配置 `ai-proxy` 插件：
+
+```shell
+curl "http://127.0.0.1:9180/apisix/admin/routes" -X PUT \
+  -H "X-API-KEY: ${admin_key}" \
+  -d '{
+    "id": "ai-proxy-route",
+    "uri": "/anything",
+    "methods": ["POST"],
+    "plugins": {
+      "ai-proxy": {
+        "provider": "openai-compatible",
+        "auth": {
+          "header": {
+            "Authorization": "Bearer '"$MARTLLM_API_KEY"'"
+          }
+        },
+        "options": {
+          "model": "deepseek/deepseek-v4-flash"
+        },
+        "override": {
+          "endpoint": "https://api.martllm.com/v1/chat/completions"
+        }
+      }
+    }
+  }'
+```
+
+</TabItem>
+
+<TabItem value="adc">
+
+创建包含 `ai-proxy` 插件配置的路由：
+
+```yaml title="adc.yaml"
+services:
+  - name: openai-compatible-service
+    routes:
+      - name: openai-compatible-route
+        uris:
+          - /anything
+        methods:
+          - POST
+        plugins:
+          ai-proxy:
+            provider: openai-compatible
+            auth:
+              header:
+                Authorization: "Bearer ${MARTLLM_API_KEY}"
+            options:
+              model: deepseek/deepseek-v4-flash
+            override:
+              endpoint: https://api.martllm.com/v1/chat/completions
+```
+
+将配置同步到网关：
+
+```shell
+adc sync -f adc.yaml
+```
+
+</TabItem>
+
+<TabItem value="aic">
+
+<Tabs
+groupId="k8s-api"
+defaultValue="gateway-api"
+values={[
+{label: 'Gateway API', value: 'gateway-api'},
+{label: 'APISIX CRD', value: 'apisix-crd'}
+]}>
+
+<TabItem value="gateway-api">
+
+```yaml title="openai-compatible-ic.yaml"
+apiVersion: apisix.apache.org/v1alpha1
+kind: PluginConfig
+metadata:
+  namespace: aic
+  name: ai-proxy-plugin-config
+spec:
+  plugins:
+    - name: ai-proxy
+      config:
+        provider: openai-compatible
+        auth:
+          header:
+            Authorization: "Bearer your-api-key"
+        options:
+          model: deepseek/deepseek-v4-flash
+        override:
+          endpoint: https://api.martllm.com/v1/chat/completions
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  namespace: aic
+  name: openai-compatible-route
+spec:
+  parentRefs:
+    - name: apisix
+  rules:
+    - matches:
+        - path:
+            type: Exact
+            value: /anything
+          method: POST
+      filters:
+        - type: ExtensionRef
+          extensionRef:
+            group: apisix.apache.org
+            kind: PluginConfig
+            name: ai-proxy-plugin-config
+```
+
+</TabItem>
+
+<TabItem value="apisix-crd">
+
+```yaml title="openai-compatible-ic.yaml"
+apiVersion: apisix.apache.org/v2
+kind: ApisixRoute
+metadata:
+  namespace: aic
+  name: openai-compatible-route
+spec:
+  ingressClassName: apisix
+  http:
+    - name: openai-compatible-route
+      match:
+        paths:
+          - /anything
+        methods:
+          - POST
+      plugins:
+      - name: ai-proxy
+        enable: true
+        config:
+          provider: openai-compatible
+          auth:
+            header:
+              Authorization: "Bearer your-api-key"
+          options:
+            model: deepseek/deepseek-v4-flash
+          override:
+            endpoint: https://api.martllm.com/v1/chat/completions
+```
+
+</TabItem>
+
+</Tabs>
+
+将配置应用到集群：
+
+```shell
+kubectl apply -f openai-compatible-ic.yaml
+```
+
+</TabItem>
+
+</Tabs>
+
+向路由发送 POST 请求，在请求体中包含示例问题：
+
+```shell
+curl "http://127.0.0.1:9080/anything" -X POST \
+  -H "Content-Type: application/json" \
+  -d '{
+    "messages": [
+      {
+        "role": "system",
+        "content": "You are an AI assistant that helps people find information."
+      },
+      {
+        "role": "user",
+        "content": "Write me a 50-word introduction for Apache APISIX."
+      }
+    ]
+  }'
+```
+
+你应该收到类似以下的响应：
+
+```json
+{
+  ...
+  "choices": [
+    {
+      "index": 0,
+      "message": {
+        "role": "assistant",
+        "content": "Apache APISIX is a dynamic, real-time, high-performance API gateway and cloud-native platform. It provides rich traffic management features like load balancing, dynamic upstream, canary release, circuit breaking, authentication, observability, and more. Designed for microservices and serverless architectures, APISIX ensures scalability, security, and seamless integration with modern DevOps workflows."
+      },
+      "logprobs": null,
+      "finish_reason": "stop"
+    }
+  ],
+  ...
+}
+```
+
 ### 代理到 Azure OpenAI
 
 以下示例演示了如何配置 `ai-proxy` 插件以将请求代理到其他 LLM 服务，如 Azure OpenAI。
