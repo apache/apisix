@@ -262,7 +262,7 @@ done
 
             local cookie = res1.headers["Set-Cookie"]
             local re_url = res1.headers["Location"]
-            local m, err = ngx.re.match(re_url, "state=([0-9]*)")
+            local m, err = ngx.re.match(re_url, "state=([0-9a-f]{32})")
             if err or not m then
                 log.error(err)
                 ngx.exit()
@@ -349,11 +349,11 @@ no session found
 
             local cookie = res1.headers["Set-Cookie"]
             local re_url = res1.headers["Location"]
-            local m, err = ngx.re.match(re_url, "state=([0-9]*)")
+            local m, err = ngx.re.match(re_url, "state=([0-9a-f]{32})")
             if err or not m then
                 log.error(err)
             end
-            local state = m[1]+10
+            local state = m[1] .. "0"
 
             local res2, err2 = httpc:request_uri(callback_url..state, {
                 method = "GET",
@@ -410,7 +410,7 @@ invalid state
 
             local cookie = res1.headers["Set-Cookie"]
             local re_url = res1.headers["Location"]
-            local m, err = ngx.re.match(re_url, "state=([0-9]*)")
+            local m, err = ngx.re.match(re_url, "state=([0-9a-f]{32})")
             if err or not m then
                 log.error(err)
                 ngx.exit()
@@ -625,7 +625,7 @@ done
             end
 
             local pre_cookie = res1.headers["Set-Cookie"]
-            local m, err = ngx.re.match(loc1, "state=([0-9]*)", "jo")
+            local m, err = ngx.re.match(loc1, "state=([0-9a-f]{32})", "jo")
             if err or not m then
                 log.error(err or "no state")
                 return
@@ -750,7 +750,7 @@ done
                 return
             end
             local pre_cookie = res1.headers["Set-Cookie"]
-            local m = ngx.re.match(res1.headers["Location"] or "", "state=([0-9]*)", "jo")
+            local m = ngx.re.match(res1.headers["Location"] or "", "state=([0-9a-f]{32})", "jo")
             if not m then
                 ngx.say("no state in redirect")
                 return
@@ -791,3 +791,47 @@ done
 --- timeout: 15
 --- response_body
 passed
+
+
+
+=== TEST 15: state does not follow the worker's math.random sequence
+--- config
+    location /t {
+        content_by_lua_block {
+            local httpc = require("resty.http").new()
+            local base = "http://127.0.0.1:" .. ngx.var.server_port
+
+            local function request_state()
+                local res = httpc:request_uri(base .. "/anything/d", {method = "GET"})
+                if not res or res.status ~= 302 then
+                    return nil
+                end
+                local m = ngx.re.match(res.headers["Location"] or "",
+                                      "state=([0-9a-f]{32})", "jo")
+                return m and m[1]
+            end
+
+            -- apisix.patch wraps math.randomseed to seed only once per worker,
+            -- so reach the original to replay the same sequence twice
+            local reseed = math.randomseed
+            for i = 1, 16 do
+                local name, value = debug.getupvalue(math.randomseed, i)
+                if not name then
+                    break
+                end
+                if name == "math_randomseed" then
+                    reseed = value
+                    break
+                end
+            end
+
+            reseed(12345)
+            local first = request_state()
+            reseed(12345)
+            local second = request_state()
+
+            ngx.say("distinct: ", tostring(first ~= nil and second ~= nil and first ~= second))
+        }
+    }
+--- response_body
+distinct: true
