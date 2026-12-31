@@ -653,21 +653,23 @@ max_tokens=555 temperature=0.1
             local http = require("resty.http").new()
             local res = assert(http:request_uri("http://127.0.0.1:" .. ngx.var.server_port .. "/chat", {
                 method = "POST",
-                body = '{"messages":[{"role":"user","content":"hi"}],"stream":true}',
+                body = '{"messages":[{"role":"user","content":"hi"}],"stream":true,'
+                    .. '"stream_options":{"include_usage":false,"continuous_usage_stats":true}}',
                 headers = { ["Content-Type"] = "application/json" },
             }))
             local cjson = require("cjson.safe")
             local body = cjson.decode(res.body)
             local echoed = cjson.decode(body.choices[1].message.content)
-            -- Non-force mode: stream_options.include_usage was set by
-            -- prepare_outgoing_request; extra=1 should be filled in without
-            -- disturbing include_usage.
-            ngx.say("include_usage=", tostring(echoed.stream_options.include_usage),
-                    " extra=", tostring(echoed.stream_options.extra))
+            -- The adapter enables usage, preserves the client's other options,
+            -- and the non-force override fills in the missing key.
+            local opts = echoed.stream_options
+            ngx.say("include_usage=", tostring(opts.include_usage),
+                    " continuous_usage_stats=", tostring(opts.continuous_usage_stats),
+                    " extra=", tostring(opts.extra))
         }
     }
 --- response_body
-include_usage=true extra=1
+include_usage=true continuous_usage_stats=true extra=1
 
 
 

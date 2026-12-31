@@ -92,12 +92,13 @@ end
 
 
 --- Prepare the outgoing request body for the target provider.
--- Injects stream_options so the provider includes usage in streaming responses.
--- Called after protocol conversion in build_request(), covering both passthrough
--- and convert scenarios.
+-- Request usage without discarding provider-specific streaming options.
 function _M.prepare_outgoing_request(body)
     if body.stream then
-        body.stream_options = { include_usage = true }
+        if type(body.stream_options) ~= "table" or core.table.isarray(body.stream_options) then
+            body.stream_options = {}
+        end
+        body.stream_options.include_usage = true
         return true
     end
     return false

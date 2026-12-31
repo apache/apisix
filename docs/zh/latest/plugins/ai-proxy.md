@@ -74,6 +74,8 @@ import TabItem from '@theme/TabItem';
 | `messages.role`    | String | 是      | 消息的角色（`system`、`user`、`assistant`）。|
 | `messages.content` | String | 是      | 消息的内容。                             |
 
+对于 Chat Completions 流式请求（`"stream": true`），APISIX 会将 `stream_options.include_usage` 设为 `true` 以统计 token 用量，同时保留客户端传入的其他选项，如 `continuous_usage_stats`。这些选项是否生效取决于上游服务商。
+
 ### Bedrock Converse 请求格式
 
 当 `provider` 设置为 `bedrock` 时，插件期望请求采用 [Bedrock Converse API](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_Converse.html) 格式。请求 URI 必须以 `/converse` 结尾，且请求体必须包含 `messages` 数组。
