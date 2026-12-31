@@ -41,7 +41,7 @@ After enabling the Plugin, APISIX will start collecting relevant metrics, such a
 
 When upgrading to `nginx-lua-prometheus-api7` 2.x, restart each APISIX instance or replace its container so it starts with an empty `prometheus-metrics` shared dictionary. APISIX loads the plugin by default even if no route enables it. A configuration reload reuses the 1.x dictionary and prevents the new client from initializing. Use the same restart procedure when rolling back. The client requires OpenResty 1.31.9.1 or later with atomic `ngx.shared.DICT:compare_expire` support.
 
-Run `apisix init` with the new APISIX version to check your custom histogram buckets before starting it. APISIX rejects arrays with more than 254 boundaries, non-finite values, or boundaries that do not strictly increase. An empty array keeps only the `+Inf` bucket. Changing the boundaries resets that histogram.
+Run `apisix init` with the new APISIX version to check your custom histogram buckets before starting it. APISIX rejects arrays with more than 254 boundaries, non-finite values, or boundaries that do not strictly increase. An empty array keeps only the `+Inf` bucket. Changing the boundaries resets that histogram. APISIX also rejects a metric `expire` value outside the range from 0 to 4294967296 seconds.
 
 Scrapes now include leading buckets with zero observations, which can increase the number of time series. Match samples by metric name and labels because their order can change.
 

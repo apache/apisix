@@ -23,6 +23,7 @@ local math_huge = math.huge
 local pairs = pairs
 local pcall = pcall
 local require = require
+local tonumber = tonumber
 local type = type
 local schema_def = require("apisix.schema_def")
 
@@ -535,6 +536,16 @@ local function validate_buckets(buckets)
 end
 
 
+-- The client also returns nil for a metric with an expiry outside this range.
+local function validate_expire(expire)
+    local value = tonumber(expire)
+    if not value or not (value >= 0 and value <= 4294967296) then
+        return false, "expected a number of seconds from 0 to 4294967296"
+    end
+    return true
+end
+
+
 function _M.validate(yaml_conf)
     local validator = jsonschema.generate_validator(config_schema)
     local ok, err = validator(yaml_conf)
@@ -549,6 +560,18 @@ function _M.validate(yaml_conf)
                 local ok, err = validate_buckets(prometheus[field])
                 if not ok then
                     return false, "invalid plugin_attr.prometheus." .. field .. ": " .. err
+                end
+            end
+        end
+
+        if type(prometheus.metrics) == "table" then
+            for name, metric in pairs(prometheus.metrics) do
+                if type(metric) == "table" and metric.expire ~= nil then
+                    local ok, err = validate_expire(metric.expire)
+                    if not ok then
+                        return false, "invalid plugin_attr.prometheus.metrics." .. name
+                                      .. ".expire: " .. err
+                    end
                 end
             end
         end
