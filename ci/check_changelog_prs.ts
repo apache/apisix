@@ -80,6 +80,9 @@ const IGNORE_PRS = [
     // 3.21.0: documentation typo (#13837), GitHub Actions upgrades, and
     // test dependencies under t/ (#14007, #14020).
     13837, 13846, 13847, 13849, 13962, 14007, 14020,
+    // 3.22.0: GitHub Actions upgrades, and follow-ups cited in the entry of
+    // the new plugin they change (#14364 in #14290, #14484 in #14288).
+    13845, 14179, 14180, 14364, 14484,
 ];
 
 

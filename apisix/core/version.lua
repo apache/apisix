@@ -20,5 +20,5 @@
 -- @module core.version
 
 return {
-    VERSION = "3.21.0"
+    VERSION = "3.22.0"
 }
