@@ -503,6 +503,8 @@ end
 function _M.run(route, ctx, plugin_funcs)
     local server, err
 
+    ctx.balancer_peer_set = false
+
     if ctx.picked_server then
         -- use the server picked in the access phase
         server = ctx.picked_server
@@ -512,6 +514,10 @@ function _M.run(route, ctx, plugin_funcs)
 
     else
         if ctx.proxy_retry_deadline and ctx.proxy_retry_deadline < ngx_now() then
+            if ctx.up_checker then
+                local state, code = get_last_failure()
+                report_failure(ctx, ctx.up_checker, ctx.upstream_conf, state, code)
+            end
             -- retry count is (try count - 1)
             core.log.error("proxy retry timeout, retry count: ", (ctx.balancer_try_count or 1) - 1,
                            ", deadline: ", ctx.proxy_retry_deadline, " now: ", ngx_now())
@@ -536,6 +542,9 @@ function _M.run(route, ctx, plugin_funcs)
         end
 
         local _, run = plugin_funcs("before_proxy")
+        if ctx._resp_source == "apisix" or ctx.stream_rejected_code then
+            return
+        end
         -- always recreate request as the request may be changed by plugins
         if run or header_changed then
             balancer.recreate_request()
@@ -552,6 +561,7 @@ function _M.run(route, ctx, plugin_funcs)
     end
 
     ctx.proxy_passed = true
+    ctx.balancer_peer_set = true
 end
 
 
