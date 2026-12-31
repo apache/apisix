@@ -102,7 +102,7 @@ local function get_rules(ctx, conf)
     end
 
     local rules = {}
-    for _, rule in ipairs(conf.rules) do
+    for idx, rule in ipairs(conf.rules) do
         -- a rule keyed on a var absent for this request just doesn't apply
         local key, _, n_resolved = core.utils.resolve_var(rule.key, ctx.var)
         if n_resolved == 0 then
@@ -126,6 +126,7 @@ local function get_rules(ctx, conf)
             burst = burst,
             key_type = "constant",
             key = key,
+            idx = idx,
         })
 
         ::CONTINUE::
@@ -134,14 +135,21 @@ local function get_rules(ctx, conf)
 end
 
 
-local function gen_limit_key(conf, ctx, key)
+local function gen_limit_key(conf, ctx, key, rule)
     local parent = conf._meta and conf._meta._parent
     if not parent or not parent.resource_key then
         core.log.error("failed to generate key invalid parent: ", core.json.encode(parent))
         return nil
     end
 
-    local new_key = parent.resource_key .. ':' .. apisix_plugin.conf_version(conf) .. ':' .. key
+    local prefix = parent.resource_key .. ':' .. apisix_plugin.conf_version(conf) .. ':'
+    local new_key
+    if rule.idx then
+        -- each rule keeps its own counter, even when keys resolve to the same value
+        new_key = prefix .. rule.idx .. ':' .. key
+    else
+        new_key = prefix .. key
+    end
     if conf._vid then
         -- conf has _vid means it's from workflow plugin, add _vid to the key
         -- so that the counter is unique per action.
@@ -214,7 +222,7 @@ local function run_limit_conn(conf, rule, ctx)
         key = ctx.var["remote_addr"]
     end
 
-    key = gen_limit_key(conf, ctx, key)
+    key = gen_limit_key(conf, ctx, key, rule)
     if not key then
         if conf.allow_degradation then
             return
