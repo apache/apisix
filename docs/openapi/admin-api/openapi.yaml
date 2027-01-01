@@ -344,6 +344,8 @@ components:
       $ref: ./components/schemas/Upstream.yaml
     UpstreamRead:
       $ref: ./components/schemas/UpstreamRead.yaml
+    UpstreamReadCommon:
+      $ref: ./components/schemas/UpstreamReadCommon.yaml
     Plugins:
       $ref: ./components/schemas/Plugins.yaml
     Route:
