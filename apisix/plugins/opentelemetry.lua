@@ -81,6 +81,22 @@ local function is_valid_trace_id(trace_id)
     return true
 end
 
+
+-- Istio/Envoy generate X-Request-Id as a canonical UUID
+-- (8-4-4-4-12 hex digits). Removing the hyphens yields exactly the
+-- 32-hex trace_id OpenTelemetry requires, preserving correlation
+-- across the mesh instead of falling back to a random trace_id.
+-- expects an already-lowercased string; returns nil for non-UUID input
+local function normalize_uuid_trace_id(trace_id)
+    local a, b, c, d, e = trace_id:match(
+        "^([0-9a-f]+)%-([0-9a-f]+)%-([0-9a-f]+)%-([0-9a-f]+)%-([0-9a-f]+)$")
+    if not a or #a ~= 8 or #b ~= 4 or #c ~= 4 or #d ~= 4 or #e ~= 12 then
+        return nil
+    end
+
+    return a .. b .. c .. d .. e
+end
+
 local metadata_schema = {
     type = "object",
     properties = {
@@ -268,11 +284,14 @@ local function create_tracer_obj(conf, plugin_info)
                             or ngx_var.request_id
 
             -- a duplicated X-Request-Id makes get_headers() return a table;
-            -- only a plain, valid 32-hex string can be used as a trace_id,
-            -- anything else (UUID, table, empty, ...) falls back to the
-            -- default generator instead of crashing the otlp encoder
+            -- only a plain string can be used as a trace_id: either a valid
+            -- 32-hex value or a canonical UUID (e.g. from Istio/Envoy) with
+            -- its hyphens removed. Anything else (table, empty, non-hex,
+            -- all-zero, ...) falls back to the default generator instead
+            -- of crashing the otlp encoder
             if type(trace_id) == "string" then
                 trace_id = string_lower(trace_id)
+                trace_id = normalize_uuid_trace_id(trace_id) or trace_id
                 if is_valid_trace_id(trace_id) then
                     return trace_id, id_generator.new_span_id()
                 end
