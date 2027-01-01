@@ -185,14 +185,13 @@ reached max_retries 1
 
 
 
-=== TEST 3: fast failure within retry_on_failure_within_ms still triggers fallback
+=== TEST 3: set up successful and failing fallbacks within retry_on_failure_within_ms
 --- config
     location /t {
         content_by_lua_block {
             local t = require("lib.test_admin").test
-            local code, body = t('/apisix/admin/routes/1',
-                 ngx.HTTP_PUT,
-                 [[{
+            local route = require("cjson").decode(
+                [[{
                     "uri": "/anything",
                     "plugins": {
                         "ai-proxy-multi": {
@@ -207,9 +206,16 @@ reached max_retries 1
                     }
                 }]]
             )
-            if code >= 300 then
-                ngx.status = code
-            end
+            local code, body = t("/apisix/admin/routes/1", ngx.HTTP_PUT, route)
+            assert(code == 200 or code == 201, body)
+
+            route.uri = "/anything-fail"
+            local conf = route.plugins["ai-proxy-multi"]
+            conf.instances[2].name = "slow-err"
+            conf.instances[2].override.endpoint = "http://127.0.0.1:6732"
+            conf.max_retries = 1
+            code, body = t("/apisix/admin/routes/2", ngx.HTTP_PUT, route)
+            assert(code == 200 or code == 201, body)
             ngx.say(body)
         }
     }
@@ -218,10 +224,63 @@ passed
 
 
 
-=== TEST 4: fast failure falls back to the healthy instance and logs the upstream error body
---- request
-POST /anything
-{ "messages": [ { "role": "user", "content": "What is 1+1?"} ] }
+=== TEST 4: log the first error and release active counts whether fallback succeeds or fails
+--- config
+    location /t {
+        content_by_lua_block {
+            local http = require("resty.http")
+            local exporter = require("apisix.plugins.prometheus.exporter")
+
+            local function request(uri)
+                return assert(http.new():request_uri(
+                    "http://127.0.0.1:" .. ngx.var.server_port .. uri, {
+                        method = "POST",
+                        headers = { ["Content-Type"] = "application/json" },
+                        body = [[{ "messages": [ { "role": "user", "content": "What is 1+1?"} ] }]],
+                    }))
+            end
+
+            local function counts_match(route_id, fallback, expected)
+                local counts = {}
+                for _, line in ipairs(exporter.metric_data()) do
+                    if line:find("apisix_llm_active_connections{", 1, true) == 1
+                        and line:find('route_id="' .. route_id .. '"', 1, true)
+                    then
+                        local node = line:match('node="([^"]*)"')
+                        if node == "fast-err" or node == fallback then
+                            assert(counts[node] == nil, line)
+                            counts[node] = tonumber(line:match("}%s+(%S+)"))
+                            assert(counts[node] >= 0, line)
+                        end
+                    end
+                end
+                return counts["fast-err"] == 0 and counts[fallback] == expected
+            end
+
+            local function wait_for_counts(route_id, fallback, expected)
+                local deadline = ngx.now() + 3
+                while not counts_match(route_id, fallback, expected) do
+                    assert(ngx.now() < deadline, "expected fast-err=0 and "
+                           .. fallback .. "=" .. expected)
+                    ngx.sleep(0.05)
+                end
+            end
+
+            local res = request("/anything")
+            assert(res.status == 200, res.status)
+            assert(res.body == "success", res.body)
+            wait_for_counts("1", "success", 0)
+
+            local thread = ngx.thread.spawn(request, "/anything-fail")
+            wait_for_counts("2", "slow-err", 1)
+            local ok, failed = ngx.thread.wait(thread)
+            assert(ok, failed)
+            assert(failed.status == 500, failed.status)
+            assert(failed.body:find("slow internal error", 1, true), failed.body)
+            wait_for_counts("2", "slow-err", 0)
+            ngx.print(res.body)
+        }
+    }
 --- response_body chomp
 success
 --- error_code: 200
