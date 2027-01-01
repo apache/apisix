@@ -1,0 +1,19 @@
+{
+  "status": "ask",
+  "transformed_payload": null,
+  "findings": [
+    {
+      "source": {
+        "kind": "detector",
+        "plugin": "prompt_guard",
+        "detector_id": "det-prompt-guard",
+        "detector_name": "Prompt Guard"
+      },
+      "signal": { "type": "jailbreak", "confidence": 0.62 },
+      "outcome": { "action": "ask" },
+      "not_executed": false
+    }
+  ],
+  "trace_id": "trace-ask",
+  "request_id": "req-ask"
+}

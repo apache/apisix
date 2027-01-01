@@ -1,0 +1,7 @@
+{
+  "status": "allow",
+  "transformed_payload": null,
+  "findings": [],
+  "trace_id": "trace-allow",
+  "request_id": "req-allow"
+}

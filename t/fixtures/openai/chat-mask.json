@@ -1,0 +1,1 @@
+{"id":"chatcmpl-mask","object":"chat.completion","model":"mock","choices":[{"index":0,"message":{"role":"assistant","content":"please mask-me this secret"},"finish_reason":"stop"}],"usage":{"prompt_tokens":8,"completion_tokens":6,"total_tokens":14}}

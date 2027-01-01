@@ -1,0 +1,19 @@
+{
+  "status": "block",
+  "transformed_payload": null,
+  "findings": [
+    {
+      "source": {
+        "kind": "detector",
+        "plugin": "prompt_guard",
+        "detector_id": "det-prompt-guard",
+        "detector_name": "Prompt Guard"
+      },
+      "signal": { "type": "guard_failed_closed", "confidence": 1 },
+      "outcome": { "action": "block" },
+      "not_executed": true
+    }
+  ],
+  "trace_id": "trace-failed-closed",
+  "request_id": "req-failed-closed"
+}

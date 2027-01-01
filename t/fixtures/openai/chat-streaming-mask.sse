@@ -1,0 +1,10 @@
+data: {"id":"chatcmpl-mask","object":"chat.completion.chunk","model":"mock","choices":[{"index":0,"delta":{"role":"assistant","content":"please "},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-mask","object":"chat.completion.chunk","model":"mock","choices":[{"index":0,"delta":{"content":"mask-me "},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-mask","object":"chat.completion.chunk","model":"mock","choices":[{"index":0,"delta":{"content":"this secret"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-mask","object":"chat.completion.chunk","model":"mock","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":8,"completion_tokens":6,"total_tokens":14}}
+
+data: [DONE]
+
