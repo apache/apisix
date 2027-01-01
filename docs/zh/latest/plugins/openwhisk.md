@@ -37,13 +37,14 @@ description: 本文介绍了关于 Apache APISIX openwhisk 插件的基本信息
 
 | 名称              | 类型    | 必选项 | 默认值  | 有效值       | 描述                                                         |
 | ----------------- | ------- | ------ | ------- | ------------ | ------------------------------------------------------------ |
+| max_req_body_size | integer | 否     | 67108864 | >= 1         | 缓冲到内存中的最大请求体大小，单位为字节。超过该限制的请求将被拒绝。 |
 | api_host          | string  | 是     |         |              | OpenWhisk API Host 地址，例如 `https://localhost:3233`。     |
 | ssl_verify        | boolean | 否     | true    |              | 当设置为 `true` 时执行 SSL 验证。                            |
 | service_token     | string  | 是     |         |              | OpenWhisk service token，其格式为 `xxx:xxx` ，用于 API 调用时的身份认证。 |
 | namespace         | string  | 是     |         |              | OpenWhisk namespace，例如 `guest`。                          |
 | action            | string  | 是     |         |              | OpenWhisk action，例如 `hello`。                              |
 | result            | boolean | 否     | true    |              | 当设置为 `true` 时，获得 action 元数据（执行函数并获得响应结果）。 |
-| timeout           | integer | 否     | 60000ms | [1,60000]ms  | OpenWhisk action 和 HTTP 调用超时时间（以毫秒为单位）。          |
+| timeout           | integer | 否     | 3000ms  | [1,60000]ms  | OpenWhisk action 和 HTTP 调用超时时间（以毫秒为单位）。          |
 | keepalive         | boolean | 否     | true    |              | 当设置为 `true` 时，保持连接的活动状态以便重复使用。         |
 | keepalive_timeout | integer | 否     | 60000ms | [1000,...]ms | 当连接空闲时，保持该连接处于活动状态的时间（以毫秒为单位）。               |
 | keepalive_pool    | integer | 否     | 5       | [1,...]      | 连接断开之前，可接收的最大请求数。                           |
