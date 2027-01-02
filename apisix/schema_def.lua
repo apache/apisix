@@ -587,7 +587,13 @@ local upstream_schema = {
             enum = {"pass", "node", "rewrite"},
             default = "pass"
         },
-        upstream_host = host_def,
+              upstream_host = host_def,
+        http_version = {
+            description = "HTTP protocol version used when proxying to the upstream. "
+                .. "Only applies to the http/https schemes. When not set, 1.1 is used.",
+            type = "string",
+            enum = {"1.0", "1.1"},
+        },
         service_name = {
             type = "string",
             maxLength = 256,
