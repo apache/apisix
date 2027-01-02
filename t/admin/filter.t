@@ -811,7 +811,7 @@ passed
 
 
 
-=== TEST: 17: filter by route service_id/upstream_id
+=== TEST 17: filter by route service_id/upstream_id
 --- config
     location /t {
         content_by_lua_block {
@@ -892,7 +892,7 @@ passed
 
 
 
-=== TEST: 18: filter by stream route service_id/upstream_id
+=== TEST 18: filter by stream route service_id/upstream_id
 --- config
     location /t {
         content_by_lua_block {
@@ -974,7 +974,7 @@ passed
 
 
 
-=== TEST: 19: filter by route (both service_id/upstream_id)
+=== TEST 19: filter by route (both service_id/upstream_id)
 --- config
     location /t {
         content_by_lua_block {
