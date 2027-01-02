@@ -74,6 +74,7 @@ APISIX 3.18.0 及后续版本支持 Redis Sentinel、滑动窗口和 Redis 延�
 | policy | string | 否 | local | ["local","redis","redis-cluster","redis-sentinel"] | 速率限制计数器的策略。如果是 `local`，则计数器存储在本地内存中。如果是 `redis`，则计数器存储在 Redis 实例上。如果是 `redis-cluster`，则计数器存储在 Redis 集群中。如果是 `redis-sentinel`，则计数器存储在通过 Sentinel 发现的 Redis 主节点上。 |
 | allow_degradation | boolean | 否 | false | | 如果为 `true`，当计数器后端发生故障，或通过变量解析的 `count` 或 `time_window` 无效时，APISIX 会继续处理请求但不执行限流。如果为 `false`，这些故障会返回 `500 Internal Server Error`。 |
 | show_limit_quota_header | boolean | 否 | true | | 如果为 `true`，则在响应中包含配额标头。使用默认插件元数据时，单限流模式使用 `X-RateLimit-Limit`、`X-RateLimit-Remaining` 和 `X-RateLimit-Reset`。在 `rules` 模式下，每条规则都会输出 `rules.header_prefix` 中说明的带前缀标头。 |
+| show_retry_after_header | boolean | 否 | false | | 如果为 `true`，仅在插件拒绝请求时返回 `Retry-After` 标头。其值为触发拒绝的规则对应的剩余窗口时间，向上取整为整数秒。此选项独立于 `show_limit_quota_header` 和插件元数据中配置的配额标头名称。 |
 | sync_interval | number | 否 | -1 | -1 或 >= 0.1；小于顶层数值型 `time_window` | Redis 类策略的延迟同步间隔，单位为秒。设置为 `-1` 时，每个请求都会直接同步。如果顶层动态 `time_window` 或 `rules.time_window` 的解析值小于或等于 `sync_interval`，APISIX 会对该请求回退为直接同步。APISIX 3.18.0 及后续版本支持延迟同步。 |
 | group | string | 否 | | 非空 | 插件的 `group` ID，以便同一 `group` 的路由可以共享相同的速率限制计数器。 |
 | redis_host | string | 否 | | | Redis 节点的地址。当 `policy` 为 `redis` 时必填。 |
