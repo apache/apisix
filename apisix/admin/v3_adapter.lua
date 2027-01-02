@@ -15,18 +15,19 @@
 -- limitations under the License.
 --
 
-local type              = type
-local pairs             = pairs
-local tonumber          = tonumber
-local ngx               = ngx
-local re_find           = ngx.re.find
-local fetch_local_conf  = require("apisix.core.config_local").local_conf
-local try_read_attr     = require("apisix.core.table").try_read_attr
-local deepcopy          = require("apisix.core.table").deepcopy
-local log               = require("apisix.core.log")
-local request           = require("apisix.core.request")
-local response          = require("apisix.core.response")
-local table             = require("apisix.core.table")
+local type             = type
+local pairs            = pairs
+local tonumber         = tonumber
+local ngx              = ngx
+local re_find          = ngx.re.find
+local fetch_local_conf = require("apisix.core.config_local").local_conf
+local try_read_attr    = require("apisix.core.table").try_read_attr
+local deepcopy         = require("apisix.core.table").deepcopy
+local log              = require("apisix.core.log")
+local request          = require("apisix.core.request")
+local response         = require("apisix.core.response")
+local table            = require("apisix.core.table")
+local array_mt         = require("apisix.core.json").array_mt
 
 local _M = {}
 
@@ -67,8 +68,6 @@ function _M.to_v3(body, action)
         body.action = action
     end
 end
-
-
 function _M.to_v3_list(body)
     if not enable_v3() then
         return
@@ -79,8 +78,6 @@ function _M.to_v3_list(body)
         body.node = nil
     end
 end
-
-
 local function sort(l, r)
     return l.createdIndex < r.createdIndex
 end
@@ -103,14 +100,19 @@ local function pagination(body, args)
     end
 
     local list = body.list
+    if not list or #list == 0 then
+        body.list = setmetatable(table.new(0, 0), array_mt)
+        body.total = 0
+        return
+    end
 
     -- sort nodes by there createdIndex
     table.sort(list, sort)
 
     local to = args.page * args.page_size
-    local from =  to - args.page_size + 1
+    local from = to - args.page_size + 1
 
-    local res = table.new(20, 0)
+    local res = setmetatable(table.new(20, 0), array_mt)
 
     for i = from, to do
         if list[i] then
@@ -203,7 +205,7 @@ local function filter(body, args, resource)
         end
 
         if not name_matched or not label_matched or not uri_matched
-                            or not _filter(body.list[i].value, args, resource) then
+            or not _filter(body.list[i].value, args, resource) then
             table.remove(body.list, i)
         end
     end
@@ -244,6 +246,5 @@ function _M.filter(body, resource)
 
     return processed_body
 end
-
 
 return _M

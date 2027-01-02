@@ -174,6 +174,25 @@ local function head()
 end
 
 
+local function normalize_empty_paginated_404(code, data, method, seg_id, seg_sub_path, uri_args, is_v3)
+    if not is_v3 or code ~= 404 or method ~= "get" or seg_id
+        or (seg_sub_path and seg_sub_path ~= "") then
+        return code, data
+    end
+
+    if uri_args.page == nil or uri_args.page_size == nil then
+        return code, data
+    end
+
+    local page_size = tonumber(uri_args.page_size)
+    if not page_size or page_size < 10 or page_size > 500 then
+        core.response.exit(400, "page_size must be between 10 and 500")
+    end
+
+    return 200, {total = 0, list = {}}
+end
+
+
 local function run()
     set_ctx_and_check_token()
 
@@ -271,11 +290,16 @@ local function run()
             end
         end
 
-        if v3_adapter.enable_v3() then
+        local is_v3 = v3_adapter.enable_v3()
+        if is_v3 then
             core.response.set_header("X-API-VERSION", "v3")
         else
             core.response.set_header("X-API-VERSION", "v2")
         end
+
+        code, data = normalize_empty_paginated_404(
+            code, data, method, seg_id, seg_sub_path, uri_args, is_v3
+        )
 
         data = v3_adapter.filter(data, resource)
         data = strip_etcd_resp(data)
