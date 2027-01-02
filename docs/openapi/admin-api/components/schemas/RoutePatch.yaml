@@ -262,6 +262,7 @@ properties:
                                   - CONNECT
                                   - TRACE
                                   - PURGE
+                                  - QUERY
                                 type: string
                               - type: "null"
                           port:
@@ -523,6 +524,7 @@ properties:
             - CONNECT
             - TRACE
             - PURGE
+            - QUERY
           type: string
         uniqueItems: true
         type: array

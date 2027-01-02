@@ -266,6 +266,7 @@ properties:
                                   - CONNECT
                                   - TRACE
                                   - PURGE
+                                  - QUERY
                                 type: string
                               - type: "null"
                           port:
