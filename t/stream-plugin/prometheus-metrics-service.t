@@ -149,15 +149,16 @@ _EOC_
         return "no-series"
     end
 
-    function _G.svc_a_ingress(body)
+    function _G.svc_a_ingress(body, label)
         return series_value(body, "apisix_stream_bandwidth",
-            'listen_addr="0.0.0.0:1985",service="svc-a",service_id="svc-a",'
+            'listen_addr="0.0.0.0:1985",service="' .. (label or "svc-a") .. '",service_id="svc-a",'
             .. 'type="ingress",side="downstream"')
     end
     -- what the zone holds for that series, nil when the slot does not exist
-    function _G.svc_a_zone_ingress()
+    function _G.svc_a_zone_ingress(service)
         for _, entry in ipairs(require("resty.apisix.stream.metrics").dump()) do
-            if entry.listen_addr == "0.0.0.0:1985" and entry.labels[1] == "svc-a" then
+            if entry.listen_addr == "0.0.0.0:1985"
+               and entry.labels[1] == (service or "svc-a") then
                 return entry.downstream_ingress
             end
         end
@@ -438,77 +439,93 @@ qr/apisix_stream_status\{code="200",listen_addr="0\.0\.0\.0:1985",service="Order
 
 
 
-=== TEST 9: a slot that lost its baseline is counted from zero
-There is no telling a slot whose baseline was evicted from a new one, so it
-replays its total once, and later traffic is counted as usual.
+=== TEST 9: losing a baseline does not replay bytes in a surviving counter
 --- config
     location /probe {
         content_by_lua_block {
-            -- back to the id as the service label
             local t = require("lib.test_admin").test
-            local code = t("/apisix/admin/services/svc-a", ngx.HTTP_PUT, [[{
-                "upstream": {
-                    "type": "roundrobin",
-                    "nodes": [{
-                        "host": "127.0.0.1",
-                        "port": 1993,
-                        "weight": 1
-                    }]
-                }
-            }]])
+            local code = t("/apisix/admin/stream_routes/1", ngx.HTTP_PUT, {
+                plugins = {prometheus = {prefer_name = true}},
+                service_id = "svc-a",
+            })
             if code > 300 then
-                ngx.say("service: ", code)
+                ngx.say("stream route: ", code)
                 return
             end
 
-            -- a series with a baseline behind it
-            local body, err = scrape_live_session()
-            if not body then
-                ngx.say(err)
-                return
-            end
-            body, err = scrape()
-            if not body then
-                ngx.say(err)
-                return
-            end
-            local before = tonumber(svc_a_ingress(body))
+            local function check_baseline(name, label)
+                local code = t("/apisix/admin/services/svc-a", ngx.HTTP_PUT, {
+                    name = name,
+                    upstream = {
+                        type = "roundrobin",
+                        nodes = {["127.0.0.1:1993"] = 1},
+                    },
+                })
+                if code > 300 then
+                    ngx.say("service: ", code)
+                    return
+                end
+                ngx.sleep(1.5)
 
-            local dict = ngx.shared["prometheus-metrics"]
-            local key = "stream_bytes_published:0.0.0.0:1985\31svc-a\31svc-a"
-                        .. "\31downstream_ingress"
-            ngx.say("baseline dropped: ", dict:get(key) ~= nil)
-            dict:delete(key)
+                -- The baseline uses the raw name, the exported series uses the escaped label.
+                local service = name or "svc-a"
+                local key = "stream_bytes_published:0.0.0.0:1985\31" .. service
+                            .. "\31svc-a\31downstream_ingress"
+                local dict = ngx.shared["prometheus-metrics"]
+                local body, err = scrape_live_session()
+                if not body then
+                    ngx.say(err)
+                    return
+                end
+                body, err = scrape()
+                if not body then
+                    ngx.say(err)
+                    return
+                end
+                local before = tonumber(svc_a_ingress(body, label))
+                local zone = svc_a_zone_ingress(service)
+                ngx.say("zone holds traffic: ", (zone or 0) > 0)
+                for _ = 1, 2 do
+                    ngx.say("baseline present before removal: ", dict:get(key) ~= nil)
+                    dict:delete(key)
 
-            body, err = scrape()
-            if not body then
-                ngx.say(err)
-                return
+                    body, err = scrape()
+                    if not body then
+                        ngx.say(err)
+                        return
+                    end
+                    ngx.say("counter unchanged: ", tonumber(svc_a_ingress(body, label)) == before)
+                end
+
+                body, err = scrape_live_session()
+                if not body then
+                    ngx.say(err)
+                    return
+                end
+                ngx.say("after one more session: +", tonumber(svc_a_ingress(body, label)) - before)
             end
-            local zone = svc_a_zone_ingress()
-            ngx.say("zone holds traffic: ", (zone or 0) > 0)
-            local replayed = before + (zone or 0)
-            before = tonumber(svc_a_ingress(body))
-            ngx.say("after the lost baseline: ", before == replayed)
 
-            body, err = scrape_live_session()
-            if not body then
-                ngx.say(err)
-                return
-            end
-            ngx.say("after one more session: +", tonumber(svc_a_ingress(body)) - before)
-
+            check_baseline(nil, "svc-a")
+            check_baseline('Order "TCP"', [[Order \"TCP\"]])
             ngx.sleep(1.5)
         }
     }
 --- request
 GET /probe
 --- stream_enable
---- timeout: 20
+--- timeout: 30
 --- response_body
-baseline dropped: true
 zone holds traffic: true
-after the lost baseline: true
+baseline present before removal: true
+counter unchanged: true
+baseline present before removal: true
+counter unchanged: true
+after one more session: +5
+zone holds traffic: true
+baseline present before removal: true
+counter unchanged: true
+baseline present before removal: true
+counter unchanged: true
 after one more session: +5
 
 
