@@ -215,6 +215,10 @@ local base64_decode = base64.decode_base64url
 local _M = {}
 
 function _M.new(token)
+    if type(token) ~= "string" then
+        return nil, "token must be a string"
+    end
+
     local jwt_obj = jwt:load_jwt(token)
     if type(jwt_obj) == "table" and not jwt_obj.valid then
         return nil, jwt_obj.reason
