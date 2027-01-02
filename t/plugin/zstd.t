@@ -285,72 +285,89 @@ false
                 }]=]
             )
 
-        if code >= 300 then
-            ngx.status = code
-            return
-        end
+            if code >= 300 then
+                ngx.status = code
+                return
+            end
+            ngx.say(body)
 
-        local code, body = t('/apisix/admin/routes/1',
-            ngx.HTTP_PUT,
-            [=[{
-                "uri": "/echo",
-                "vars": [["http_x", "==", "2"]],
-                "upstream": {
-                    "type": "roundrobin",
-                    "nodes": {
-                        "127.0.0.1:1980": 1
+            local code, body = t('/apisix/admin/routes/2',
+                ngx.HTTP_PUT,
+                [=[{
+                    "uri": "/echo",
+                    "vars": [["http_x", "==", "2"]],
+                    "upstream": {
+                        "type": "roundrobin",
+                        "nodes": {
+                            "127.0.0.1:1980": 1
+                        }
+                    },
+                    "plugins": {
+                        "zstd": {
+                            "comp_level": 19
+                        }
                     }
-                },
-                "plugins": {
-                    "zstd": {
-                        "comp_level": 19
-                    }
-                }
-            }]=]
-        )
+                }]=]
+            )
 
-        if code >= 300 then
-            ngx.status = code
-            return
-        end
-        ngx.say(body)
+            if code >= 300 then
+                ngx.status = code
+                return
+            end
+            ngx.say(body)
+        }
     }
-}
 --- response_body
+passed
 passed
 
 
 
-=== TEST 14: hit, higher level compresses better
+
+=== TEST 14: hit, each route compresses with its configured level
 --- config
     location /t {
         content_by_lua_block {
             local http = require "resty.http"
+            local zstd = require "apisix.plugins.zstd.binding"
             local uri = "http://127.0.0.1:" .. ngx.var.server_port
                         .. "/echo"
-            local httpc = http.new()
-            local res, err = httpc:request_uri(uri,
-                {method = "POST", headers = {x = "1", ["Accept-Encoding"] = "zstd",
-                 ["Content-Type"] = "text/html"}, body = ("0123"):rep(1024)})
-            if not res then
-                ngx.say(err)
-                return
+            local body = ("0123"):rep(1024)
+            -- the window a frame declares for the level (RFC 8878 section
+            -- 3.1.1.1.2); both levels compress this body to the same size
+            for _, case in ipairs({
+                {x = "1", window = 512 * 1024},
+                {x = "2", window = 8 * 1024 * 1024},
+            }) do
+                local httpc = http.new()
+                local res, err = httpc:request_uri(uri,
+                    {method = "POST", headers = {x = case.x,
+                     ["Accept-Encoding"] = "zstd",
+                     ["Content-Type"] = "text/html"}, body = body})
+                if not res then
+                    ngx.say(err)
+                    return
+                end
+                assert(res.status == 200, "status " .. res.status)
+                assert(res.headers["Content-Encoding"] == "zstd", "not compressed")
+                -- magic number 28 B5 2F FD and a descriptor of 0 (no content
+                -- size, checksum or dictionary), then the window descriptor
+                assert(res.body:sub(1, 5) == "(\181/\253\0", "unexpected frame header")
+                local wd = res.body:byte(6)
+                local base = 2 ^ (10 + math.floor(wd / 8))
+                local window = base + (wd % 8) * base / 8
+                assert(window == case.window, "window " .. window)
+                local decompressor = zstd.decompressor:new()
+                local plain, derr = decompressor:decompress(res.body)
+                assert(plain, derr)
+                assert(plain .. decompressor:finish() == body, "body differs")
             end
-            local low_level = res.body
-            local res, err = httpc:request_uri(uri,
-                {method = "POST", headers = {x = "2", ["Accept-Encoding"] = "zstd",
-                 ["Content-Type"] = "text/html"}, body = ("0123"):rep(1024)})
-            if not res then
-                ngx.say(err)
-                return
-            end
-            if #low_level < 4096 and #res.body < #low_level then
-                ngx.say("ok")
-            end
+            ngx.say("passed")
         }
     }
 --- response_body
-ok
+passed
+
 
 
 
