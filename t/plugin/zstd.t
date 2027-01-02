@@ -746,3 +746,97 @@ ok
     }
 --- response_body
 ok
+
+
+
+=== TEST 30: contexts are released without an explicit free
+--- config
+    location /t {
+        content_by_lua_block {
+            local ffi = require("ffi")
+            local zstd = require "apisix.plugins.zstd.binding"
+            local plain = ("0123456789abcd"):rep(64)
+
+            -- bytes the allocator holds right now (glibc: mallinfo2 counts
+            -- only heap allocations, so raise the mmap threshold first).
+            -- Elsewhere the scenarios still run and skip the measurement
+            ffi.cdef[[
+            typedef struct {
+                size_t arena, ordblks, smblks, hblks, hblkhd, usmblks,
+                       fsmblks, uordblks, fordblks, keepcost;
+            } mallinfo2_t;
+            mallinfo2_t mallinfo2(void);
+            int mallopt(int param, int value);
+            ]]
+            local has_mallinfo2 = pcall(function() return ffi.C.mallinfo2 end)
+            if has_mallinfo2 then
+                local M_MMAP_THRESHOLD = -3
+                ffi.C.mallopt(M_MMAP_THRESHOLD, 16 * 1024 * 1024)
+            end
+            local function in_use()
+                if not has_mallinfo2 then
+                    return 0
+                end
+                return tonumber(ffi.C.mallinfo2().uordblks)
+            end
+            local function collect()
+                collectgarbage("collect")
+                collectgarbage("collect")
+            end
+
+            local scenarios = {
+                -- normal completion: compress, flush and finish, no free()
+                function()
+                    local compressor = assert(zstd.compressor:new({level = 3}))
+                    local decompressor = assert(zstd.decompressor:new())
+                    local data = compressor:compress(plain) .. compressor:flush()
+                                   .. compressor:finish()
+                    assert(decompressor:decompress(data) .. decompressor:finish() == plain)
+                end,
+                -- explicit release, after which the GC must not release again
+                function()
+                    local compressor = assert(zstd.compressor:new({level = 3}))
+                    local decompressor = assert(zstd.decompressor:new())
+                    local data = compressor:compress(plain) .. compressor:flush()
+                                   .. compressor:finish()
+                    assert(decompressor:decompress(data) .. decompressor:finish() == plain)
+                    compressor:free()
+                    decompressor:free()
+                end,
+                -- early termination: one chunk in, never finished
+                function()
+                    local compressor = assert(zstd.compressor:new({level = 3}))
+                    compressor:compress(plain)
+                end,
+                -- an error in the middle of a stream
+                function()
+                    local decompressor = assert(zstd.decompressor:new())
+                    local chunk, err = decompressor:decompress("not a frame" .. plain)
+                    assert(chunk == nil, "corrupt frame accepted")
+                    assert(err, "no error for a corrupt frame")
+                end,
+            }
+
+            for _, scenario in ipairs(scenarios) do
+                collect()
+                local before = in_use()
+                for _ = 1, 8 do
+                    scenario()
+                end
+                collect()
+                -- each context used here is larger than this
+                assert(in_use() - before < 64 * 1024, "context still in use")
+            end
+
+            -- free() can be repeated and a freed object refuses to work
+            local compressor = assert(zstd.compressor:new({level = 3}))
+            compressor:free()
+            compressor:free()
+            local chunk, err = compressor:compress(plain)
+            assert(chunk == nil and err, "freed compressor still compresses")
+
+            ngx.say("passed")
+        }
+    }
+--- response_body
+passed

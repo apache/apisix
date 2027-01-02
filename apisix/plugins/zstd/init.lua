@@ -294,6 +294,9 @@ function _M.body_filter(conf, ctx)
     if eof then
         -- overwriting the arg[1], results into partial response
         ngx.arg[1] = ngx.arg[1] .. ctx.compressor:finish()
+        -- release the context now instead of waiting for the GC; a response
+        -- that ends before this point is released by the binding's finalizer
+        ctx.compressor:free()
     end
 end
 

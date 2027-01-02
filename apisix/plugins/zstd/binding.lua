@@ -78,16 +78,7 @@ end
 
 
 local Compressor = {}
-
-local compressor_gc = {
-    __index = Compressor,
-    __gc = function(self)
-        if self.cctx ~= nil then
-            zstd.ZSTD_freeCCtx(self.cctx)
-            self.cctx = nil
-        end
-    end,
-}
+local compressor_mt = {__index = Compressor}
 
 function Compressor.new(_, opts)
     opts = opts or {}
@@ -107,18 +98,26 @@ function Compressor.new(_, opts)
 
     local out_size = tonumber(zstd.ZSTD_CStreamOutSize())
     local self = setmetatable({
-        cctx = cctx,
+        -- the finalizer sits on the cdata object, since LuaJIT never runs
+        -- __gc for a plain table; it releases the context when the object
+        -- is collected without free()
+        cctx = ffi.gc(cctx, zstd.ZSTD_freeCCtx),
         out_size = out_size,
         out_buf = ffi.new("char[?]", out_size),
         in_buf = ffi.new("ZSTD_inBuffer[1]"),
         out = ffi.new("ZSTD_outBuffer[1]"),
-    }, compressor_gc)
+    }, compressor_mt)
 
     return self
 end
 
 
 local function run_compression(self, chunk, end_op)
+    local cctx = self.cctx
+    if cctx == nil then
+        return nil, "compressor is freed"
+    end
+
     local in_buf = self.in_buf
     local out = self.out
     local out_buf = self.out_buf
@@ -136,7 +135,7 @@ local function run_compression(self, chunk, end_op)
         out[0].size = out_size
         out[0].pos = 0
 
-        local ret = zstd.ZSTD_compressStream2(self.cctx, out, in_buf, end_op)
+        local ret = zstd.ZSTD_compressStream2(cctx, out, in_buf, end_op)
         if zstd.ZSTD_isError(ret) ~= 0 then
             return nil, last_error(ret)
         end
@@ -179,24 +178,18 @@ end
 
 
 function Compressor.free(self)
-    if self.cctx ~= nil then
-        zstd.ZSTD_freeCCtx(self.cctx)
+    local cctx = self.cctx
+    if cctx ~= nil then
+        -- drop the finalizer first so the context is released once
+        ffi.gc(cctx, nil)
+        zstd.ZSTD_freeCCtx(cctx)
         self.cctx = nil
     end
 end
 
 
 local Decompressor = {}
-
-local decompressor_gc = {
-    __index = Decompressor,
-    __gc = function(self)
-        if self.dctx ~= nil then
-            zstd.ZSTD_freeDCtx(self.dctx)
-            self.dctx = nil
-        end
-    end,
-}
+local decompressor_mt = {__index = Decompressor}
 
 function Decompressor.new(_)
     local dctx = zstd.ZSTD_createDCtx()
@@ -206,18 +199,23 @@ function Decompressor.new(_)
 
     local out_size = tonumber(zstd.ZSTD_DStreamOutSize())
     local self = setmetatable({
-        dctx = dctx,
+        dctx = ffi.gc(dctx, zstd.ZSTD_freeDCtx),
         out_size = out_size,
         out_buf = ffi.new("char[?]", out_size),
         in_buf = ffi.new("ZSTD_inBuffer[1]"),
         out = ffi.new("ZSTD_outBuffer[1]"),
-    }, decompressor_gc)
+    }, decompressor_mt)
 
     return self
 end
 
 
 local function run_decompression(self, chunk)
+    local dctx = self.dctx
+    if dctx == nil then
+        return nil, "decompressor is freed"
+    end
+
     local in_buf = self.in_buf
     local out = self.out
     local out_buf = self.out_buf
@@ -235,7 +233,7 @@ local function run_decompression(self, chunk)
         out[0].size = out_size
         out[0].pos = 0
 
-        local ret = zstd.ZSTD_decompressStream(self.dctx, out, in_buf)
+        local ret = zstd.ZSTD_decompressStream(dctx, out, in_buf)
         if zstd.ZSTD_isError(ret) ~= 0 then
             return nil, last_error(ret)
         end
@@ -268,8 +266,10 @@ end
 
 
 function Decompressor.free(self)
-    if self.dctx ~= nil then
-        zstd.ZSTD_freeDCtx(self.dctx)
+    local dctx = self.dctx
+    if dctx ~= nil then
+        ffi.gc(dctx, nil)
+        zstd.ZSTD_freeDCtx(dctx)
         self.dctx = nil
     end
 end
